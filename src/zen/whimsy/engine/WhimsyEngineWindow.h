@@ -33,8 +33,19 @@ nsresult SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX, double aY,
 struct EngineHole {
   NSRect mRect = NSZeroRect;
   CGFloat mRadius = 0;
+  // Overlays Gecko draws and takes clicks for.
   std::vector<NSRect> mExclusions;
+  // Areas Gecko takes clicks for but doesn't draw over the page: a tab-modal
+  // prompt's overlay, which makes the whole page modal while the prompt's
+  // box (in mExclusions) is the only part drawn.
+  std::vector<NSRect> mHitOnly;
 };
+
+// Parses the exclusion list WhimsyEngineTabs sends with a page's frame:
+// [[x, y, width, height], ...] in ChildView coordinates, where an entry with
+// a fifth element "hit" is hit-test only.
+void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+                     std::vector<NSRect>& aHitOnly);
 
 // Sets the holes aOwner (one per engine service) has in aChildView, then
 // rebuilds the ChildView's hit-test holes and paint mask from every owner's.

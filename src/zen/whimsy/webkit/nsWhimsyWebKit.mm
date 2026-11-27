@@ -44,6 +44,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
 using whimsy::SetWindowHoles;
@@ -149,6 +150,7 @@ struct TabEntry {
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
   std::vector<NSRect> mExclusionsInChild;
+  std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;      // weak; owned by widget
   WhimsyWebKitHost* mHost = nil; // retained
@@ -1607,7 +1609,8 @@ static void UpdateHoles(NSView* aChildView) {
       if (entry.mChildView == aChildView && entry.mBelow && entry.mVisible &&
           !NSIsEmptyRect(entry.mHoleInChild)) {
         holes.push_back(EngineHole{entry.mHoleInChild, entry.mHoleRadius,
-                                   entry.mExclusionsInChild});
+                                   entry.mExclusionsInChild,
+                                   entry.mHitOnlyInChild});
       }
     }
   }
@@ -1676,6 +1679,7 @@ static void DestroyEntry(TabEntry& aEntry) {
   aEntry.mChildView = nil;
   aEntry.mHoleInChild = NSZeroRect;
   aEntry.mExclusionsInChild.clear();
+  aEntry.mHitOnlyInChild.clear();
   aEntry.mReservedShortcuts.clear();
   if (child) {
     UpdateHoles(child);
@@ -2026,31 +2030,8 @@ nsWhimsyWebKit::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
   NSRect rectInChild = NSMakeRect(aX, aY, w, h);
   entry->mHoleInChild = rectInChild;
 
-  entry->mExclusionsInChild.clear();
-  if (!aExclusionsJson.IsEmpty()) {
-    NSString* jsonStr = nsCocoaUtils::ToNSString(aExclusionsJson);
-    NSData* data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
-    if (data) {
-      id parsed = [NSJSONSerialization JSONObjectWithData:data
-                                                  options:0
-                                                    error:nil];
-      if ([parsed isKindOfClass:[NSArray class]]) {
-        for (id item in (NSArray*)parsed) {
-          if ([item isKindOfClass:[NSArray class]] &&
-              [(NSArray*)item count] >= 4) {
-            NSArray* arr = (NSArray*)item;
-            double ex = [arr[0] doubleValue];
-            double ey = [arr[1] doubleValue];
-            double ew = [arr[2] doubleValue];
-            double eh = [arr[3] doubleValue];
-            if (ew > 0.5 && eh > 0.5) {
-              entry->mExclusionsInChild.push_back(NSMakeRect(ex, ey, ew, eh));
-            }
-          }
-        }
-      }
-    }
-  }
+  ParseExclusions(aExclusionsJson, entry->mExclusionsInChild,
+                  entry->mHitOnlyInChild);
 
   NSView* hostParent = [entry->mHost superview];
   NSRect frameInParent = rectInChild;

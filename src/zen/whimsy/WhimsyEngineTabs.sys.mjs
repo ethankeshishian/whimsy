@@ -1770,16 +1770,22 @@ export const WhimsyEngineTabs = {
       return [];
     }
     const rects = [];
-    const addRect = r => {
+    // A rect marked "hit" takes clicks for Gecko without Gecko drawing over
+    // the page there.
+    const addRect = (r, hitOnly = false) => {
       if (!r || r.width <= 1 || r.height <= 1) {
         return;
       }
-      rects.push([
+      const rect = [
         Math.floor(r.left),
         Math.floor(r.top),
         Math.ceil(r.width),
         Math.ceil(r.height),
-      ]);
+      ];
+      if (hitOnly) {
+        rect.push("hit");
+      }
+      rects.push(rect);
     };
     const isVisibleEl = el => {
       if (!el || !el.isConnected || el.hidden) {
@@ -1853,13 +1859,17 @@ export const WhimsyEngineTabs = {
       }
     }
 
-    // 6. Tab-modal prompts (W32: WebKit's alert/confirm/prompt and HTTP
-    // auth use Gecko's), over the selected tab.
-    for (const box of doc.querySelectorAll(
-      '.dialogStack:not([hidden]) .dialogOverlay[topmost="true"]:not([hidden]) .dialogBox'
+    // 6. Tab-modal prompts (W32: an engine page's alert/confirm/prompt and
+    // HTTP auth use Gecko's), over the selected tab. The box is drawn; the
+    // overlay around it only takes clicks, so the page stays modal while the
+    // prompt is up, as a Gecko page is under the same overlay.
+    for (const overlay of doc.querySelectorAll(
+      '.dialogStack:not([hidden]) .dialogOverlay[topmost="true"]:not([hidden])'
     )) {
+      const box = overlay.querySelector(".dialogBox");
       if (isVisibleEl(box)) {
         addRect(box.getBoundingClientRect());
+        addRect(overlay.getBoundingClientRect(), true);
       }
     }
 

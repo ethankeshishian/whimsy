@@ -1069,17 +1069,42 @@ spike_task(async function test_gate10_handlers() {
   // over the page in below mode.
   let result = evalIn(tab, "alert('Hello from Chromium'), 'done'", 15000);
   let dialog = await PromptTestUtils.waitForPrompt(browser, { modalType, promptType: "alert" });
+  // This prompt's own box (the frame its window is in), once it has opened
+  // and finished its fade-in: the hit test measures where it stays.
+  const promptWin = dialog.ui.button0.documentGlobal;
+  const dlgFrame = promptWin.browsingContext.embedderElement;
+  const dlgBox = dlgFrame?.closest(".dialogBox");
+  const dlgOverlay = dlgFrame?.closest(".dialogOverlay");
+  Assert.ok(dlgBox && dlgOverlay, "the alert's tab prompt box is in the window");
+  await TestUtils.waitForCondition(() => {
+    const b = dlgBox.getBoundingClientRect();
+    return (
+      b.width > 1 &&
+      b.height > 1 &&
+      dlgOverlay.getAttribute("topmost") == "true" &&
+      getComputedStyle(dlgBox).visibility != "hidden"
+    );
+  }, "the alert's tab prompt is shown");
+  await Promise.all(dlgBox.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
   WhimsyEngineTabs.syncLayout(window);
   const ex = WhimsyEngineTabs.collectOverlayExclusions(window);
-  const dlgBox = document.querySelector(
-    '.dialogStack:not([hidden]) .dialogOverlay[topmost="true"] .dialogBox'
-  );
-  let hit = "n/a";
-  if (dlgBox) {
-    const r = dlgBox.getBoundingClientRect();
-    hit = svc().hitTestAt(state.id, r.left + r.width / 2, r.top + r.height / 2);
-  }
-  measure(10, "alert prompt", { text: dialog.args.text, title: dialog.args.title, ex, hit });
+  const r = dlgBox.getBoundingClientRect();
+  const hit = svc().hitTestAt(state.id, r.left + r.width / 2, r.top + r.height / 2);
+  // The rest of the page stays modal while the prompt is up: a point on the
+  // page below the box goes to Gecko's overlay too.
+  const page = state.browser.getBoundingClientRect();
+  const belowY = Math.min(r.bottom + 40, page.bottom - 10);
+  const hitBelow = svc().hitTestAt(state.id, page.left + page.width / 2, belowY);
+  measure(10, "alert prompt", {
+    text: dialog.args.text,
+    title: dialog.args.title,
+    box: [r.left, r.top, r.width, r.height].map(Math.round),
+    ex,
+    hit,
+    hitBelow,
+  });
+  Assert.equal(hit, "gecko", "the middle of the alert's tab prompt hit-tests as Gecko, not the page");
+  Assert.equal(hitBelow, "gecko", "the page around the alert's tab prompt stays modal (hit-tests as Gecko)");
   await PromptTestUtils.handlePrompt(dialog);
   const alertReturned = await result;
   gate(

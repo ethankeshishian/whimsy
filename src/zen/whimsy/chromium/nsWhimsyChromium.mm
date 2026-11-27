@@ -78,6 +78,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
 using whimsy::SetWindowHoles;
@@ -640,6 +641,7 @@ struct TabEntry {
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
   std::vector<NSRect> mExclusionsInChild;
+  std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;          // weak; owned by the widget
   WhimsyChromiumHost* mHost = nil;   // retained
@@ -1929,7 +1931,8 @@ void UpdateHoles(NSView* aChildView) {
       if (entry.mChildView == aChildView && entry.mBelow && entry.mVisible &&
           !NSIsEmptyRect(entry.mHoleInChild)) {
         holes.push_back(EngineHole{entry.mHoleInChild, entry.mHoleRadius,
-                                   entry.mExclusionsInChild});
+                                   entry.mExclusionsInChild,
+                                   entry.mHitOnlyInChild});
       }
     }
   }
@@ -2271,26 +2274,8 @@ nsWhimsyChromium::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
   NSRect rectInChild =
       NSMakeRect(aX, aY, std::max(0.0, aWidth), std::max(0.0, aHeight));
   entry->mHoleInChild = rectInChild;
-  entry->mExclusionsInChild.clear();
-  if (!aExclusionsJson.IsEmpty()) {
-    NSData* data = [nsCocoaUtils::ToNSString(aExclusionsJson)
-        dataUsingEncoding:NSUTF8StringEncoding];
-    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
-                                                       options:0
-                                                         error:nil]
-                     : nil;
-    if ([parsed isKindOfClass:[NSArray class]]) {
-      for (id item in (NSArray*)parsed) {
-        if ([item isKindOfClass:[NSArray class]] && [item count] >= 4) {
-          NSRect r = NSMakeRect([item[0] doubleValue], [item[1] doubleValue],
-                                [item[2] doubleValue], [item[3] doubleValue]);
-          if (r.size.width > 0.5 && r.size.height > 0.5) {
-            entry->mExclusionsInChild.push_back(r);
-          }
-        }
-      }
-    }
-  }
+  ParseExclusions(aExclusionsJson, entry->mExclusionsInChild,
+                  entry->mHitOnlyInChild);
   NSView* parent = [entry->mHost superview];
   NSRect frame = rectInChild;
   if (parent && parent != entry->mChildView) {
@@ -2505,11 +2490,22 @@ nsWhimsyChromium::HitTestAt(uint32_t aId, double aX, double aY,
              [hit isDescendantOf:entry->mChildView]) {
     aOut.AssignLiteral("gecko");
   } else {
-    // Name the view that won, so a test log shows what covered the point.
-    nsAutoString cls;
-    nsCocoaUtils::GetStringForNSString(NSStringFromClass([hit class]), cls);
-    aOut.AssignLiteral("other:");
-    aOut.Append(cls);
+    // Name the view that won, and what Gecko's view and the page's host
+    // said about the point, so a test log shows what covered it.
+    NSView* childParent = [entry->mChildView superview];
+    NSView* childHit =
+        childParent ? [entry->mChildView
+                          hitTest:[root convertPoint:inRoot toView:childParent]]
+                    : nil;
+    NSPoint inHost = [root convertPoint:inRoot toView:entry->mHost];
+    NSString* detail = [NSString
+        stringWithFormat:@"other:%@ at %.0f,%.0f (ChildView says %@, in host "
+                         @"%d, host hidden %d)",
+                         NSStringFromClass([hit class]), aX, aY,
+                         childHit ? NSStringFromClass([childHit class]) : @"nil",
+                         NSPointInRect(inHost, [entry->mHost bounds]) ? 1 : 0,
+                         [entry->mHost isHiddenOrHasHiddenAncestor] ? 1 : 0];
+    nsCocoaUtils::GetStringForNSString(detail, aOut);
   }
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
@@ -2903,6 +2899,7 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
                                            : @"",
              @"tree" : ViewTree(entry->mHost, 0),
              @"holes" : @(entry->mExclusionsInChild.size()),
+             @"hitOnly" : @(entry->mHitOnlyInChild.size()),
            }));
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);

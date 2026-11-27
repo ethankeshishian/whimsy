@@ -318,6 +318,9 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
       for (const NSRect& excl : hole.mExclusions) {
         pieces = SubtractRect(pieces, excl);
       }
+      for (const NSRect& excl : hole.mHitOnly) {
+        pieces = SubtractRect(pieces, excl);
+      }
       for (const NSRect& piece : pieces) {
         if (piece.size.width > 0.5 && piece.size.height > 0.5) {
           [holes addObject:[NSValue valueWithRect:piece]];
@@ -329,6 +332,38 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
                            holes.count ? holes : nil,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   UpdateHoleMask(aChildView, shown);
+}
+
+void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+                     std::vector<NSRect>& aHitOnly) {
+  aDrawn.clear();
+  aHitOnly.clear();
+  if (aJson.IsEmpty()) {
+    return;
+  }
+  NSData* data = [nsCocoaUtils::ToNSString(aJson)
+      dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+  if (![parsed isKindOfClass:[NSArray class]]) {
+    return;
+  }
+  for (id item in (NSArray*)parsed) {
+    if (![item isKindOfClass:[NSArray class]] || [(NSArray*)item count] < 4) {
+      continue;
+    }
+    NSArray* arr = (NSArray*)item;
+    NSRect r = NSMakeRect([arr[0] doubleValue], [arr[1] doubleValue],
+                          [arr[2] doubleValue], [arr[3] doubleValue]);
+    if (r.size.width <= 0.5 || r.size.height <= 0.5) {
+      continue;
+    }
+    bool hitOnly = arr.count >= 5 && [arr[4] isKindOfClass:[NSString class]] &&
+                   [(NSString*)arr[4] isEqualToString:@"hit"];
+    (hitOnly ? aHitOnly : aDrawn).push_back(r);
+  }
 }
 
 std::vector<ReservedShortcut> ParseReservedShortcuts(const nsAString& aJson) {
