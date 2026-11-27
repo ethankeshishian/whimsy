@@ -43,6 +43,8 @@
 #include "include/capi/cef_command_line_capi.h"
 #include "include/capi/cef_context_menu_handler_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_download_handler_capi.h"
+#include "include/capi/cef_download_item_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_jsdialog_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
@@ -658,10 +660,17 @@ struct TabEntry {
   cef_browser_t* mBrowser = nullptr;  // one reference
   nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
   // W32 parity: what Gecko's tab unloader weighs. mAudio comes from the
-  // page's media elements (kAudioProbe); mCapture from Chromium's media
+  // page's frames (kFrameScript); mCapture from Chromium's media
   // access notifications.
   bool mAudio = false;
   bool mCapture = false;
+  // W32 gaps: the documents (one per frame, by the probe's key) that say
+  // they play sound; mAudio is whether any does.
+  std::set<std::string> mAudioFrames;
+  // W32 gaps: the renderer that hosts the main frame (Chromium's child id,
+  // from the frame's identifier) and its process, once found.
+  int mRendererChildId = 0;
+  pid_t mRendererPid = 0;
 };
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
@@ -732,8 +741,50 @@ void NotifyListener(uint32_t aId, NSString* aType, NSString* aData) {
       }));
 }
 
+// W32 gaps: Chromium downloads, reported to Firefox's downloads list as
+// WebKit's are. Each keeps the listener of the tab it started in, so it
+// outlives that tab. Keyed by Chromium's download id.
+struct ChromiumDownload {
+  nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
+  cef_download_item_callback_t* mCallback = nullptr;  // one reference
+  bool mStarted = false;  // the destination is chosen
+  bool mCancelled = false;
+};
+std::map<uint32_t, ChromiumDownload> gChromiumDownloads;
+
+// Downloads startDownload() asked for, until Chromium names them: the
+// browser, the address, and the tag the destination request carries.
+struct RequestedDownload {
+  int mBrowserId;
+  nsString mURL;
+  nsString mTag;
+};
+std::vector<RequestedDownload> gRequestedDownloads;
+
+void NotifyDownload(const nsCOMPtr<nsIWhimsyEngineTabListener>& aListener,
+                    const char* aType, NSDictionary* aData) {
+  if (!aListener) {
+    return;
+  }
+  nsAutoString data;
+  AssignNS(data, ToJSON(aData));
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::NotifyDownload",
+      [listener = aListener, type = nsString(NS_ConvertASCIItoUTF16(aType)),
+       data = nsString(data)] { listener->OnEvent(0, type, data); }));
+}
+
+void ReleaseDownload(uint32_t aDl) {
+  auto it = gChromiumDownloads.find(aDl);
+  if (it == gChromiumDownloads.end()) {
+    return;
+  }
+  Rel(it->second.mCallback);
+  gChromiumDownloads.erase(it);
+}
+
 // Requests (dialogs, auth, certificates, permissions) wait for respond().
-enum class PendingKind { JSDialog, Auth, Cert, Permission, Media };
+enum class PendingKind { JSDialog, Auth, Cert, Permission, Media, Download };
 struct Pending {
   PendingKind mKind;
   uint32_t mTabId;
@@ -818,6 +869,23 @@ void AnswerPending(uint32_t aReq, NSDictionary* aAnswer) {
       Rel(cb);
       break;
     }
+    case PendingKind::Download: {
+      // {path}: Chromium writes there. No path (the Save dialog was
+      // cancelled): the callback goes unanswered, which cancels it.
+      auto* cb = static_cast<cef_before_download_callback_t*>(p.mCallback);
+      NSString* path = aAnswer[@"path"];
+      auto it = gChromiumDownloads.find(p.mRequested);
+      if ([path isKindOfClass:[NSString class]] && path.length &&
+          it != gChromiumDownloads.end()) {
+        it->second.mStarted = true;
+        CefStr target(path);
+        cb->cont(cb, target.get(), 0);
+      } else {
+        ReleaseDownload(p.mRequested);
+      }
+      Rel(cb);
+      break;
+    }
   }
 }
 
@@ -837,34 +905,104 @@ void CancelPendingForTab(uint32_t aTabId) {
 std::map<uint32_t, RefPtr<Promise>> gEvalPromises;
 uint32_t gNextEvalId = 1;
 NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
-// W32 parity: CEF can't say whether a page plays sound, so the main frame
-// reports whether any audible <video> or <audio> plays (Gecko's tab unloader
-// keeps such a tab). Only this tab's own flag depends on it.
+// W32 gaps: Whimsy's script in every frame of a Chromium page.
+//
+// Sound: CEF says nothing about whether a page is audible (its
+// CefAudioHandler captures the stream and mutes the tab while it does), so
+// each document reports whether it plays sound: an audible <video> or
+// <audio> (in the page or not), or a running Web Audio context the page
+// used. Each report names the document's own key, so a frame stopping
+// doesn't hide another that still plays. Only this tab's own flag depends
+// on it.
+//
+// Context menu: the element the last right-click hit, which the context
+// menu's rows act on (evaluateInFrame's whimsyContextTarget()).
 NSString* const kAudioPrefix = @"\u0001whimsy-audio:";
-NSString* const kAudioProbe =
+NSString* const kFrameScript =
     @"(() => {"
-     "  if (window.__whimsyAudioProbe) { return; }"
-     "  window.__whimsyAudioProbe = true;"
+     "  const own = window.__whimsyFrame;"
+     "  if (own) { own.report(true); return; }"
      "  const log = console.debug.bind(console);"
+     "  const key = Math.random().toString(36).slice(2) +"
+     "    Date.now().toString(36);"
+     "  let target = null;"
+     "  addEventListener('contextmenu', e => {"
+     "    target = (e.composedPath && e.composedPath()[0]) || e.target;"
+     "  }, true);"
+     "  const media = new Set();"
+     "  const contexts = new Set();"
      "  let last = null;"
-     "  const report = () => {"
-     "    let playing = false;"
-     "    for (const m of document.querySelectorAll('video, audio')) {"
+     "  const playing = () => {"
+     "    for (const m of [...media, ...document.querySelectorAll('video, audio')]) {"
      "      if (!m.paused && !m.ended && !m.muted && m.volume > 0) {"
-     "        playing = true;"
-     "        break;"
+     "        return true;"
      "      }"
      "    }"
-     "    if (playing !== last) {"
-     "      last = playing;"
-     "      log('\\u0001whimsy-audio:' + (playing ? '1' : '0'));"
+     "    for (const c of contexts) {"
+     "      if (c.state === 'running') { return true; }"
+     "    }"
+     "    return false;"
+     "  };"
+     "  const report = force => {"
+     "    const now = playing();"
+     "    if (force === true || now !== last) {"
+     "      last = now;"
+     "      log('\\u0001whimsy-audio:' + key + ':' + (now ? '1' : '0'));"
      "    }"
      "  };"
-     "  for (const t of ['play', 'playing', 'pause', 'ended', 'volumechange',"
-     "                   'emptied']) {"
-     "    document.addEventListener(t, report, true);"
+     "  const events = ['play', 'playing', 'pause', 'ended', 'volumechange',"
+     "                  'emptied'];"
+     "  const watch = m => {"
+     "    if (m && !media.has(m)) {"
+     "      media.add(m);"
+     "      for (const t of events) { m.addEventListener(t, () => report()); }"
+     "    }"
+     "  };"
+     "  for (const t of events) {"
+     "    document.addEventListener(t, e => {"
+     "      if (e.target instanceof HTMLMediaElement) { watch(e.target); }"
+     "      report();"
+     "    }, true);"
      "  }"
-     "  report();"
+     "  const wrap = (proto, name, before) => {"
+     "    const orig = proto && proto[name];"
+     "    if (typeof orig !== 'function') { return; }"
+     "    proto[name] = function(...args) {"
+     "      try { before(this); } catch {}"
+     "      return orig.apply(this, args);"
+     "    };"
+     "  };"
+     "  wrap(window.HTMLMediaElement && HTMLMediaElement.prototype, 'play',"
+     "       m => { watch(m); queueMicrotask(() => report()); });"
+     "  const track = c => {"
+     "    if (c && !contexts.has(c)) {"
+     "      contexts.add(c);"
+     "      c.addEventListener('statechange', () => report());"
+     "    }"
+     "    queueMicrotask(() => report());"
+     "  };"
+     "  wrap(window.AudioScheduledSourceNode &&"
+     "       AudioScheduledSourceNode.prototype, 'start', n => track(n.context));"
+     "  wrap(window.AudioNode && AudioNode.prototype, 'connect',"
+     "       n => track(n.context));"
+     "  for (const name of ['AudioContext', 'webkitAudioContext']) {"
+     "    const C = window[name];"
+     "    if (typeof C !== 'function') { continue; }"
+     "    window[name] = new Proxy(C, { construct(t, args, nt) {"
+     "      const c = Reflect.construct(t, args, nt);"
+     "      try { track(c); } catch {}"
+     "      return c;"
+     "    } });"
+     "  }"
+     "  addEventListener('pagehide', () => {"
+     "    last = false;"
+     "    log('\\u0001whimsy-audio:' + key + ':0');"
+     "  });"
+     "  addEventListener('pageshow', e => { if (e.persisted) report(true); });"
+     "  Object.defineProperty(window, '__whimsyFrame', {"
+     "    value: Object.freeze({ target: () => target, report }),"
+     "  });"
+     "  report(true);"
      "})();";
 
 // Handler switches (setHandlerEnabled); all on by default.
@@ -1099,17 +1237,74 @@ void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
 
 void RunScript(TabEntry* aEntry, NSString* aCode);
 
+// W32 gaps: runs aCode in one frame (Whimsy's own scripts).
+void RunScriptInFrame(cef_frame_t* aFrame, NSString* aCode) {
+  if (!aFrame) {
+    return;
+  }
+  CefStr code(aCode);
+  CefStr url(@"about:whimsy-spike");
+  aFrame->execute_java_script(aFrame, code.get(), url.get(), 1);
+}
+
+// W32 gaps: Whimsy's frame script in every frame the page has now (frames
+// a script made without a load of their own get it here).
+void RunFrameScriptInAllFrames(cef_browser_t* aBrowser) {
+  if (!aBrowser || !gCef.list_alloc || !gCef.list_free) {
+    return;
+  }
+  cef_string_list_t ids = gCef.list_alloc();
+  if (!ids) {
+    return;
+  }
+  aBrowser->get_frame_identifiers(aBrowser, ids);
+  size_t count = gCef.list_size(ids);
+  for (size_t i = 0; i < count; i++) {
+    cef_string_t id = {};
+    if (gCef.list_value(ids, i, &id)) {
+      cef_frame_t* frame = aBrowser->get_frame_by_identifier(aBrowser, &id);
+      RunScriptInFrame(frame, kFrameScript);
+      Rel(frame);
+      gCef.utf16_clear(&id);
+    }
+  }
+  gCef.list_free(ids);
+}
+
 // Load.
+// W32 gaps: each frame gets Whimsy's frame script as soon as its document
+// commits (before most of the page's own scripts), and again when it has
+// loaded. A new main-frame document plays nothing until its frames say so.
+void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
+                              cef_frame_t* aFrame, cef_transition_type_t) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame) {
+    if (aFrame->is_main(aFrame)) {
+      entry->mAudioFrames.clear();
+      entry->mAudio = false;
+    }
+    RunScriptInFrame(aFrame, kFrameScript);
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
+                            cef_frame_t* aFrame, int) {
+  if (EntryForBrowser(aBrowser) && aFrame) {
+    RunScriptInFrame(aFrame, kFrameScript);
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
 void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
                                        cef_browser_t* aBrowser, int aLoading,
                                        int aBack, int aForward) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
-    if (aLoading) {
-      // A new page plays nothing until its probe says so.
-      entry->mAudio = false;
-    } else {
-      RunScript(entry, kAudioProbe);
+    if (!aLoading) {
+      RunFrameScriptInAllFrames(aBrowser);
     }
     entry->mLoading = aLoading;
     entry->mCanGoBack = aBack;
@@ -1185,9 +1380,19 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
                                   const cef_string_t*, int) {
   NSString* msg = FromCef(aMessage);
   if ([msg hasPrefix:kAudioPrefix]) {
-    if (TabEntry* entry = EntryForBrowser(aBrowser)) {
-      entry->mAudio = [[msg substringFromIndex:[kAudioPrefix length]]
-          isEqualToString:@"1"];
+    // "<document key>:1" or ":0".
+    NSString* rest = [msg substringFromIndex:[kAudioPrefix length]];
+    NSRange colon = [rest rangeOfString:@":" options:NSBackwardsSearch];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    if (entry && colon.location != NSNotFound && colon.location > 0) {
+      std::string key(
+          [[rest substringToIndex:colon.location] UTF8String] ?: "");
+      if ([[rest substringFromIndex:colon.location + 1] isEqualToString:@"1"]) {
+        entry->mAudioFrames.insert(key);
+      } else {
+        entry->mAudioFrames.erase(key);
+      }
+      entry->mAudio = !entry->mAudioFrames.empty();
     }
     Rel(aBrowser);
     return 1;
@@ -1306,6 +1511,9 @@ void CEF_CALLBACK OnRenderProcessTerminated(cef_request_handler_t*,
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
     entry->mAudio = false;
+    entry->mAudioFrames.clear();
+    entry->mRendererPid = 0;
+    entry->mRendererChildId = 0;
     entry->mCapture = false;
     NotifyListener(entry->mId, @"loading", @"false");
     NotifyListener(entry->mId, @"crashed", @"");
@@ -1387,7 +1595,11 @@ void CEF_CALLBACK OnBeforeContextMenu(cef_context_menu_handler_t*,
       @"pageURL" : FromUserFree(p->get_page_url(p)),
       @"frameURL" : FromUserFree(p->get_frame_url(p)),
       @"charset" : FromUserFree(p->get_frame_charset(p)),
-      @"inFrame" : @((types & CM_TYPEFLAG_FRAME) != 0),
+      @"inFrame" : @((types & CM_TYPEFLAG_FRAME) != 0 ||
+                     (aFrame && !aFrame->is_main(aFrame))),
+      // W32 gaps: the right-clicked frame, for evaluateInFrame().
+      @"frameKey" : aFrame ? FromUserFree(aFrame->get_identifier(aFrame))
+                           : @"",
       @"selectionText" : FromUserFree(p->get_selection_text(p)),
       @"isEditable" : @(p->is_editable(p) != 0),
       @"spellCheck" : @(p->is_spell_check_enabled(p) != 0),
@@ -1522,7 +1734,107 @@ void CEF_CALLBACK OnDismissPermissionPrompt(cef_permission_handler_t*,
   Rel(aBrowser);
 }
 
+// W32 gaps: downloads. Chromium asks where each goes; Firefox's own download
+// code chooses (the "download-destination" request), then shows it in the
+// downloads list.
+cef_download_handler_t gDownload;
+
+int CEF_CALLBACK OnBeforeDownload(cef_download_handler_t*,
+                                  cef_browser_t* aBrowser,
+                                  cef_download_item_t* aItem,
+                                  const cef_string_t* aSuggestedName,
+                                  cef_before_download_callback_t* aCallback) {
+  CountCall(@"OnBeforeDownload");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (!entry || !entry->mListener || !aItem || !aCallback) {
+    // Unanswered, the callback cancels the download.
+    Rel(aCallback);
+    Rel(aItem);
+    Rel(aBrowser);
+    return 1;
+  }
+  uint32_t dl = aItem->get_id(aItem);
+  NSString* url = FromUserFree(aItem->get_url(aItem));
+  NSString* original = FromUserFree(aItem->get_original_url(aItem));
+  NSString* tag = @"";
+  int bid = aBrowser->get_identifier(aBrowser);
+  for (auto it = gRequestedDownloads.begin(); it != gRequestedDownloads.end();
+       ++it) {
+    NSString* asked = nsCocoaUtils::ToNSString(it->mURL);
+    if (it->mBrowserId == bid &&
+        ([asked isEqualToString:original] || [asked isEqualToString:url])) {
+      tag = nsCocoaUtils::ToNSString(it->mTag);
+      gRequestedDownloads.erase(it);
+      break;
+    }
+  }
+  ReleaseDownload(dl);
+  ChromiumDownload& record = gChromiumDownloads[dl];
+  record.mListener = entry->mListener;
+  int64_t total = aItem->get_total_bytes(aItem);
+  uint32_t req = AddPending(PendingKind::Download, entry->mId, aCallback, dl);
+  NotifyDownload(record.mListener, "download-destination", @{
+    @"req" : @(req),
+    @"dl" : @(dl),
+    @"url" : url.length ? url : original,
+    @"filename" : aSuggestedName ? FromCef(aSuggestedName) : @"",
+    @"mime" : FromUserFree(aItem->get_mime_type(aItem)),
+    @"total" : @(total > 0 ? total : -1),
+    @"tag" : tag,
+  });
+  Rel(aItem);
+  Rel(aBrowser);
+  return 1;
+}
+
+void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
+                                    cef_browser_t* aBrowser,
+                                    cef_download_item_t* aItem,
+                                    cef_download_item_callback_t* aCallback) {
+  uint32_t dl = aItem ? aItem->get_id(aItem) : 0;
+  auto it = gChromiumDownloads.find(dl);
+  if (!aItem || it == gChromiumDownloads.end()) {
+    Rel(aCallback);
+    Rel(aItem);
+    Rel(aBrowser);
+    return;
+  }
+  ChromiumDownload& record = it->second;
+  Rel(record.mCallback);
+  record.mCallback = aCallback;
+  if (record.mCancelled && aCallback && !aItem->is_canceled(aItem)) {
+    aCallback->cancel(aCallback);
+  }
+  if (record.mStarted) {
+    NSString* state = nil;
+    if (aItem->is_complete(aItem)) {
+      state = @"done";
+    } else if (aItem->is_canceled(aItem)) {
+      state = @"cancelled";
+    } else if (aItem->is_interrupted(aItem)) {
+      state = @"failed";
+    }
+    int64_t total = aItem->get_total_bytes(aItem);
+    NotifyDownload(record.mListener, "download", @{
+      @"dl" : @(dl),
+      @"state" : state ?: @"progress",
+      @"current" : @(aItem->get_received_bytes(aItem)),
+      @"total" : @(total > 0 ? total : -1),
+    });
+    if (state) {
+      ReleaseDownload(dl);
+    }
+  } else if (aItem->is_canceled(aItem) || aItem->is_interrupted(aItem)) {
+    ReleaseDownload(dl);
+  }
+  Rel(aItem);
+  Rel(aBrowser);
+}
+
 // Client.
+cef_download_handler_t* CEF_CALLBACK GetDownloadHandler(cef_client_t*) {
+  return &gDownload;
+}
 cef_context_menu_handler_t* CEF_CALLBACK GetContextMenuHandler(cef_client_t*) {
   return &gContextMenu;
 }
@@ -1571,6 +1883,8 @@ void InitHandlers() {
   InitStatic(gLoad);
   gLoad.on_loading_state_change = OnLoadingStateChange;
   gLoad.on_load_error = OnLoadError;
+  gLoad.on_load_start = OnLoadStart;
+  gLoad.on_load_end = OnLoadEnd;
 
   InitStatic(gDisplay);
   gDisplay.on_address_change = OnAddressChange;
@@ -1598,7 +1912,12 @@ void InitHandlers() {
   InitStatic(gContextMenu);
   gContextMenu.on_before_context_menu = OnBeforeContextMenu;
 
+  InitStatic(gDownload);
+  gDownload.on_before_download = OnBeforeDownload;
+  gDownload.on_download_updated = OnDownloadUpdated;
+
   InitStatic(gClient);
+  gClient.get_download_handler = GetDownloadHandler;
   gClient.get_context_menu_handler = GetContextMenuHandler;
   gClient.get_life_span_handler = GetLifeSpanHandler;
   gClient.get_load_handler = GetLoadHandler;
@@ -2897,8 +3216,19 @@ nsWhimsyChromium::Respond(uint32_t, uint32_t aRequestId,
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
+// W32 gaps: cancelled from Firefox's downloads list.
 NS_IMETHODIMP
-nsWhimsyChromium::CancelDownload(uint32_t) { return NS_OK; }
+nsWhimsyChromium::CancelDownload(uint32_t aDownloadId) {
+  auto it = gChromiumDownloads.find(aDownloadId);
+  if (it == gChromiumDownloads.end()) {
+    return NS_OK;
+  }
+  it->second.mCancelled = true;
+  if (cef_download_item_callback_t* cb = it->second.mCallback) {
+    cb->cancel(cb);
+  }
+  return NS_OK;
+}
 
 NS_IMETHODIMP
 nsWhimsyChromium::CurrentEpoch(uint32_t, nsAString& aOut) {
