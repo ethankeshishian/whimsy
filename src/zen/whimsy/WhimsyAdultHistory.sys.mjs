@@ -35,6 +35,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   Whimsy: "resource:///modules/whimsy/Whimsy.sys.mjs",
+  WhimsyNetObserver: "resource:///modules/whimsy/WhimsyNetObserver.sys.mjs",
 });
 
 const FEATURE = "adult-history";
@@ -49,6 +50,10 @@ const testHashes = new Set();
 const labelled = new Set();
 // Tabs' browsers (or browsing contexts) this module took out of global history.
 const disabled = new WeakSet();
+// How many entries `disabled` may still hold (a WeakSet has no size; an
+// entry that went away with its tab still counts). While it's above zero
+// with the feature off, page loads are still watched to give history back.
+let disabledCount = 0;
 
 function withoutRef(url) {
   try {
@@ -129,8 +134,24 @@ export const WhimsyAdultHistory = {
       return;
     }
     this._initialized = true;
-    Services.obs.addObserver(this, "http-on-opening-request");
-    Services.obs.addObserver(this, "http-on-examine-response");
+    // W32 perf (G1): top-level document loads only, through Whimsy's one
+    // HTTP observer, and not at all while the feature is off (unless a tab
+    // it took out of history may still need giving back).
+    const prefs = [`whimsy.feature.${FEATURE}`, PREF];
+    this._openingSub = lazy.WhimsyNetObserver.on({
+      topics: ["http-on-opening-request"],
+      documentOnly: true,
+      prefs,
+      active: () => this.on || disabledCount > 0,
+      handler: record => this.observe(record.channel, record.topic),
+    });
+    lazy.WhimsyNetObserver.on({
+      topics: ["http-on-examine-response"],
+      documentOnly: true,
+      prefs,
+      active: () => this.on,
+      handler: record => this.observe(record.channel, record.topic),
+    });
     Services.obs.addObserver(this, "sessionstore-closed-objects-changed");
     this._placesListener = events => {
       if (!this.on) {
@@ -170,10 +191,13 @@ export const WhimsyAdultHistory = {
       const key = browser ?? bc;
       if (!use && !disabled.has(key) && bc.useGlobalHistory) {
         disabled.add(key);
+        disabledCount++;
         browser?.setAttribute("disableglobalhistory", "true");
         bc.useGlobalHistory = false;
       } else if (use && disabled.has(key)) {
         disabled.delete(key);
+        disabledCount = Math.max(0, disabledCount - 1);
+        this._openingSub?.refresh();
         browser?.removeAttribute("disableglobalhistory");
         bc.useGlobalHistory = true;
       } else if (!use && disabled.has(key) && bc.useGlobalHistory) {

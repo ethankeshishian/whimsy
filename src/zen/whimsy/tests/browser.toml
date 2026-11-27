@@ -1642,3 +1642,6 @@ support-files = ["head_aievals.js", "aievals/cases.json", "aievals/article_fr.ht
 # W32 P2: panel sheets load on first open (ambient, emoji, find card, minimap, read aloud, dictation, trail, Cook mode), each applied before its panel shows; a new window has none; the mic's rules apply at rest.
 ["browser_whimsy_lazy_sheets.js"]
 support-files = ["whimsy_minimap_long.html"]
+
+# W32 P3: one tab-event dispatcher and one tabs progress listener per window, selected-only and pref-gated subscribers, Whimsy's HTTP observer watching a topic only while a feature needs it, and Year in tabs' counter written later.
+["browser_whimsy_tab_events.js"]

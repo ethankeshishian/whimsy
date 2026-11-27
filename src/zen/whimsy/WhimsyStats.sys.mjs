@@ -18,19 +18,25 @@ const ZAPPED_PREF = "whimsy.stats.zapped";
 // Session-restored tabs fire TabOpen too; only count tabs opened after the
 // window's own session restore has finished, so a browser restart doesn't
 // inflate "tabs opened this year".
+// SessionStore's promise rather than the notification itself, so a window
+// whose Whimsy loads this module after the restore (W32 lazy start-up)
+// still counts.
 let restoredWindows = false;
-Services.obs.addObserver(function observer() {
-  restoredWindows = true;
-  Services.obs.removeObserver(observer, "sessionstore-windows-restored");
-}, "sessionstore-windows-restored");
+ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs")
+  .SessionStore.promiseAllWindowsRestored.then(() => {
+    restoredWindows = true;
+  })
+  .catch(e => console.error("WhimsyStats: session restore", e));
 
 // wave9/secfix (security-full-1 M6): private browsing (private windows,
 // private tabs, Scratch) never reaches these prefs, and Clear History or
 // Forget About This Site takes the longest tab's title and URL with it.
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  DeferredTask: "resource://gre/modules/DeferredTask.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   WhimsyAdultHistory: "resource:///modules/whimsy/WhimsyAdultHistory.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 export function isPrivateTab(tab) {
@@ -75,6 +81,55 @@ function readCounter() {
   return readJSONPref(COUNTER_PREF) ?? { total: 0, bySpace: {}, since: Date.now() };
 }
 
+// W32 perf (F2): the tab counter lives in memory; a new tab bumps it and the
+// pref is written once after a quiet 5 s (and at quit), not parsed and
+// rewritten on every TabOpen. A write from elsewhere (a test restoring the
+// pref, about:config) drops the cached copy.
+const COUNTER_WRITE_DELAY_MS = 5000;
+let counter = null;
+let counterDirty = false;
+let writingCounter = false;
+let counterTask = null;
+
+function cachedCounter() {
+  if (!counter) {
+    counter = readCounter();
+    if (!counterTask) {
+      Services.prefs.addObserver(COUNTER_PREF, () => {
+        if (!writingCounter) {
+          counter = null;
+          counterDirty = false;
+        }
+      });
+      counterTask = new lazy.DeferredTask(() => writeCounter(), COUNTER_WRITE_DELAY_MS);
+      Services.obs.addObserver(function flushAtQuit() {
+        Services.obs.removeObserver(flushAtQuit, "quit-application-granted");
+        counterTask.finalize();
+      }, "quit-application-granted");
+    }
+  }
+  return counter;
+}
+
+function writeCounter() {
+  if (!counter || !counterDirty) {
+    return;
+  }
+  counterDirty = false;
+  // A test that let the counter count has finished: its counts never reach
+  // prefs.js.
+  if (Cu.isInAutomation && !WhimsyStats.allowInAutomation) {
+    counter = null;
+    return;
+  }
+  writingCounter = true;
+  try {
+    Services.prefs.setStringPref(COUNTER_PREF, JSON.stringify(counter));
+  } finally {
+    writingCounter = false;
+  }
+}
+
 export const WhimsyStats = {
   // A test that wants the longest-tab record under automation sets this
   // (and resets it in cleanup) — see browser_whimsy_security_private_stats.js.
@@ -99,11 +154,12 @@ export const WhimsyStats = {
       if (!this.enabled || !restoredWindows || isPrivateTab(tab) || (Cu.isInAutomation && !this.allowInAutomation)) {
         return;
       }
-      const data = readCounter();
+      const data = cachedCounter();
       data.total++;
       const spaceId = tab.getAttribute("zen-workspace-id") || "default";
       data.bySpace[spaceId] = (data.bySpace[spaceId] || 0) + 1;
-      Services.prefs.setStringPref(COUNTER_PREF, JSON.stringify(data));
+      counterDirty = true;
+      counterTask.arm();
     };
     const onClose = event => {
       const tab = event.target;
@@ -114,16 +170,18 @@ export const WhimsyStats = {
       }
       this._recordIfLongest(tab, Date.now() - openedAt);
     };
-    gBrowser.tabContainer.addEventListener("TabOpen", onOpen);
-    gBrowser.tabContainer.addEventListener("TabClose", onClose);
-    win.addEventListener(
-      "unload",
-      () => {
-        gBrowser.tabContainer.removeEventListener("TabOpen", onOpen);
-        gBrowser.tabContainer.removeEventListener("TabClose", onClose);
-      },
-      { once: true }
-    );
+    // Through the window's one tab-event dispatcher (W32 perf), which
+    // removes its listeners when the window unloads.
+    lazy.WhimsyTabEvents.on(win, { events: ["TabOpen"], handler: onOpen });
+    lazy.WhimsyTabEvents.on(win, { events: ["TabClose"], handler: onClose });
+  },
+
+  // Writes a pending tab count now (tests; quit does it by itself).
+  flushCounter() {
+    if (counterTask?.isArmed) {
+      counterTask.disarm();
+      writeCounter();
+    }
   },
 
   _recordIfLongest(tab, ms) {
@@ -166,7 +224,7 @@ export const WhimsyStats = {
 
   // { total, bySpace: { [workspaceId]: count }, since }.
   getCounter() {
-    return readCounter();
+    return JSON.parse(JSON.stringify(cachedCounter()));
   },
 
   // The longest-open tab recorded from a *closed* tab, or null.

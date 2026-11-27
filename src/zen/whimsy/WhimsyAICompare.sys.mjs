@@ -31,6 +31,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyChatThreads: "resource:///modules/whimsy/WhimsyChatThreads.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyPageActions: "resource:///modules/whimsy/WhimsyPageActions.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
   WhimsyVerbs: "resource:///modules/whimsy/WhimsyVerbs.sys.mjs",
 });
 ChromeUtils.defineLazyGetter(lazy, "l10n", () => new Localization(["browser/whimsy.ftl"], true));
@@ -135,14 +136,16 @@ export const WhimsyAICompare = {
       run: w => this.open(w),
     });
     const refresh = () => this.updatePill(win);
-    win.gBrowser.tabContainer.addEventListener("TabSelect", refresh);
-    win.gBrowser.addProgressListener({
-      onLocationChange: (_progress, _request, _location, flags) => {
-        if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
-          refresh();
-        }
-      },
-      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+    // W32 perf (F6): the selected tab's new top-level pages only (a
+    // subframe's navigation used to refresh it too); TabSelect covers a
+    // switch. Not gated on a pref: updatePill hides the pill.
+    lazy.WhimsyTabEvents.on(win, { events: ["TabSelect"], handler: refresh });
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      selectedOnly: true,
+      topLevel: true,
+      newDocument: true,
+      handler: refresh,
     });
   },
 

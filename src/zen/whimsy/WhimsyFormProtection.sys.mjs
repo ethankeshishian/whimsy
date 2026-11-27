@@ -38,6 +38,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
+  WhimsyNetObserver: "resource:///modules/whimsy/WhimsyNetObserver.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 ChromeUtils.defineLazyGetter(lazy, "l10n", () => new Localization(["browser/whimsy.ftl"], true));
 
@@ -101,8 +103,25 @@ function requestBody(channel) {
 
 // innerWindowId -> browsingContext, for documents that reported unsaved
 // input. Only dirty documents are kept; a document counts only while it is
-// the current one of its frame.
-const dirtyDocuments = new Map();
+// the current one of its frame. W32 perf (G4): the site-save observer below
+// is registered only while there is one, so each change re-checks it.
+let networkSaveWatch = null;
+class DirtyDocuments extends Map {
+  set(key, value) {
+    const result = super.set(key, value);
+    networkSaveWatch?.refresh();
+    return result;
+  }
+
+  delete(key) {
+    const deleted = super.delete(key);
+    if (deleted) {
+      networkSaveWatch?.refresh();
+    }
+    return deleted;
+  }
+}
+const dirtyDocuments = new DirtyDocuments();
 // tab -> the time a close warning was shown for it (R1 v2 §3): a press
 // within CLOSE_CONFIRM_MS of that time closes/unloads without asking again.
 const closeWarnedAt = new WeakMap();
@@ -503,26 +522,13 @@ function isCurrent(innerWindowId, bc) {
 // (WebSocket saves are seen by the content side:
 // WhimsyFormProtectionChild._watchSocketSaves.)
 const networkSaveObserver = {
-  observe(subject) {
+  // Through Whimsy's one HTTP observer (W32 perf G4), XHR, fetch, and
+  // beacon requests only.
+  observe({ channel, loadInfo }) {
     if (!dirtyDocuments.size) {
       return;
     }
-    let channel;
-    try {
-      channel = subject.QueryInterface(Ci.nsIHttpChannel);
-    } catch (e) {
-      return;
-    }
     if (SAVE_METHODS_SKIPPED.has(channel.requestMethod)) {
-      return;
-    }
-    const loadInfo = channel.loadInfo;
-    const type = loadInfo?.externalContentPolicyType;
-    if (
-      type != Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST &&
-      type != Ci.nsIContentPolicy.TYPE_FETCH &&
-      type != Ci.nsIContentPolicy.TYPE_BEACON
-    ) {
       return;
     }
     // A document's request carries its browsing context; a service
@@ -668,7 +674,12 @@ export const WhimsyFormProtection = {
       messageManagerGroups: ["browsers"],
       safeForUntrustedWebProcess: true,
     });
-    Services.obs.addObserver(networkSaveObserver, "http-on-modify-request");
+    networkSaveWatch = lazy.WhimsyNetObserver.on({
+      topics: ["http-on-modify-request"],
+      policyTypes: [Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST, Ci.nsIContentPolicy.TYPE_FETCH, Ci.nsIContentPolicy.TYPE_BEACON],
+      active: () => dirtyDocuments.size > 0,
+      handler: record => networkSaveObserver.observe(record),
+    });
     Services.obs.addObserver(this, "quit-application-requested");
   },
 
@@ -1163,12 +1174,10 @@ export const WhimsyFormProtection = {
     this.wrapPinnedClose(win);
 
     // A new page in the tab: the old document's report no longer counts.
-    win.gBrowser?.addTabsProgressListener({
-      onLocationChange: (browser, webProgress) => {
-        if (webProgress?.isTopLevel) {
-          this.refreshBrowser(browser);
-        }
-      },
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      handler: ({ browser }) => this.refreshBrowser(browser),
     });
   },
 };
