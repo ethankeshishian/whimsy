@@ -1,0 +1,15 @@
+diff --git a/ipc/chromium/src/base/chrome_application_mac.h b/ipc/chromium/src/base/chrome_application_mac.h
+--- a/ipc/chromium/src/base/chrome_application_mac.h
++++ b/ipc/chromium/src/base/chrome_application_mac.h
+@@ -10,6 +10,11 @@
+ #include "base/basictypes.h"
+ #include "base/scoped_nsobject.h"
+ 
++// Whimsy: the Chromium engine has its own CrApplication; Gecko's copy gets
++// another name so the two never collide in one process.
++#define CrApplication GeckoCrApplication
++#define CrApplicationEventHookProtocol GeckoCrApplicationEventHookProtocol
++
+ // Event hooks must implement this protocol.
+ @protocol CrApplicationEventHookProtocol
+ - (void)hookForEvent:(NSEvent*)theEvent;
