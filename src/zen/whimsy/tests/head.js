@@ -273,7 +273,8 @@ add_setup(function whimsySnapshotWindowHooks() {
 // although the harness's own tab is still there). Every later file that
 // anchors a panel or card on gBrowser.selectedTab (the tab volume panel,
 // the history and people cards) then saw it never open. This selects a tab
-// that is really shown, and says when it had to, so a log names the state.
+// that is really shown (opening one if there is none), and says when it had
+// to, so a log names the state.
 // Every file starts from it (the setup below); tasks that anchor on the
 // selected tab call it again, after their own earlier tasks.
 async function whimsyShowSelectedTab(win = window, { required = true } = {}) {
@@ -281,13 +282,23 @@ async function whimsyShowSelectedTab(win = window, { required = true } = {}) {
   const shown = tab =>
     tab && !tab.closing && tab.isConnected && !tab.hasAttribute("zen-empty-tab") && tab.checkVisibility();
   if (!shown(gBrowser.selectedTab)) {
-    const tab = gBrowser.visibleTabs.find(t => shown(t) && !t.pinned) ?? gBrowser.visibleTabs.find(shown);
+    let tab = gBrowser.visibleTabs.find(t => shown(t) && !t.pinned) ?? gBrowser.visibleTabs.find(shown);
     if (!tab) {
-      if (required) {
-        throw new Error("No shown tab to select: the window has only hidden tabs");
+      // Only hidden tabs (Zen's empty tab and tabs of other spaces): a task
+      // that anchors on the selected tab needs one with a box, so it gets a
+      // blank tab of its own, closed when the file ends. A file's start
+      // just says so and leaves the window as it is.
+      if (!required) {
+        info("No shown tab to select: the window has only hidden tabs");
+        return gBrowser.selectedTab;
       }
-      info("No shown tab to select: the window has only hidden tabs");
-      return gBrowser.selectedTab;
+      info("No shown tab to select: the window has only hidden tabs; opening one");
+      const opened = (tab = BrowserTestUtils.addTab(gBrowser, "about:blank"));
+      registerCleanupFunction(() => {
+        if (opened.isConnected && !opened.closing) {
+          BrowserTestUtils.removeTab(opened);
+        }
+      });
     }
     info(`The selected tab was hidden (${gBrowser.selectedTab.hasAttribute("zen-empty-tab") ? "Zen's empty tab" : gBrowser.selectedTab.label}); selecting "${tab.label}"`);
     gBrowser.selectedTab = tab;
