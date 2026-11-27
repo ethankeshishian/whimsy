@@ -96,6 +96,15 @@ function entryFor(host, opts = {}) {
   return sites[profileKey]?.[host] ?? null;
 }
 
+// Whether any profile (or, for a private tab, the private session) has a
+// choice for `host`.
+function hasAnyRule(host, isPrivate) {
+  if (isPrivate && privateSites.has(host)) {
+    return privateSites.get(host) != null;
+  }
+  return Object.values(readSites()).some(sites => sites?.[host]);
+}
+
 export const WhimsyUserAgent = {
   get enabled() {
     return Services.prefs.getBoolPref(FEATURE_PREF, true);
@@ -197,9 +206,16 @@ export const WhimsyUserAgent = {
     }
     const attrs = bc.top?.originAttributes ?? {};
     const isPrivate = (attrs.privateBrowsingId || 0) > 0;
+    const popover = !!bc.top?.embedderElement?._whimsySidePanelUA;
+    // Every page load in every tab comes through here: a host no profile has
+    // a rule for, in a tab Whimsy never set, is done before the profile key
+    // is looked up (that lookup can create a sync id for the container).
+    if (!popover && !applied.has(bc) && !(host && hasAnyRule(host, isPrivate))) {
+      return;
+    }
     const profileKey = lazy.WhimsyProfiles.keyFor(attrs.userContextId || 0);
     const options = { isPrivate, profileKey };
-    const ours = !!bc.top?.embedderElement?._whimsySidePanelUA || (!!host && !!this.uaFor(host, options));
+    const ours = popover || (!!host && !!this.uaFor(host, options));
     // Nothing to set and nothing of Whimsy's to clear: someone else's user
     // agent (Responsive Design Mode) stays.
     if (!ours && !applied.has(bc)) {
