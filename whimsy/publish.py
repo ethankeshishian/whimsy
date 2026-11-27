@@ -229,6 +229,45 @@ def make_mar(obj, app, out, channel="release"):
     run([signmar, "-D", PUBLIC_DER, "-v", out], env={"DYLD_LIBRARY_PATH": os.path.join(obj, "dist", "bin")})
 
 
+MANIFEST_DIGEST = "-sha384"
+
+
+def sign_detached(data):
+    """An RSASSA-PKCS1-v1_5 / SHA-384 signature of data with Whimsy's MAR key
+    (the Chromium engine manifest, whimsy/chromium_engine.py). Like sign_mar,
+    the key only ever goes to openssl on stdin; the data goes through a file
+    in a private folder that's wiped afterwards."""
+    key = signing_backup.signing_key()
+    with signing_backup.private_dir() as tmp:
+        path = os.path.join(tmp, "data")
+        signing_backup.write_private(path, data)
+        signature = subprocess.run(
+            ["openssl", "dgst", MANIFEST_DIGEST, "-sign", "/dev/stdin", path],
+            input=key, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+            env=dict(os.environ, PATH=PATH)).stdout
+        del key
+    if not signature:
+        raise SystemExit("publish: openssl returned no signature")
+    verify_detached(data, signature)
+    return signature
+
+
+def verify_detached(data, signature, cert=PUBLIC_DER):
+    """Checks a sign_detached signature against the certificate Whimsy ships
+    (the public key Whimsy pins). Raises SystemExit when it doesn't match."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pub, path, sig = (os.path.join(tmp, n) for n in ("pub.pem", "data", "sig"))
+        pem = subprocess.run(["openssl", "x509", "-inform", "DER", "-in", cert, "-pubkey", "-noout"],
+                             stdout=subprocess.PIPE, check=True).stdout
+        for name, content in ((pub, pem), (path, data), (sig, signature)):
+            with open(name, "wb") as f:
+                f.write(content)
+        ok = subprocess.run(["openssl", "dgst", MANIFEST_DIGEST, "-verify", pub, "-signature", sig, path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not ok:
+        raise SystemExit("publish: the signature doesn't verify against whimsy-mar.der")
+
+
 def update_xml(info, release, tag, mar):
     repo = CONFIG["github_repo"]
     sha512 = hashlib.sha512(open(mar, "rb").read()).hexdigest()
