@@ -54,6 +54,16 @@ support-files = ["whimsy_media.html", "whimsy_audio.ogg"]
 
 ["browser_whimsy_capture.js"]
 
+# W32 chromium-spike (throwaway lane, never merged to dev): one task per
+# Chromium gate, logging "GATE n:" lines. Needs the CEF distribution and the
+# prebuilt helper bundles in ~/Repos/whimsy-handoff/chromium/cef-dist/.
+# WHIMSY_CHROMIUM_SOAK_MIN sets the allocator soak length (default 3).
+["browser_whimsy_chromium_spike.js"]
+support-files = ["whimsy_webkit_tls.p12"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # CEF's windowed browser needs a real window
+
 ["browser_whimsy_command_bar_extras.js"]
 
 # W10-27: the floating command bar's open/close motion.

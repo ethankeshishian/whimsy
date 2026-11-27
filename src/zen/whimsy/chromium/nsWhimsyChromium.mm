@@ -1,0 +1,2782 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// W32 Chromium SPIKE (never merged to dev). CEF in Alloy style, embedded in
+// Gecko's process under ChildView like WebKit tabs, driven by Gecko's main
+// thread through CEF's external message pump. The framework is loaded with
+// dlopen from a distribution kept outside the repo and used only through
+// CEF's C API, so nothing links against it. Measurements for the design's
+// gates are collected here and read through nsIWhimsyChromiumSpike.
+
+#include "nsWhimsyChromium.h"
+#include "mozilla/whimsy/WhimsyEngineWindow.h"
+
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#import <Security/Security.h>
+#include <dlfcn.h>
+#include <libproc.h>
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#import <objc/runtime.h>
+#include <signal.h>
+#include <sys/proc_info.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "include/cef_api_hash.h"
+#include "include/capi/cef_app_capi.h"
+#include "include/capi/cef_auth_callback_capi.h"
+#include "include/capi/cef_browser_capi.h"
+#include "include/capi/cef_callback_capi.h"
+#include "include/capi/cef_client_capi.h"
+#include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_frame_capi.h"
+#include "include/capi/cef_jsdialog_handler_capi.h"
+#include "include/capi/cef_life_span_handler_capi.h"
+#include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_permission_handler_capi.h"
+#include "include/capi/cef_request_context_capi.h"
+#include "include/capi/cef_request_handler_capi.h"
+#include "include/internal/cef_string_list.h"
+
+#include "gfxPlatform.h"
+#include "mozilla/ClearOnShutdown.h"
+#include "mozilla/RefPtr.h"
+#include "mozilla/SpinEventLoopUntil.h"
+#include "mozilla/StaticPtr.h"
+#include "mozilla/TimeStamp.h"
+#include "mozilla/dom/Promise.h"
+#include "nsAppDirectoryServiceDefs.h"
+#include "nsCOMPtr.h"
+#include "nsCocoaUtils.h"
+#include "nsDirectoryServiceUtils.h"
+#include "nsIFile.h"
+#include "nsIGlobalObject.h"
+#include "nsITimer.h"
+#include "nsObjCExceptions.h"
+#include "nsString.h"
+#include "nsThreadUtils.h"
+#include "nsXULAppAPI.h"
+#include "xpcpublic.h"
+
+using namespace mozilla;
+using namespace mozilla::dom;
+using whimsy::ChildViewForWindow;
+using whimsy::EngineHole;
+using whimsy::EnsureChildViewHitTestInstalled;
+using whimsy::EnsureKeyMonitor;
+using whimsy::ParseReservedShortcuts;
+using whimsy::ReservedShortcut;
+using whimsy::SetWindowHoles;
+
+// Closes every browser and runs CefShutdown (gate 4); defined below.
+NSDictionary* DoShutdown(NSString* aReason);
+
+// ---------------------------------------------------------------------------
+// Gate 2: Chromium's NSApplication protocols. CEF checks that NSApp conforms
+// to CrAppControlProtocol and calls isHandlingSendEvent/setHandlingSendEvent:.
+// GeckoNSApplication has neither, so the spike adds them at runtime (lane 4
+// would add them to nsAppShell.mm with a patch). Declared here under the same
+// names as Chromium's; the runtime matches protocols by name.
+
+@protocol CrAppProtocol
+- (BOOL)isHandlingSendEvent;
+@end
+
+@protocol CrAppControlProtocol <CrAppProtocol>
+- (void)setHandlingSendEvent:(BOOL)handlingSendEvent;
+@end
+
+@protocol CefAppProtocol <CrAppControlProtocol>
+@end
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// The CEF C API, resolved with dlsym.
+
+struct CefFns {
+  void* lib = nullptr;
+  decltype(&cef_api_hash) api_hash = nullptr;
+  decltype(&cef_api_version) api_version = nullptr;
+  decltype(&cef_initialize) initialize = nullptr;
+  decltype(&cef_shutdown) shutdown = nullptr;
+  decltype(&cef_do_message_loop_work) do_message_loop_work = nullptr;
+  decltype(&cef_browser_host_create_browser_sync) create_browser_sync =
+      nullptr;
+  decltype(&cef_request_context_create_context) create_context = nullptr;
+  decltype(&cef_request_context_get_global_context) get_global_context =
+      nullptr;
+  decltype(&cef_string_utf16_set) utf16_set = nullptr;
+  decltype(&cef_string_utf16_clear) utf16_clear = nullptr;
+  decltype(&cef_string_userfree_utf16_free) userfree_free = nullptr;
+  decltype(&cef_string_list_size) list_size = nullptr;
+  decltype(&cef_string_list_value) list_value = nullptr;
+};
+
+CefFns gCef;
+
+enum class CefState { Unloaded, Ready, Failed, ShutDown };
+CefState gState = CefState::Unloaded;
+NSMutableDictionary* gStats = nil;    // init timings, error, settings
+NSMutableArray* gSwitches = nil;      // switches added to the command line
+NSMutableArray* gRecentEvents = nil;  // [{id, type, data}]
+NSMutableArray* gAlertLog = nil;      // native alerts the auto-dismiss saw
+nsCString gRequestedStyle("alloy"_ns);
+NSString* gRootCachePath = nil;
+NSString* gNetLogPath = nil;
+bool gContextInitialized = false;
+int gOpenBrowsers = 0;
+int gClosedBrowsers = 0;
+
+NSString* RuntimeDir() {
+  const char* env = getenv("WHIMSY_CHROMIUM_RUNTIME");
+  if (env && *env) {
+    return [NSString stringWithUTF8String:env];
+  }
+  // <cef-dist>/current/.. /runtime/Frameworks (helper/build_helper.sh).
+  NSString* dist = [@WHIMSY_CEF_DIST stringByResolvingSymlinksInPath];
+  return [[[dist stringByDeletingLastPathComponent]
+      stringByAppendingPathComponent:@"runtime"]
+      stringByAppendingPathComponent:@"Frameworks"];
+}
+
+NSString* FrameworkDir() {
+  return [RuntimeDir()
+      stringByAppendingPathComponent:@"Chromium Embedded Framework.framework"];
+}
+
+NSString* HelperPath() {
+  return [RuntimeDir() stringByAppendingPathComponent:
+                           @"Whimsy Chromium Helper.app/Contents/MacOS/"
+                           @"Whimsy Chromium Helper"];
+}
+
+double NowMs() {
+  return [[NSProcessInfo processInfo] systemUptime] * 1000.0;
+}
+
+// cef_string_t (UTF-16) helpers.
+struct CefStr {
+  cef_string_t s = {};
+  explicit CefStr(NSString* aStr) {
+    NSString* str = aStr ?: @"";
+    NSUInteger len = [str length];
+    std::vector<unichar> buf(len + 1);
+    [str getCharacters:buf.data() range:NSMakeRange(0, len)];
+    if (gCef.utf16_set) {
+      gCef.utf16_set(reinterpret_cast<const char16_t*>(buf.data()), len, &s,
+                     1);
+    }
+  }
+  ~CefStr() {
+    if (gCef.utf16_clear) {
+      gCef.utf16_clear(&s);
+    }
+  }
+  const cef_string_t* get() const { return &s; }
+};
+
+void SetCefString(cef_string_t* aOut, NSString* aStr) {
+  NSString* str = aStr ?: @"";
+  NSUInteger len = [str length];
+  std::vector<unichar> buf(len + 1);
+  [str getCharacters:buf.data() range:NSMakeRange(0, len)];
+  gCef.utf16_set(reinterpret_cast<const char16_t*>(buf.data()), len, aOut, 1);
+}
+
+NSString* FromCef(const cef_string_t* aStr) {
+  if (!aStr || !aStr->str || !aStr->length) {
+    return @"";
+  }
+  return [NSString stringWithCharacters:reinterpret_cast<const unichar*>(
+                                            aStr->str)
+                                 length:aStr->length];
+}
+
+NSString* FromUserFree(cef_string_userfree_t aStr) {
+  if (!aStr) {
+    return @"";
+  }
+  NSString* out = FromCef(aStr);
+  gCef.userfree_free(aStr);
+  return out;
+}
+
+template <class T>
+void Rel(T* aObj) {
+  if (aObj) {
+    aObj->base.release(&aObj->base);
+  }
+}
+
+template <class T>
+void AddRef(T* aObj) {
+  if (aObj) {
+    aObj->base.add_ref(&aObj->base);
+  }
+}
+
+void RelContext(cef_request_context_t* aCtx) {
+  if (aCtx) {
+    aCtx->base.base.release(&aCtx->base.base);
+  }
+}
+
+NSString* ToJSON(id aObject) {
+  if (!aObject || ![NSJSONSerialization isValidJSONObject:aObject]) {
+    return @"{}";
+  }
+  NSData* data = [NSJSONSerialization dataWithJSONObject:aObject
+                                                 options:0
+                                                   error:nil];
+  return data ? [[[NSString alloc] initWithData:data
+                                       encoding:NSUTF8StringEncoding]
+                    autorelease]
+              : @"{}";
+}
+
+NSDictionary* DictFromJSON(const nsAString& aJson) {
+  NSData* data =
+      [nsCocoaUtils::ToNSString(aJson) dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+  return [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
+}
+
+void AssignNS(nsAString& aOut, NSString* aStr) {
+  nsCocoaUtils::GetStringForNSString(aStr ?: @"", aOut);
+}
+
+// Statically allocated CEF objects (app, handlers, client) live for the
+// process, so their reference counts are no-ops.
+void CEF_CALLBACK NoopAddRef(cef_base_ref_counted_t*) {}
+int CEF_CALLBACK NoopRelease(cef_base_ref_counted_t*) { return 0; }
+int CEF_CALLBACK NoopHasOne(cef_base_ref_counted_t*) { return 1; }
+int CEF_CALLBACK NoopHasAtLeastOne(cef_base_ref_counted_t*) { return 1; }
+
+template <class T>
+void InitStatic(T& aObj) {
+  memset(&aObj, 0, sizeof(T));
+  aObj.base.size = sizeof(T);
+  aObj.base.add_ref = NoopAddRef;
+  aObj.base.release = NoopRelease;
+  aObj.base.has_one_ref = NoopHasOne;
+  aObj.base.has_at_least_one_ref = NoopHasAtLeastOne;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 1: the malloc zones (mozjemalloc registers itself as the default
+// zone; Chromium's allocator shim / PartitionAlloc may replace it).
+
+NSString* ImageOf(const void* aPtr) {
+  Dl_info info;
+  if (aPtr && dladdr(aPtr, &info) && info.dli_fname) {
+    return [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent];
+  }
+  return @"?";
+}
+
+NSDictionary* ZoneSnapshot() {
+  NSMutableDictionary* out = [NSMutableDictionary dictionary];
+  malloc_zone_t* def = malloc_default_zone();
+  vm_address_t* zones = nullptr;
+  unsigned count = 0;
+  NSMutableArray* names = [NSMutableArray array];
+  if (malloc_get_all_zones(mach_task_self(), nullptr, &zones, &count) ==
+      KERN_SUCCESS) {
+    for (unsigned i = 0; i < count; i++) {
+      malloc_zone_t* z = reinterpret_cast<malloc_zone_t*>(zones[i]);
+      const char* name = malloc_get_zone_name(z);
+      [names addObject:@{
+        @"name" : name ? [NSString stringWithUTF8String:name] : @"(null)",
+        @"malloc" : ImageOf(reinterpret_cast<const void*>(z->malloc)),
+        @"free" : ImageOf(reinterpret_cast<const void*>(z->free)),
+      }];
+    }
+  }
+  out[@"zones"] = names;
+  if (def) {
+    const char* name = malloc_get_zone_name(def);
+    out[@"defaultZone"] = name ? [NSString stringWithUTF8String:name] : @"";
+    out[@"defaultMalloc"] = ImageOf(reinterpret_cast<const void*>(def->malloc));
+    out[@"defaultFree"] = ImageOf(reinterpret_cast<const void*>(def->free));
+    out[@"defaultRealloc"] =
+        ImageOf(reinterpret_cast<const void*>(def->realloc));
+  }
+  void* probe = malloc(48);
+  malloc_zone_t* owner = malloc_zone_from_ptr(probe);
+  const char* ownerName = owner ? malloc_get_zone_name(owner) : nullptr;
+  out[@"freshMallocZone"] =
+      ownerName ? [NSString stringWithUTF8String:ownerName] : @"(none)";
+  free(probe);
+  out[@"mallocSymbol"] =
+      ImageOf(reinterpret_cast<const void*>(dlsym(RTLD_DEFAULT, "malloc")));
+  return out;
+}
+
+double FootprintMB() {
+  task_vm_info_data_t info;
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) {
+    return -1;
+  }
+  return info.phys_footprint / (1024.0 * 1024.0);
+}
+
+// ---------------------------------------------------------------------------
+// Helper processes (gates 1, 4, 7).
+
+std::set<pid_t> gHelpersSeen;
+
+NSArray* ProcArgs(pid_t aPid) {
+  int mib[3] = {CTL_KERN, KERN_PROCARGS2, aPid};
+  size_t size = 0;
+  if (sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0 || size == 0) {
+    return @[];
+  }
+  std::vector<char> buf(size);
+  if (sysctl(mib, 3, buf.data(), &size, nullptr, 0) != 0 || size < 4) {
+    return @[];
+  }
+  int argc = 0;
+  memcpy(&argc, buf.data(), sizeof(argc));
+  size_t pos = sizeof(argc);
+  while (pos < size && buf[pos]) pos++;  // exec path
+  while (pos < size && !buf[pos]) pos++;
+  NSMutableArray* args = [NSMutableArray array];
+  for (int i = 0; i < argc && pos < size; i++) {
+    const char* s = buf.data() + pos;
+    size_t len = strnlen(s, size - pos);
+    [args addObject:[[[NSString alloc] initWithBytes:s
+                                              length:len
+                                            encoding:NSUTF8StringEncoding]
+                        autorelease]
+                        ?: @""];
+    pos += len + 1;
+  }
+  return args;
+}
+
+NSArray* HelperProcesses() {
+  std::vector<pid_t> pids(4096);
+  int count = proc_listchildpids(getpid(), pids.data(),
+                                 int(pids.size() * sizeof(pid_t)));
+  NSMutableArray* out = [NSMutableArray array];
+  for (int i = 0; i < count; i++) {
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(pids[i], path, sizeof(path)) <= 0) {
+      continue;
+    }
+    NSString* p = [NSString stringWithUTF8String:path];
+    if ([p rangeOfString:@"Whimsy Chromium Helper"].location == NSNotFound) {
+      continue;
+    }
+    gHelpersSeen.insert(pids[i]);
+    NSString* type = @"";
+    NSString* sub = @"";
+    for (NSString* arg in ProcArgs(pids[i])) {
+      if ([arg hasPrefix:@"--type="]) {
+        type = [arg substringFromIndex:7];
+      } else if ([arg hasPrefix:@"--utility-sub-type="]) {
+        sub = [arg substringFromIndex:19];
+      }
+    }
+    rusage_info_v2 ru = {};
+    double mb = -1;
+    if (proc_pid_rusage(pids[i], RUSAGE_INFO_V2,
+                        reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+      mb = ru.ri_phys_footprint / (1024.0 * 1024.0);
+    }
+    [out addObject:@{
+      @"pid" : @(pids[i]),
+      @"bundle" : [[[p stringByDeletingLastPathComponent]
+          stringByDeletingLastPathComponent] stringByDeletingLastPathComponent]
+                      .lastPathComponent,
+      @"type" : type,
+      @"subType" : sub,
+      @"footprintMB" : @(mb),
+    }];
+  }
+  return out;
+}
+
+NSDictionary* HelpersSeenStatus() {
+  int alive = 0;
+  int zombie = 0;
+  NSMutableArray* aliveList = [NSMutableArray array];
+  for (pid_t pid : gHelpersSeen) {
+    struct proc_bsdinfo info = {};
+    int r = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+    if (r == sizeof(info)) {
+      if (info.pbi_status == SZOMB) {
+        zombie++;
+      } else {
+        alive++;
+        [aliveList addObject:@(pid)];
+      }
+    }
+  }
+  return @{
+    @"seen" : @(gHelpersSeen.size()),
+    @"alive" : @(alive),
+    @"zombie" : @(zombie),
+    @"alivePids" : aliveList,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Gate 3: the external message pump. CEF asks for work from any thread
+// (OnScheduleMessagePumpWork); every CefDoMessageLoopWork runs on Gecko's
+// main thread, never re-entrantly.
+
+constexpr int64_t kMaxPumpDelayMs = 1000 / 30;
+bool gInWork = false;
+bool gReentryPending = false;
+bool gTimerArmed = false;
+std::atomic<bool> gImmediatePending{false};
+std::atomic<uint64_t> gScheduleCalls{0};
+std::atomic<uint64_t> gScheduleOffMain{0};
+std::atomic<uint64_t> gScheduleImmediate{0};
+uint64_t gWorkCalls = 0;
+uint64_t gReentrySkips = 0;
+uint64_t gNestedRuns = 0;
+uint64_t gReentrySkipsDuringNest = 0;
+double gWorkTotalMs = 0;
+double gWorkMaxMs = 0;
+uint32_t gNestMs = 0;
+bool gInNest = false;
+StaticRefPtr<nsITimer> gPumpTimer;
+
+void PerformWork();
+
+void PumpTimerFired(nsITimer*, void*) {
+  gTimerArmed = false;
+  PerformWork();
+}
+
+void ArmPumpTimer(int64_t aDelayMs) {
+  if (gState != CefState::Ready) {
+    return;
+  }
+  if (!gPumpTimer) {
+    gPumpTimer = NS_NewTimer();
+    if (!gPumpTimer) {
+      return;
+    }
+  }
+  gTimerArmed = true;
+  gPumpTimer->InitWithNamedFuncCallback(
+      PumpTimerFired, nullptr,
+      uint32_t(std::clamp<int64_t>(aDelayMs, 1, kMaxPumpDelayMs)),
+      nsITimer::TYPE_ONE_SHOT, "WhimsyChromium::Pump"_ns);
+}
+
+void ScheduleWork(int64_t aDelayMs) {
+  if (aDelayMs <= 0) {
+    if (!gImmediatePending.exchange(true)) {
+      NS_DispatchToMainThread(
+          NS_NewRunnableFunction("WhimsyChromium::Work", [] {
+            gImmediatePending = false;
+            PerformWork();
+          }));
+    }
+    return;
+  }
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::ArmPump", [aDelayMs] { ArmPumpTimer(aDelayMs); }));
+}
+
+void PerformWork() {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (gState != CefState::Ready || !gCef.do_message_loop_work) {
+    return;
+  }
+  if (gInWork) {
+    // CEF called into us (a handler), and Gecko ran a nested event loop that
+    // reached this runnable: do it once the outer call returns.
+    gReentrySkips++;
+    if (gInNest) {
+      gReentrySkipsDuringNest++;
+    }
+    gReentryPending = true;
+    return;
+  }
+  gInWork = true;
+  gWorkCalls++;
+  double t0 = NowMs();
+  gCef.do_message_loop_work();
+  double ms = NowMs() - t0;
+  gWorkTotalMs += ms;
+  gWorkMaxMs = std::max(gWorkMaxMs, ms);
+  gInWork = false;
+  if (gReentryPending) {
+    gReentryPending = false;
+    ScheduleWork(0);
+  } else if (!gTimerArmed) {
+    // As cefclient's MainMessageLoopExternalPump: keep a slow tick so work
+    // CEF forgot to schedule still runs.
+    ArmPumpTimer(kMaxPumpDelayMs);
+  }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// The host view CEF's browser view sits in: below ChildView, clipped to the
+// page card's radius, like WebKit's.
+
+@interface WhimsyChromiumHost : NSView
+@property(nonatomic, assign) CGFloat cornerRadius;
+@end
+
+@implementation WhimsyChromiumHost
+
+- (instancetype)initWithFrame:(NSRect)aFrame {
+  if ((self = [super initWithFrame:aFrame])) {
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = YES;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)aEvent {
+  return YES;
+}
+
+- (void)setCornerRadius:(CGFloat)aRadius {
+  _cornerRadius = aRadius;
+  self.layer.cornerRadius = aRadius;
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)aOldSize {
+  for (NSView* sub in [self subviews]) {
+    [sub setFrame:[self bounds]];
+  }
+}
+
+@end
+
+namespace {
+
+struct TabEntry {
+  uint32_t mId = 0;
+  int mBrowserId = 0;
+  bool mBelow = true;
+  bool mVisible = true;
+  bool mLoading = false;
+  bool mCanGoBack = false;
+  bool mCanGoForward = false;
+  nsCString mRequestedStyle;
+  NSString* mStore = nil;  // retained
+  NSRect mHoleInChild = NSZeroRect;
+  CGFloat mHoleRadius = 0;
+  std::vector<NSRect> mExclusionsInChild;
+  std::vector<ReservedShortcut> mReservedShortcuts;
+  NSView* mChildView = nil;          // weak; owned by the widget
+  WhimsyChromiumHost* mHost = nil;   // retained
+  cef_browser_t* mBrowser = nullptr;  // one reference
+  nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
+};
+
+StaticAutoPtr<nsTArray<TabEntry>> gTabs;
+// The address that names Chromium's holes among every engine's.
+const int kChromiumHoleOwner = 0;
+uint32_t gNextId = 1;
+uint32_t gCreatingId = 0;
+
+TabEntry* FindEntry(uint32_t aId) {
+  if (!gTabs) {
+    return nullptr;
+  }
+  for (auto& entry : *gTabs) {
+    if (entry.mId == aId) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
+TabEntry* EntryForBrowser(cef_browser_t* aBrowser) {
+  if (!gTabs || !aBrowser) {
+    return nullptr;
+  }
+  int bid = aBrowser->get_identifier(aBrowser);
+  for (auto& entry : *gTabs) {
+    if (entry.mBrowserId == bid) {
+      return &entry;
+    }
+  }
+  if (gCreatingId) {
+    TabEntry* creating = FindEntry(gCreatingId);
+    if (creating && !creating->mBrowserId) {
+      creating->mBrowserId = bid;
+      return creating;
+    }
+  }
+  return nullptr;
+}
+
+// Events reach JS from a fresh main-thread runnable, never from inside
+// CefDoMessageLoopWork, so a listener can't re-enter CEF's pump.
+void NotifyListener(uint32_t aId, NSString* aType, NSString* aData) {
+  if (!gRecentEvents) {
+    gRecentEvents = [[NSMutableArray alloc] init];
+  }
+  [gRecentEvents addObject:@{
+    @"id" : @(aId),
+    @"type" : aType ?: @"",
+    @"data" : aData ?: @"",
+    @"t" : @(NowMs()),
+  }];
+  if ([gRecentEvents count] > 400) {
+    [gRecentEvents removeObjectsInRange:NSMakeRange(0, 100)];
+  }
+  nsAutoString type;
+  nsAutoString data;
+  AssignNS(type, aType);
+  AssignNS(data, aData);
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::Notify", [aId, type = nsString(type),
+                                 data = nsString(data)] {
+        TabEntry* entry = FindEntry(aId);
+        if (entry && entry->mListener) {
+          nsCOMPtr<nsIWhimsyEngineTabListener> listener = entry->mListener;
+          listener->OnEvent(aId, type, data);
+        }
+      }));
+}
+
+// Requests (dialogs, auth, certificates, permissions) wait for respond().
+enum class PendingKind { JSDialog, Auth, Cert, Permission, Media };
+struct Pending {
+  PendingKind mKind;
+  uint32_t mTabId;
+  void* mCallback;  // one reference to the CEF callback
+  uint32_t mRequested = 0;
+};
+std::map<uint32_t, Pending> gPending;
+uint32_t gNextRequestId = 1;
+
+uint32_t AddPending(PendingKind aKind, uint32_t aTabId, void* aCallback,
+                    uint32_t aRequested = 0) {
+  uint32_t req = gNextRequestId++;
+  gPending[req] = Pending{aKind, aTabId, aCallback, aRequested};
+  return req;
+}
+
+void AnswerPending(uint32_t aReq, NSDictionary* aAnswer) {
+  auto it = gPending.find(aReq);
+  if (it == gPending.end()) {
+    return;
+  }
+  Pending p = it->second;
+  gPending.erase(it);
+  switch (p.mKind) {
+    case PendingKind::JSDialog: {
+      auto* cb = static_cast<cef_jsdialog_callback_t*>(p.mCallback);
+      id ok = aAnswer[@"ok"];
+      bool success = ok ? [ok boolValue] : true;
+      CefStr value([aAnswer[@"value"] isKindOfClass:[NSString class]]
+                       ? aAnswer[@"value"]
+                       : @"");
+      cb->cont(cb, success, value.get());
+      Rel(cb);
+      break;
+    }
+    case PendingKind::Auth: {
+      auto* cb = static_cast<cef_auth_callback_t*>(p.mCallback);
+      NSString* user = aAnswer[@"username"];
+      if ([user isKindOfClass:[NSString class]] && [user length]) {
+        NSString* pass = aAnswer[@"password"];
+        CefStr u(user);
+        CefStr pw([pass isKindOfClass:[NSString class]] ? pass : @"");
+        cb->cont(cb, u.get(), pw.get());
+      } else {
+        cb->cancel(cb);
+      }
+      Rel(cb);
+      break;
+    }
+    case PendingKind::Cert: {
+      auto* cb = static_cast<cef_callback_t*>(p.mCallback);
+      if ([aAnswer[@"allow"] boolValue]) {
+        cb->cont(cb);
+      } else {
+        cb->cancel(cb);
+      }
+      Rel(cb);
+      break;
+    }
+    case PendingKind::Permission: {
+      auto* cb = static_cast<cef_permission_prompt_callback_t*>(p.mCallback);
+      NSString* result = aAnswer[@"result"];
+      cef_permission_request_result_t r = CEF_PERMISSION_RESULT_DISMISS;
+      if ([result isEqual:@"accept"]) {
+        r = CEF_PERMISSION_RESULT_ACCEPT;
+      } else if ([result isEqual:@"deny"]) {
+        r = CEF_PERMISSION_RESULT_DENY;
+      } else if ([result isEqual:@"ignore"]) {
+        r = CEF_PERMISSION_RESULT_IGNORE;
+      }
+      cb->cont(cb, r);
+      Rel(cb);
+      break;
+    }
+    case PendingKind::Media: {
+      auto* cb = static_cast<cef_media_access_callback_t*>(p.mCallback);
+      if ([aAnswer[@"allow"] boolValue]) {
+        cb->cont(cb, p.mRequested);
+      } else {
+        cb->cancel(cb);
+      }
+      Rel(cb);
+      break;
+    }
+  }
+}
+
+void CancelPendingForTab(uint32_t aTabId) {
+  std::vector<uint32_t> reqs;
+  for (auto& [req, p] : gPending) {
+    if (p.mTabId == aTabId) {
+      reqs.push_back(req);
+    }
+  }
+  for (uint32_t req : reqs) {
+    AnswerPending(req, @{@"ok" : @NO});
+  }
+}
+
+// evaluate(): the result comes back as a console message.
+std::map<uint32_t, RefPtr<Promise>> gEvalPromises;
+uint32_t gNextEvalId = 1;
+NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
+
+// Handler switches (setHandlerEnabled); all on by default.
+bool gCertHandler = true;
+bool gLoadErrorHandler = true;
+bool gJSDialogHandler = true;
+bool gPermissionHandler = true;
+bool gMediaHandler = true;
+bool gAuthHandler = true;
+
+// Counters and records for gates 9 and 10.
+NSMutableDictionary* gHandlerCalls = nil;  // name -> count
+void CountCall(NSString* aName) {
+  if (!gHandlerCalls) {
+    gHandlerCalls = [[NSMutableDictionary alloc] init];
+  }
+  gHandlerCalls[aName] = @([gHandlerCalls[aName] integerValue] + 1);
+}
+
+// ---------------------------------------------------------------------------
+// CEF handlers.
+
+cef_app_t gApp;
+cef_browser_process_handler_t gBrowserProcessHandler;
+cef_client_t gClient;
+cef_life_span_handler_t gLifeSpan;
+cef_load_handler_t gLoad;
+cef_display_handler_t gDisplay;
+cef_request_handler_t gRequest;
+cef_jsdialog_handler_t gJSDialog;
+cef_permission_handler_t gPermission;
+
+void AppendSwitch(cef_command_line_t* aCmd, NSString* aName,
+                  NSString* aValue = nil) {
+  CefStr name(aName);
+  if (aValue) {
+    CefStr value(aValue);
+    aCmd->append_switch_with_value(aCmd, name.get(), value.get());
+    [gSwitches addObject:[NSString stringWithFormat:@"--%@=%@", aName, aValue]];
+  } else {
+    aCmd->append_switch(aCmd, name.get());
+    [gSwitches addObject:[NSString stringWithFormat:@"--%@", aName]];
+  }
+}
+
+void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
+                                                const cef_string_t* aType,
+                                                cef_command_line_t* aCmd) {
+  if (aType && aType->length) {
+    Rel(aCmd);
+    return;
+  }
+  if (!gSwitches) {
+    gSwitches = [[NSMutableArray alloc] init];
+  }
+  // Gate 6: never touch the login keychain unless the owner asks for it.
+  if (!getenv("WHIMSY_CHROMIUM_REAL_KEYCHAIN")) {
+    AppendSwitch(aCmd, @"use-mock-keychain");
+  }
+  // Gate 11: every request the browser process makes.
+  if (gNetLogPath) {
+    AppendSwitch(aCmd, @"log-net-log", gNetLogPath);
+    AppendSwitch(aCmd, @"net-log-capture-mode", @"Default");
+  }
+  if (!getenv("WHIMSY_CHROMIUM_NO_HARDENING")) {
+    // design.md §1, carried over from Orion.
+    NSString* features =
+        @"UserMediaElement,UserMediaElementLegacy,FedCm,WebUSB,Serial,WebHID,"
+        @"WebBluetooth,Notifications,PushMessaging,Topics,"
+        @"AttributionReporting,Fledge,AdInterestGroupAPI,SharedStorage,"
+        @"PrivateStateTokens,FencedFrames,WebPayments,PaymentRequest";
+    AppendSwitch(aCmd, @"disable-features", features);
+    AppendSwitch(aCmd, @"disable-blink-features", features);
+    AppendSwitch(aCmd, @"origin-trial-public-key",
+                 @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    AppendSwitch(aCmd, @"disable-component-update");
+    AppendSwitch(aCmd, @"disable-chrome-login-prompt");
+  }
+  Rel(aCmd);
+}
+
+cef_browser_process_handler_t* CEF_CALLBACK
+GetBrowserProcessHandler(cef_app_t*) {
+  return &gBrowserProcessHandler;
+}
+
+void CEF_CALLBACK OnScheduleMessagePumpWork(cef_browser_process_handler_t*,
+                                            int64_t aDelayMs) {
+  gScheduleCalls++;
+  if (!NS_IsMainThread()) {
+    gScheduleOffMain++;
+  }
+  if (aDelayMs <= 0) {
+    gScheduleImmediate++;
+  }
+  ScheduleWork(aDelayMs);
+}
+
+void CEF_CALLBACK OnContextInitialized(cef_browser_process_handler_t*) {
+  gContextInitialized = true;
+  if (gStats) {
+    gStats[@"contextInitializedAtMs"] = @(NowMs());
+  }
+}
+
+// Life span.
+int CEF_CALLBACK OnBeforePopup(cef_life_span_handler_t*,
+                               cef_browser_t* aBrowser, cef_frame_t* aFrame,
+                               int, const cef_string_t* aUrl,
+                               const cef_string_t*,
+                               cef_window_open_disposition_t, int,
+                               const cef_popup_features_t*, cef_window_info_t*,
+                               cef_client_t**, cef_browser_settings_t*,
+                               cef_dictionary_value_t**, int*) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry) {
+    NotifyListener(entry->mId, @"newwindow", FromCef(aUrl));
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+  return 1;  // Whimsy opens it as a tab.
+}
+
+void CEF_CALLBACK OnAfterCreated(cef_life_span_handler_t*,
+                                 cef_browser_t* aBrowser) {
+  gOpenBrowsers++;
+  EntryForBrowser(aBrowser);
+  Rel(aBrowser);
+}
+
+// Returning 0 would make CEF send performClose: to Gecko's NSWindow (the
+// browser's top-level parent). Whimsy tears the view down itself.
+int CEF_CALLBACK DoClose(cef_life_span_handler_t*, cef_browser_t* aBrowser) {
+  CountCall(@"DoClose");
+  Rel(aBrowser);
+  return 1;
+}
+
+void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
+                                cef_browser_t* aBrowser) {
+  gOpenBrowsers--;
+  gClosedBrowsers++;
+  Rel(aBrowser);
+}
+
+// Load.
+void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
+                                       cef_browser_t* aBrowser, int aLoading,
+                                       int aBack, int aForward) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry) {
+    entry->mLoading = aLoading;
+    entry->mCanGoBack = aBack;
+    entry->mCanGoForward = aForward;
+    NotifyListener(entry->mId, @"history",
+                   ToJSON(@{@"canGoBack" : @(aBack != 0),
+                            @"canGoForward" : @(aForward != 0)}));
+    NotifyListener(entry->mId, @"loading", aLoading ? @"true" : @"false");
+  }
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnLoadError(cef_load_handler_t*, cef_browser_t* aBrowser,
+                              cef_frame_t* aFrame, cef_errorcode_t aCode,
+                              const cef_string_t* aText,
+                              const cef_string_t* aUrl) {
+  CountCall(@"OnLoadError");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  bool main = aFrame && aFrame->is_main(aFrame);
+  if (entry && main && aCode != ERR_ABORTED) {
+    NotifyListener(entry->mId, @"neterror", ToJSON(@{
+                     @"domain" : @"net",
+                     @"code" : @(int(aCode)),
+                     @"text" : FromCef(aText),
+                     @"url" : FromCef(aUrl),
+                   }));
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
+// Display.
+void CEF_CALLBACK OnAddressChange(cef_display_handler_t*,
+                                  cef_browser_t* aBrowser, cef_frame_t* aFrame,
+                                  const cef_string_t* aUrl) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame && aFrame->is_main(aFrame)) {
+    NotifyListener(entry->mId, @"location", FromCef(aUrl));
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnTitleChange(cef_display_handler_t*,
+                                cef_browser_t* aBrowser,
+                                const cef_string_t* aTitle) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry) {
+    NotifyListener(entry->mId, @"title", FromCef(aTitle));
+  }
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnFaviconChange(cef_display_handler_t*,
+                                  cef_browser_t* aBrowser,
+                                  cef_string_list_t aUrls) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aUrls && gCef.list_size(aUrls) > 0) {
+    cef_string_t first = {};
+    if (gCef.list_value(aUrls, 0, &first)) {
+      NotifyListener(entry->mId, @"favicon", FromCef(&first));
+      gCef.utf16_clear(&first);
+    }
+  }
+  Rel(aBrowser);
+}
+
+void SpinNested(uint32_t aMs);
+
+int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
+                                  cef_browser_t* aBrowser, cef_log_severity_t,
+                                  const cef_string_t* aMessage,
+                                  const cef_string_t*, int) {
+  NSString* msg = FromCef(aMessage);
+  Rel(aBrowser);
+  if ([msg hasPrefix:kEvalPrefix]) {
+    NSString* rest = [msg substringFromIndex:[kEvalPrefix length]];
+    NSRange colon = [rest rangeOfString:@":"];
+    if (colon.location != NSNotFound) {
+      uint32_t key = uint32_t([[rest substringToIndex:colon.location]
+          longLongValue]);
+      NSString* json = [rest substringFromIndex:colon.location + 1];
+      auto it = gEvalPromises.find(key);
+      if (it != gEvalPromises.end()) {
+        RefPtr<Promise> promise = it->second;
+        gEvalPromises.erase(it);
+        // Settled from a fresh runnable, outside CefDoMessageLoopWork.
+        NSDictionary* parsed = nil;
+        NSData* data = [json dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                        options:0
+                                                          error:nil]
+                      : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+          parsed = obj;
+        }
+        bool failed = [parsed[@"e"] isKindOfClass:[NSString class]];
+        nsAutoString text;
+        id r = failed ? parsed[@"e"] : parsed[@"r"];
+        if ([r isKindOfClass:[NSString class]]) {
+          AssignNS(text, r);
+        }
+        NS_DispatchToMainThread(NS_NewRunnableFunction(
+            "WhimsyChromium::EvalDone",
+            [promise, failed, text = nsString(text)] {
+              if (failed) {
+                promise->MaybeRejectWithOperationError(
+                    NS_ConvertUTF16toUTF8(text));
+              } else {
+                promise->MaybeResolve(text);
+              }
+            }));
+      }
+    }
+    return 1;
+  }
+  if ([msg isEqualToString:@"whimsy-spike-nest"] && gNestMs) {
+    uint32_t ms = gNestMs;
+    gNestMs = 0;
+    SpinNested(ms);
+    return 1;
+  }
+  return 0;
+}
+
+// Request handler.
+int CEF_CALLBACK GetAuthCredentials(cef_request_handler_t*,
+                                    cef_browser_t* aBrowser,
+                                    const cef_string_t* aOrigin, int aProxy,
+                                    const cef_string_t* aHost, int aPort,
+                                    const cef_string_t* aRealm,
+                                    const cef_string_t* aScheme,
+                                    cef_auth_callback_t* aCallback) {
+  CountCall(@"GetAuthCredentials");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  Rel(aBrowser);
+  if (!entry) {
+    Rel(aCallback);
+    return 0;
+  }
+  NSString* origin = FromCef(aOrigin);
+  if (![origin hasSuffix:@"/"]) {
+    origin = [origin stringByAppendingString:@"/"];
+  }
+  uint32_t req = AddPending(PendingKind::Auth, entry->mId, aCallback);
+  NotifyListener(entry->mId, @"auth", ToJSON(@{
+                   @"req" : @(req),
+                   @"url" : origin,
+                   @"host" : FromCef(aHost),
+                   @"port" : @(aPort),
+                   @"realm" : FromCef(aRealm),
+                   @"scheme" : FromCef(aScheme),
+                   @"proxy" : @(aProxy != 0),
+                   @"failed" : @NO,
+                   @"username" : @"",
+                 }));
+  return 1;
+}
+
+int CEF_CALLBACK OnCertificateError(cef_request_handler_t*,
+                                    cef_browser_t* aBrowser,
+                                    cef_errorcode_t aError,
+                                    const cef_string_t* aUrl,
+                                    cef_sslinfo_t* aInfo,
+                                    cef_callback_t* aCallback) {
+  CountCall(@"OnCertificateError");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  Rel(aBrowser);
+  Rel(aInfo);
+  if (!entry) {
+    Rel(aCallback);
+    return 0;
+  }
+  uint32_t req = AddPending(PendingKind::Cert, entry->mId, aCallback);
+  NotifyListener(entry->mId, @"spike-cert",
+                 ToJSON(@{@"req" : @(req),
+                          @"code" : @(int(aError)),
+                          @"url" : FromCef(aUrl)}));
+  return 1;
+}
+
+void CEF_CALLBACK OnRenderProcessTerminated(cef_request_handler_t*,
+                                            cef_browser_t* aBrowser,
+                                            cef_termination_status_t,
+                                            int, const cef_string_t*) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry) {
+    NotifyListener(entry->mId, @"crashed", @"");
+  }
+  Rel(aBrowser);
+}
+
+// JS dialogs.
+int CEF_CALLBACK OnJSDialog(cef_jsdialog_handler_t*, cef_browser_t* aBrowser,
+                            const cef_string_t* aOrigin,
+                            cef_jsdialog_type_t aType,
+                            const cef_string_t* aMessage,
+                            const cef_string_t* aDefault,
+                            cef_jsdialog_callback_t* aCallback, int*) {
+  CountCall(@"OnJSDialog");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  Rel(aBrowser);
+  if (!entry) {
+    Rel(aCallback);
+    return 0;
+  }
+  NSString* kind = aType == JSDIALOGTYPE_CONFIRM  ? @"confirm"
+                   : aType == JSDIALOGTYPE_PROMPT ? @"prompt"
+                                                  : @"alert";
+  uint32_t req = AddPending(PendingKind::JSDialog, entry->mId, aCallback);
+  NotifyListener(entry->mId, @"dialog", ToJSON(@{
+                   @"req" : @(req),
+                   @"kind" : kind,
+                   @"message" : FromCef(aMessage),
+                   @"value" : FromCef(aDefault),
+                   @"origin" : FromCef(aOrigin),
+                 }));
+  return 1;
+}
+
+int CEF_CALLBACK OnBeforeUnloadDialog(cef_jsdialog_handler_t*,
+                                      cef_browser_t* aBrowser,
+                                      const cef_string_t*, int,
+                                      cef_jsdialog_callback_t* aCallback) {
+  // Spike: allow leaving the page.
+  aCallback->cont(aCallback, 1, nullptr);
+  Rel(aCallback);
+  Rel(aBrowser);
+  return 1;
+}
+
+void CEF_CALLBACK OnResetDialogState(cef_jsdialog_handler_t*,
+                                     cef_browser_t* aBrowser) {
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnDialogClosed(cef_jsdialog_handler_t*,
+                                 cef_browser_t* aBrowser) {
+  Rel(aBrowser);
+}
+
+// Permissions.
+int CEF_CALLBACK OnRequestMediaAccess(cef_permission_handler_t*,
+                                      cef_browser_t* aBrowser,
+                                      cef_frame_t* aFrame,
+                                      const cef_string_t* aOrigin,
+                                      uint32_t aRequested,
+                                      cef_media_access_callback_t* aCallback) {
+  CountCall(@"OnRequestMediaAccessPermission");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  Rel(aFrame);
+  Rel(aBrowser);
+  if (!entry || !gMediaHandler) {
+    Rel(aCallback);
+    return 0;
+  }
+  uint32_t req =
+      AddPending(PendingKind::Media, entry->mId, aCallback, aRequested);
+  NotifyListener(entry->mId, @"spike-media",
+                 ToJSON(@{@"req" : @(req),
+                          @"origin" : FromCef(aOrigin),
+                          @"requested" : @(aRequested)}));
+  return 1;
+}
+
+int CEF_CALLBACK OnShowPermissionPrompt(
+    cef_permission_handler_t*, cef_browser_t* aBrowser, uint64_t aPromptId,
+    const cef_string_t* aOrigin, uint32_t aRequested,
+    cef_permission_prompt_callback_t* aCallback) {
+  CountCall(@"OnShowPermissionPrompt");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  Rel(aBrowser);
+  if (!entry || !gPermissionHandler) {
+    Rel(aCallback);
+    return 0;
+  }
+  uint32_t req =
+      AddPending(PendingKind::Permission, entry->mId, aCallback, aRequested);
+  NotifyListener(entry->mId, @"spike-permission",
+                 ToJSON(@{@"req" : @(req),
+                          @"promptId" : @(aPromptId),
+                          @"origin" : FromCef(aOrigin),
+                          @"requested" : @(aRequested)}));
+  return 1;
+}
+
+void CEF_CALLBACK OnDismissPermissionPrompt(cef_permission_handler_t*,
+                                            cef_browser_t* aBrowser, uint64_t,
+                                            cef_permission_request_result_t) {
+  CountCall(@"OnDismissPermissionPrompt");
+  Rel(aBrowser);
+}
+
+// Client.
+cef_life_span_handler_t* CEF_CALLBACK GetLifeSpanHandler(cef_client_t*) {
+  return &gLifeSpan;
+}
+cef_load_handler_t* CEF_CALLBACK GetLoadHandler(cef_client_t*) {
+  gLoad.on_load_error = gLoadErrorHandler ? OnLoadError : nullptr;
+  return &gLoad;
+}
+cef_display_handler_t* CEF_CALLBACK GetDisplayHandler(cef_client_t*) {
+  return &gDisplay;
+}
+cef_request_handler_t* CEF_CALLBACK GetRequestHandler(cef_client_t*) {
+  gRequest.on_certificate_error = gCertHandler ? OnCertificateError : nullptr;
+  gRequest.get_auth_credentials = gAuthHandler ? GetAuthCredentials : nullptr;
+  return &gRequest;
+}
+cef_jsdialog_handler_t* CEF_CALLBACK GetJSDialogHandler(cef_client_t*) {
+  return gJSDialogHandler ? &gJSDialog : nullptr;
+}
+cef_permission_handler_t* CEF_CALLBACK GetPermissionHandler(cef_client_t*) {
+  gPermission.on_show_permission_prompt =
+      gPermissionHandler ? OnShowPermissionPrompt : nullptr;
+  gPermission.on_request_media_access_permission =
+      gMediaHandler ? OnRequestMediaAccess : nullptr;
+  return (gPermissionHandler || gMediaHandler) ? &gPermission : nullptr;
+}
+
+void InitHandlers() {
+  InitStatic(gApp);
+  gApp.on_before_command_line_processing = OnBeforeCommandLineProcessing;
+  gApp.get_browser_process_handler = GetBrowserProcessHandler;
+
+  InitStatic(gBrowserProcessHandler);
+  gBrowserProcessHandler.on_schedule_message_pump_work =
+      OnScheduleMessagePumpWork;
+  gBrowserProcessHandler.on_context_initialized = OnContextInitialized;
+
+  InitStatic(gLifeSpan);
+  gLifeSpan.on_before_popup = OnBeforePopup;
+  gLifeSpan.on_after_created = OnAfterCreated;
+  gLifeSpan.do_close = DoClose;
+  gLifeSpan.on_before_close = OnBeforeClose;
+
+  InitStatic(gLoad);
+  gLoad.on_loading_state_change = OnLoadingStateChange;
+  gLoad.on_load_error = OnLoadError;
+
+  InitStatic(gDisplay);
+  gDisplay.on_address_change = OnAddressChange;
+  gDisplay.on_title_change = OnTitleChange;
+  gDisplay.on_favicon_urlchange = OnFaviconChange;
+  gDisplay.on_console_message = OnConsoleMessage;
+
+  InitStatic(gRequest);
+  gRequest.get_auth_credentials = GetAuthCredentials;
+  gRequest.on_certificate_error = OnCertificateError;
+  gRequest.on_render_process_terminated = OnRenderProcessTerminated;
+
+  InitStatic(gJSDialog);
+  gJSDialog.on_jsdialog = OnJSDialog;
+  gJSDialog.on_before_unload_dialog = OnBeforeUnloadDialog;
+  gJSDialog.on_reset_dialog_state = OnResetDialogState;
+  gJSDialog.on_dialog_closed = OnDialogClosed;
+
+  InitStatic(gPermission);
+  gPermission.on_request_media_access_permission = OnRequestMediaAccess;
+  gPermission.on_show_permission_prompt = OnShowPermissionPrompt;
+  gPermission.on_dismiss_permission_prompt = OnDismissPermissionPrompt;
+
+  InitStatic(gClient);
+  gClient.get_life_span_handler = GetLifeSpanHandler;
+  gClient.get_load_handler = GetLoadHandler;
+  gClient.get_display_handler = GetDisplayHandler;
+  gClient.get_request_handler = GetRequestHandler;
+  gClient.get_jsdialog_handler = GetJSDialogHandler;
+  gClient.get_permission_handler = GetPermissionHandler;
+}
+
+// Gate 3: a nested Gecko event loop from inside a CEF callback. Any pump
+// runnable that runs in it must not re-enter CefDoMessageLoopWork.
+void SpinNested(uint32_t aMs) {
+  gNestedRuns++;
+  gInNest = true;
+  nsCOMPtr<nsITimer> waker;
+  NS_NewTimerWithFuncCallback(
+      getter_AddRefs(waker), [](nsITimer*, void*) {}, nullptr, 10,
+      nsITimer::TYPE_REPEATING_SLACK, "WhimsyChromium::NestWaker"_ns);
+  double end = NowMs() + aMs;
+  SpinEventLoopUntil("WhimsyChromium::Nested"_ns,
+                     [end] { return NowMs() >= end; });
+  if (waker) {
+    waker->Cancel();
+  }
+  gInNest = false;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 2: adopt Chromium's NSApplication protocols on Gecko's NSApp class.
+
+BOOL gHandlingSendEvent = NO;
+uint64_t gSendEventCalls = 0;
+uint64_t gIsHandlingQueries = 0;
+IMP gOrigSendEvent = nullptr;
+NSMutableDictionary* gCrApp = nil;
+
+BOOL CrIsHandlingSendEvent(id, SEL) {
+  gIsHandlingQueries++;
+  return gHandlingSendEvent;
+}
+
+void CrSetHandlingSendEvent(id, SEL, BOOL aValue) {
+  gHandlingSendEvent = aValue;
+}
+
+void CrSendEvent(id aSelf, SEL aSel, NSEvent* aEvent) {
+  // As Chromium's base::mac::ScopedSendingEvent.
+  gSendEventCalls++;
+  BOOL was = gHandlingSendEvent;
+  gHandlingSendEvent = YES;
+  ((void (*)(id, SEL, NSEvent*))gOrigSendEvent)(aSelf, aSel, aEvent);
+  gHandlingSendEvent = was;
+}
+
+void AddProtocolByName(Class aCls, const char* aName, NSMutableArray* aLog) {
+  Protocol* proto = objc_getProtocol(aName);
+  if (proto && !class_conformsToProtocol(aCls, proto)) {
+    class_addProtocol(aCls, proto);
+    [aLog addObject:[NSString stringWithUTF8String:aName]];
+  }
+}
+
+void AdoptCrAppProtocols(const char* aWhen) {
+  Class cls = [NSApp class];
+  if (!cls) {
+    return;
+  }
+  if (!gCrApp) {
+    gCrApp = [[NSMutableDictionary alloc] init];
+    gCrApp[@"appClass"] = NSStringFromClass(cls);
+    gCrApp[@"conformedBefore"] =
+        @([NSApp conformsToProtocol:@protocol(CrAppControlProtocol)]);
+    gCrApp[@"respondedBefore"] =
+        @([NSApp respondsToSelector:@selector(isHandlingSendEvent)]);
+    class_addMethod(cls, @selector(isHandlingSendEvent),
+                    reinterpret_cast<IMP>(CrIsHandlingSendEvent), "c@:");
+    class_addMethod(cls, @selector(setHandlingSendEvent:),
+                    reinterpret_cast<IMP>(CrSetHandlingSendEvent), "v@:c");
+    Method m = class_getInstanceMethod(cls, @selector(sendEvent:));
+    gOrigSendEvent = class_replaceMethod(
+        cls, @selector(sendEvent:), reinterpret_cast<IMP>(CrSendEvent),
+        method_getTypeEncoding(m));
+    if (!gOrigSendEvent) {
+      // sendEvent: was inherited; class_replaceMethod added it.
+      gOrigSendEvent = method_getImplementation(m);
+    }
+    gCrApp[@"sendEventOwner"] = ImageOf(reinterpret_cast<void*>(gOrigSendEvent));
+    gCrApp[@"added"] = [NSMutableArray array];
+  }
+  // Ours first, then whichever copies the framework registered.
+  class_addProtocol(cls, @protocol(CrAppProtocol));
+  class_addProtocol(cls, @protocol(CrAppControlProtocol));
+  class_addProtocol(cls, @protocol(CefAppProtocol));
+  NSMutableArray* log = gCrApp[@"added"];
+  AddProtocolByName(cls, "CrAppProtocol", log);
+  AddProtocolByName(cls, "CrAppControlProtocol", log);
+  AddProtocolByName(cls, "CefAppProtocol", log);
+  gCrApp[[NSString stringWithFormat:@"conforms_%s", aWhen]] =
+      @([NSApp conformsToProtocol:objc_getProtocol("CrAppControlProtocol")]);
+}
+
+// ---------------------------------------------------------------------------
+// Loading and initializing CEF.
+
+std::map<std::string, cef_request_context_t*> gContexts;
+
+NSString* RootCachePath() {
+  if (gRootCachePath) {
+    return gRootCachePath;
+  }
+  nsCOMPtr<nsIFile> dir;
+  nsAutoString path;
+  if (NS_SUCCEEDED(NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                          getter_AddRefs(dir))) &&
+      dir) {
+    dir->GetPath(path);
+  }
+  NSString* base = path.IsEmpty()
+                       ? NSTemporaryDirectory()
+                       : nsCocoaUtils::ToNSString(path);
+  gRootCachePath =
+      [[base stringByAppendingPathComponent:@"chromium-spike"] retain];
+  [[NSFileManager defaultManager] createDirectoryAtPath:gRootCachePath
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+  return gRootCachePath;
+}
+
+template <class F>
+bool Sym(F& aOut, const char* aName) {
+  aOut = reinterpret_cast<F>(dlsym(gCef.lib, aName));
+  if (!aOut) {
+    gStats[@"error"] = [NSString stringWithFormat:@"missing %s", aName];
+  }
+  return aOut != nullptr;
+}
+
+bool EnsureCef() {
+  if (gState == CefState::Ready) {
+    return true;
+  }
+  if (gState != CefState::Unloaded) {
+    return false;
+  }
+  gState = CefState::Failed;
+  gStats = [[NSMutableDictionary alloc] init];
+  gStats[@"runtimeDir"] = RuntimeDir();
+  gStats[@"zonesBeforeDlopen"] = ZoneSnapshot();
+  gStats[@"footprintBeforeMB"] = @(FootprintMB());
+  AdoptCrAppProtocols("beforeDlopen");
+
+  NSString* binary = [FrameworkDir()
+      stringByAppendingPathComponent:@"Chromium Embedded Framework"];
+  double t0 = NowMs();
+  gCef.lib = dlopen([binary fileSystemRepresentation],
+                    RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
+  gStats[@"dlopenMs"] = @(NowMs() - t0);
+  if (!gCef.lib) {
+    const char* err = dlerror();
+    gStats[@"error"] = [NSString
+        stringWithFormat:@"dlopen failed: %s", err ? err : "unknown"];
+    return false;
+  }
+  if (!Sym(gCef.api_hash, "cef_api_hash") ||
+      !Sym(gCef.api_version, "cef_api_version") ||
+      !Sym(gCef.initialize, "cef_initialize") ||
+      !Sym(gCef.shutdown, "cef_shutdown") ||
+      !Sym(gCef.do_message_loop_work, "cef_do_message_loop_work") ||
+      !Sym(gCef.create_browser_sync, "cef_browser_host_create_browser_sync") ||
+      !Sym(gCef.create_context, "cef_request_context_create_context") ||
+      !Sym(gCef.get_global_context,
+           "cef_request_context_get_global_context") ||
+      !Sym(gCef.utf16_set, "cef_string_utf16_set") ||
+      !Sym(gCef.utf16_clear, "cef_string_utf16_clear") ||
+      !Sym(gCef.userfree_free, "cef_string_userfree_utf16_free") ||
+      !Sym(gCef.list_size, "cef_string_list_size") ||
+      !Sym(gCef.list_value, "cef_string_list_value")) {
+    return false;
+  }
+  // Must come first: it fixes the API version the framework speaks.
+  const char* hash = gCef.api_hash(CEF_API_VERSION, 0);
+  gStats[@"apiHash"] = hash ? [NSString stringWithUTF8String:hash] : @"";
+  gStats[@"apiVersion"] = @(gCef.api_version());
+  gStats[@"zonesAfterDlopen"] = ZoneSnapshot();
+  AdoptCrAppProtocols("afterDlopen");
+
+  NSString* root = RootCachePath();
+  gNetLogPath = [[root stringByAppendingPathComponent:@"netlog.json"] retain];
+  [[NSFileManager defaultManager] removeItemAtPath:gNetLogPath error:nil];
+  InitHandlers();
+
+  cef_settings_t settings = {};
+  settings.size = sizeof(settings);
+  settings.no_sandbox = 1;
+  settings.external_message_pump = 1;
+  settings.multi_threaded_message_loop = 0;
+  settings.command_line_args_disabled = 1;
+  settings.persist_session_cookies = 0;
+  settings.disable_signal_handlers = 1;
+  settings.log_severity = LOGSEVERITY_INFO;
+  SetCefString(&settings.browser_subprocess_path, HelperPath());
+  SetCefString(&settings.framework_dir_path, FrameworkDir());
+  SetCefString(&settings.root_cache_path, root);
+  SetCefString(&settings.cache_path,
+               [root stringByAppendingPathComponent:@"global"]);
+  SetCefString(&settings.log_file,
+               [root stringByAppendingPathComponent:@"cef_debug.log"]);
+  SetCefString(&settings.locale, @"en-US");
+  SetCefString(&settings.keychain_service_name,
+               @"Whimsy Chromium Safe Storage");
+  SetCefString(&settings.keychain_account_name, @"Whimsy Chromium");
+  gStats[@"settings"] = @{
+    @"no_sandbox" : @1,
+    @"external_message_pump" : @1,
+    @"multi_threaded_message_loop" : @0,
+    @"command_line_args_disabled" : @1,
+    @"browser_subprocess_path" : HelperPath(),
+    @"framework_dir_path" : FrameworkDir(),
+    @"root_cache_path" : root,
+    @"keychain_service_name" : @"Whimsy Chromium Safe Storage",
+    @"keychain_account_name" : @"Whimsy Chromium",
+  };
+
+  static char argv0[] = "Whimsy";
+  static char* argv[] = {argv0, nullptr};
+  cef_main_args_t args = {1, argv};
+
+  t0 = NowMs();
+  int ok = gCef.initialize(&args, &settings, &gApp, nullptr);
+  gStats[@"initializeMs"] = @(NowMs() - t0);
+  gStats[@"initializeStartMs"] = @(t0);
+  gCef.utf16_clear(&settings.browser_subprocess_path);
+  gCef.utf16_clear(&settings.framework_dir_path);
+  gCef.utf16_clear(&settings.root_cache_path);
+  gCef.utf16_clear(&settings.cache_path);
+  gCef.utf16_clear(&settings.log_file);
+  gCef.utf16_clear(&settings.locale);
+  gCef.utf16_clear(&settings.keychain_service_name);
+  gCef.utf16_clear(&settings.keychain_account_name);
+  gStats[@"switches"] = gSwitches ?: @[];
+  gStats[@"zonesAfterInitialize"] = ZoneSnapshot();
+  if (!ok) {
+    gStats[@"error"] = @"cef_initialize returned 0";
+    return false;
+  }
+  gState = CefState::Ready;
+  AdoptCrAppProtocols("afterInitialize");
+  ScheduleWork(0);
+  double end = NowMs() + 5000;
+  SpinEventLoopUntil("WhimsyChromium::Init"_ns, [end] {
+    return gContextInitialized || NowMs() >= end;
+  });
+  gStats[@"contextInitialized"] = @(gContextInitialized);
+  gStats[@"readyMs"] = @(NowMs() - t0);
+  gStats[@"footprintAfterInitMB"] = @(FootprintMB());
+
+  RunOnShutdown(
+      [] {
+        if (gState != CefState::Ready) {
+          return;
+        }
+        DoShutdown(@"quit");
+      },
+      ShutdownPhase::AppShutdownConfirmed);
+  return true;
+}
+
+std::string SanitizeStore(NSString* aStore) {
+  std::string out;
+  for (NSUInteger i = 0; i < [aStore length] && out.size() < 64; i++) {
+    unichar c = [aStore characterAtIndex:i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_') {
+      out.push_back(char(c));
+    }
+  }
+  return out;
+}
+
+// One request context per Whimsy profile (data store), each with its own
+// cache_path under root_cache_path. An empty store is in memory.
+cef_request_context_t* ContextFor(NSString* aStore) {
+  std::string key = SanitizeStore(aStore ?: @"");
+  if (key.empty() && [aStore length]) {
+    key = "store";
+  }
+  auto it = gContexts.find(key);
+  if (it != gContexts.end()) {
+    return it->second;
+  }
+  cef_request_context_settings_t settings = {};
+  settings.size = sizeof(settings);
+  settings.persist_session_cookies = 0;
+  if (!key.empty() && key != "ephemeral") {
+    SetCefString(&settings.cache_path,
+                 [RootCachePath()
+                     stringByAppendingPathComponent:
+                         [NSString stringWithUTF8String:key.c_str()]]);
+  }
+  cef_request_context_t* ctx = gCef.create_context(&settings, nullptr);
+  gCef.utf16_clear(&settings.cache_path);
+  if (ctx) {
+    gContexts[key] = ctx;
+  }
+  return ctx;
+}
+
+NSArray* CefContextsJson() {
+  NSMutableArray* out = [NSMutableArray array];
+  for (auto& [key, ctx] : gContexts) {
+    [out addObject:@{
+      @"key" : [NSString stringWithUTF8String:key.c_str()],
+      @"cachePath" : FromUserFree(ctx->get_cache_path(ctx)),
+    }];
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Alerts (gate 10).
+
+NSArray* TextsIn(NSView* aView) {
+  NSMutableArray* out = [NSMutableArray array];
+  for (NSView* sub in [aView subviews]) {
+    if ([sub isKindOfClass:[NSButton class]]) {
+      continue;
+    }
+    if ([sub isKindOfClass:[NSTextField class]]) {
+      NSString* s = [(NSTextField*)sub stringValue];
+      if ([s length]) {
+        [out addObject:s];
+      }
+    }
+    [out addObjectsFromArray:TextsIn(sub)];
+  }
+  return out;
+}
+
+void ButtonsIn(NSView* aView, NSMutableArray* aOut) {
+  for (NSView* sub in [aView subviews]) {
+    if ([sub isKindOfClass:[NSButton class]] &&
+        [[(NSButton*)sub title] length]) {
+      [aOut addObject:sub];
+    }
+    ButtonsIn(sub, aOut);
+  }
+}
+
+bool IsAlertWindow(NSWindow* aWin) {
+  NSString* cls = NSStringFromClass([aWin class]);
+  return [cls rangeOfString:@"Alert"].location != NSNotFound ||
+         ([aWin isSheet] && [aWin isVisible]);
+}
+
+NSDictionary* DescribeWindow(NSWindow* aWin) {
+  NSMutableArray* buttons = [NSMutableArray array];
+  ButtonsIn([aWin contentView], buttons);
+  NSMutableArray* titles = [NSMutableArray array];
+  for (NSButton* b in buttons) {
+    [titles addObject:[b title]];
+  }
+  return @{
+    @"class" : NSStringFromClass([aWin class]),
+    @"title" : [aWin title] ?: @"",
+    @"visible" : @([aWin isVisible]),
+    @"level" : @([aWin level]),
+    @"sheet" : @([aWin isSheet]),
+    @"sheetParent" : [aWin sheetParent]
+        ? NSStringFromClass([[aWin sheetParent] class])
+        : @"",
+    @"isModalWindow" : @([NSApp modalWindow] == aWin),
+    @"texts" : TextsIn([aWin contentView]),
+    @"buttons" : titles,
+  };
+}
+
+uint32_t DismissAlerts(bool aLog) {
+  uint32_t closed = 0;
+  for (NSWindow* win in [NSApp windows]) {
+    if (![win isVisible] || !IsAlertWindow(win)) {
+      continue;
+    }
+    if (aLog) {
+      if (!gAlertLog) {
+        gAlertLog = [[NSMutableArray alloc] init];
+      }
+      NSMutableDictionary* d = [[DescribeWindow(win) mutableCopy] autorelease];
+      d[@"t"] = @(NowMs());
+      d[@"modalSession"] = @([NSApp modalWindow] != nil);
+      [gAlertLog addObject:d];
+    }
+    NSMutableArray* buttons = [NSMutableArray array];
+    ButtonsIn([win contentView], buttons);
+    if ([buttons count]) {
+      [(NSButton*)buttons[0] performClick:nil];
+      closed++;
+    }
+  }
+  return closed;
+}
+
+NSTimer* gAlertTimer = nil;
+
+// ---------------------------------------------------------------------------
+// Shutdown (gate 4).
+
+NSDictionary* gShutdownReport = nil;
+
+}  // namespace
+
+NSDictionary* DoShutdown(NSString* aReason) {
+  if (gState != CefState::Ready) {
+    return gShutdownReport ?: @{@"error" : @"not running"};
+  }
+  NSMutableDictionary* r = [NSMutableDictionary dictionary];
+  r[@"reason"] = aReason;
+  r[@"helpersBefore"] = HelperProcesses();
+  r[@"openBrowsersBefore"] = @(gOpenBrowsers);
+  double t0 = NowMs();
+  if (gTabs) {
+    for (auto& entry : *gTabs) {
+      CancelPendingForTab(entry.mId);
+      if (entry.mBrowser) {
+        cef_browser_host_t* host = entry.mBrowser->get_host(entry.mBrowser);
+        if (host) {
+          host->close_browser(host, 1);
+          Rel(host);
+        }
+      }
+    }
+  }
+  double end = NowMs() + 2000;
+  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns,
+                     [end] { return gOpenBrowsers <= 0 || NowMs() >= end; });
+  r[@"closeBrowsersMs"] = @(NowMs() - t0);
+  r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
+  if (gTabs) {
+    for (auto& entry : *gTabs) {
+      Rel(entry.mBrowser);
+      entry.mBrowser = nullptr;
+      [entry.mHost removeFromSuperview];
+      [entry.mHost release];
+      entry.mHost = nil;
+      [entry.mStore release];
+      entry.mStore = nil;
+      if (entry.mChildView) {
+        SetWindowHoles(entry.mChildView, &kChromiumHoleOwner, {});
+      }
+    }
+    gTabs = nullptr;
+  }
+  gEvalPromises.clear();
+  for (auto& [key, ctx] : gContexts) {
+    RelContext(ctx);
+  }
+  gContexts.clear();
+  for (int i = 0; i < 10; i++) {
+    gInWork = true;
+    gCef.do_message_loop_work();
+    gInWork = false;
+  }
+  if (gPumpTimer) {
+    gPumpTimer->Cancel();
+    gPumpTimer = nullptr;
+  }
+  double s0 = NowMs();
+  gCef.shutdown();
+  double shutdownMs = NowMs() - s0;
+  gState = CefState::ShutDown;
+  r[@"cefShutdownMs"] = @(shutdownMs);
+  // Helpers exit on their own once the browser process lets go.
+  double h0 = NowMs();
+  NSDictionary* status = HelpersSeenStatus();
+  while ([status[@"alive"] intValue] > 0 && NowMs() - h0 < 3000) {
+    usleep(50 * 1000);
+    status = HelpersSeenStatus();
+  }
+  r[@"helpersExitWaitMs"] = @(NowMs() - h0);
+  r[@"helpersAfter"] = status;
+  r[@"totalMs"] = @(NowMs() - t0);
+  // Gate 11: CefShutdown finalizes the net log; keep a copy where the
+  // profile's deletion can't take it.
+  if (gNetLogPath) {
+    NSString* copy = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:@"whimsy-cef-netlog.json"];
+    NSFileManager* fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:copy error:nil];
+    if ([fm copyItemAtPath:gNetLogPath toPath:copy error:nil]) {
+      r[@"netLogCopy"] = copy;
+    }
+  }
+  gShutdownReport = [r retain];
+  NSString* json = ToJSON(r);
+  fprintf(stderr,
+          "WHIMSY-CEF: CefShutdown took %.0f ms (%s); helpers alive after "
+          "%.0f ms: %d of %d seen; %s\n",
+          shutdownMs, [aReason UTF8String], NowMs() - h0,
+          [status[@"alive"] intValue], [status[@"seen"] intValue],
+          [json UTF8String]);
+  [json writeToFile:[NSTemporaryDirectory()
+                        stringByAppendingPathComponent:
+                            @"whimsy-cef-shutdown.json"]
+         atomically:YES
+           encoding:NSUTF8StringEncoding
+              error:nil];
+  return r;
+}
+
+namespace {
+
+void UpdateHoles(NSView* aChildView) {
+  if (!aChildView) {
+    return;
+  }
+  std::vector<EngineHole> holes;
+  if (gTabs) {
+    for (const auto& entry : *gTabs) {
+      if (entry.mChildView == aChildView && entry.mBelow && entry.mVisible &&
+          !NSIsEmptyRect(entry.mHoleInChild)) {
+        holes.push_back(EngineHole{entry.mHoleInChild, entry.mHoleRadius,
+                                   entry.mExclusionsInChild});
+      }
+    }
+  }
+  SetWindowHoles(aChildView, &kChromiumHoleOwner, std::move(holes));
+}
+
+bool IsEntryFocused(const TabEntry& aEntry) {
+  if (!aEntry.mHost) {
+    return false;
+  }
+  NSResponder* first = [[aEntry.mHost window] firstResponder];
+  return [first isKindOfClass:[NSView class]] &&
+         [(NSView*)first isDescendantOf:aEntry.mHost];
+}
+
+bool FindFocusedTab(NSWindow* aWindow, NSView** aChildView,
+                    const std::vector<ReservedShortcut>** aShortcuts) {
+  if (!gTabs) {
+    return false;
+  }
+  for (const auto& entry : *gTabs) {
+    if (entry.mVisible && entry.mChildView &&
+        [entry.mChildView window] == aWindow && IsEntryFocused(entry)) {
+      *aChildView = entry.mChildView;
+      *aShortcuts = &entry.mReservedShortcuts;
+      return true;
+    }
+  }
+  return false;
+}
+
+cef_browser_host_t* HostOf(TabEntry* aEntry) {
+  return aEntry && aEntry->mBrowser
+             ? aEntry->mBrowser->get_host(aEntry->mBrowser)
+             : nullptr;
+}
+
+cef_frame_t* MainFrameOf(TabEntry* aEntry) {
+  return aEntry && aEntry->mBrowser
+             ? aEntry->mBrowser->get_main_frame(aEntry->mBrowser)
+             : nullptr;
+}
+
+NSArray* ViewTree(NSView* aView, int aDepth) {
+  NSMutableArray* out = [NSMutableArray array];
+  if (aDepth > 4) {
+    return out;
+  }
+  for (NSView* sub in [aView subviews]) {
+    [out addObject:@{
+      @"class" : NSStringFromClass([sub class]),
+      @"frame" : NSStringFromRect([sub frame]),
+      @"hidden" : @([sub isHidden]),
+      @"layer" : @([sub wantsLayer]),
+      @"children" : ViewTree(sub, aDepth + 1),
+    }];
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 6: keychain matching, in a throwaway keychain file.
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+NSString* FindGeneric(SecKeychainRef aKc, NSString* aService,
+                      NSString* aAccount) {
+  NSMutableDictionary* q = [NSMutableDictionary dictionary];
+  q[(id)kSecClass] = (id)kSecClassGenericPassword;
+  q[(id)kSecMatchSearchList] = @[ (id)aKc ];
+  q[(id)kSecReturnData] = @YES;
+  q[(id)kSecReturnAttributes] = @YES;
+  q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
+  if (aService) {
+    q[(id)kSecAttrService] = aService;
+  }
+  if (aAccount) {
+    q[(id)kSecAttrAccount] = aAccount;
+  }
+  CFTypeRef result = nullptr;
+  OSStatus st = SecItemCopyMatching((CFDictionaryRef)q, &result);
+  if (st != errSecSuccess || !result) {
+    return [NSString stringWithFormat:@"status %d", int(st)];
+  }
+  NSDictionary* attrs = (NSDictionary*)result;
+  NSData* data = attrs[(id)kSecValueData];
+  NSString* out = [NSString
+      stringWithFormat:@"found svc=%@ acct=%@ data=%@",
+                       attrs[(id)kSecAttrService] ?: @"(none)",
+                       attrs[(id)kSecAttrAccount] ?: @"(none)",
+                       data ? [[[NSString alloc]
+                                  initWithData:data
+                                      encoding:NSUTF8StringEncoding]
+                                  autorelease]
+                            : @""];
+  CFRelease(result);
+  return out;
+}
+
+OSStatus AddGeneric(SecKeychainRef aKc, NSString* aService, NSString* aAccount,
+                    NSString* aSecret) {
+  NSMutableDictionary* q = [NSMutableDictionary dictionary];
+  q[(id)kSecClass] = (id)kSecClassGenericPassword;
+  q[(id)kSecUseKeychain] = (id)aKc;
+  if (aService) {
+    q[(id)kSecAttrService] = aService;
+  }
+  q[(id)kSecAttrAccount] = aAccount;
+  q[(id)kSecValueData] = [aSecret dataUsingEncoding:NSUTF8StringEncoding];
+  return SecItemAdd((CFDictionaryRef)q, nullptr);
+}
+
+NSDictionary* RunKeychainProbe(NSString* aDir) {
+  NSMutableDictionary* out = [NSMutableDictionary dictionary];
+  CFArrayRef before = nullptr;
+  SecKeychainCopySearchList(&before);
+  out[@"searchListBefore"] = @(before ? CFArrayGetCount(before) : -1);
+  NSString* path = [aDir stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"spike-%d.keychain",
+                                                        int(getpid())]];
+  [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+  SecKeychainRef kc = nullptr;
+  const char* pw = "whimsy-spike";
+  OSStatus st = SecKeychainCreate([path fileSystemRepresentation],
+                                  UInt32(strlen(pw)), pw, false, nullptr, &kc);
+  out[@"create"] = @(int(st));
+  if (st != errSecSuccess || !kc) {
+    if (before) CFRelease(before);
+    return out;
+  }
+  CFArrayRef after = nullptr;
+  SecKeychainCopySearchList(&after);
+  out[@"searchListAfter"] = @(after ? CFArrayGetCount(after) : -1);
+  out[@"searchListUnchanged"] =
+      @(before && after && CFEqual(before, after));
+
+  // Gecko's item (KeychainSecret.cpp: kSecClass + kSecAttrAccount only).
+  NSString* geckoLabel = @"Whimsy Encrypted Storage";
+  out[@"addGeckoStyle"] = @(int(AddGeneric(kc, nil, geckoLabel, @"gecko")));
+  // What Chromium's os_crypt looks up (service + account), against it.
+  NSString* svc = @"Whimsy Chromium Safe Storage";
+  out[@"chromiumLookupOfGeckoItem"] = FindGeneric(kc, svc, geckoLabel);
+  out[@"chromiumLookupEmptyService"] = FindGeneric(kc, @"", geckoLabel);
+  out[@"accountOnlyLookup"] = FindGeneric(kc, nil, geckoLabel);
+  // Chromium's own item, and whether Gecko's account-only query collides.
+  out[@"addChromiumStyle"] =
+      @(int(AddGeneric(kc, svc, @"Whimsy Chromium", @"chromium")));
+  out[@"chromiumLookupOwnItem"] = FindGeneric(kc, svc, @"Whimsy Chromium");
+  out[@"geckoLookupStillGecko"] = FindGeneric(kc, nil, geckoLabel);
+  // The one shared item: service = Chromium's service, account = Gecko's
+  // label. Both lookups would then need to agree on it.
+  NSString* sharedSvc = @"Whimsy Safe Storage";
+  out[@"addShared"] =
+      @(int(AddGeneric(kc, sharedSvc, @"Whimsy Shared", @"shared")));
+  out[@"sharedChromiumLookup"] =
+      FindGeneric(kc, sharedSvc, @"Whimsy Shared");
+  out[@"sharedGeckoAccountOnly"] = FindGeneric(kc, nil, @"Whimsy Shared");
+  // Who would own the item's ACL: CEF's os_crypt runs in the browser
+  // process, which is Whimsy itself.
+  out[@"processPath"] = [[NSBundle mainBundle] executablePath] ?: @"";
+  SecKeychainDelete(kc);
+  CFRelease(kc);
+  [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+  if (before) CFRelease(before);
+  if (after) CFRelease(after);
+  return out;
+}
+
+#pragma clang diagnostic pop
+
+NSString* JSStringLiteral(NSString* aStr) {
+  NSData* data = [NSJSONSerialization dataWithJSONObject:@[ aStr ?: @"" ]
+                                                 options:0
+                                                   error:nil];
+  NSString* arr = [[[NSString alloc] initWithData:data
+                                         encoding:NSUTF8StringEncoding]
+      autorelease];
+  return [arr substringWithRange:NSMakeRange(1, [arr length] - 2)];
+}
+
+void RunScript(TabEntry* aEntry, NSString* aCode) {
+  cef_frame_t* frame = MainFrameOf(aEntry);
+  if (!frame) {
+    return;
+  }
+  CefStr code(aCode);
+  CefStr url(@"about:whimsy-spike");
+  frame->execute_java_script(frame, code.get(), url.get(), 1);
+  Rel(frame);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// XPCOM.
+
+namespace whimsy {
+
+NS_IMPL_ISUPPORTS(nsWhimsyChromium, nsIWhimsyEngineTab, nsIWhimsyChromiumSpike)
+
+NS_IMETHODIMP
+nsWhimsyChromium::GetEngine(nsACString& aOut) {
+  aOut.AssignLiteral("chromium");
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Available(mozIDOMWindowProxy* aWindow, bool* aOut) {
+  NS_ENSURE_ARG_POINTER(aOut);
+  *aOut = false;
+  if (!XRE_IsParentProcess() || gfxPlatform::IsHeadless() ||
+      gState == CefState::Failed || gState == CefState::ShutDown) {
+    return NS_OK;
+  }
+  NSString* binary = [FrameworkDir()
+      stringByAppendingPathComponent:@"Chromium Embedded Framework"];
+  if (![[NSFileManager defaultManager] fileExistsAtPath:binary] ||
+      ![[NSFileManager defaultManager] fileExistsAtPath:HelperPath()]) {
+    return NS_OK;
+  }
+  if (aWindow && ChildViewForWindow(aWindow) == nil) {
+    return NS_OK;
+  }
+  *aOut = true;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
+                            const nsAString& aDataStoreId,
+                            const nsAString& aLayerMode,
+                            nsIWhimsyEngineTabListener* aListener,
+                            uint32_t* aOutId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NS_ENSURE_ARG_POINTER(aOutId);
+  *aOutId = 0;
+  if (!XRE_IsParentProcess() || gfxPlatform::IsHeadless() || !EnsureCef()) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  NSView* childView = ChildViewForWindow(aWindow);
+  if (!childView) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  if (!gTabs) {
+    gTabs = new nsTArray<TabEntry>();
+  }
+  EnsureKeyMonitor(FindFocusedTab);
+
+  NSString* store = nsCocoaUtils::ToNSString(aDataStoreId);
+  cef_request_context_t* ctx = ContextFor(store);
+  bool below = aLayerMode.EqualsLiteral("below");
+  WhimsyChromiumHost* host =
+      [[WhimsyChromiumHost alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+  host.autoresizingMask = NSViewNotSizable;
+  if (below) {
+    EnsureChildViewHitTestInstalled(childView);
+    NSView* parent = [childView superview] ?: childView;
+    if (parent != childView) {
+      [parent addSubview:host positioned:NSWindowBelow relativeTo:childView];
+    } else {
+      [childView addSubview:host];
+    }
+  } else {
+    [childView addSubview:host];
+  }
+
+  uint32_t newId = gNextId++;
+  TabEntry entry;
+  entry.mId = newId;
+  entry.mBelow = below;
+  entry.mChildView = childView;
+  entry.mHost = host;
+  entry.mStore = [store retain];
+  entry.mListener = aListener;
+  entry.mRequestedStyle = gRequestedStyle;
+  gTabs->AppendElement(std::move(entry));
+
+  cef_window_info_t info = {};
+  info.size = sizeof(info);
+  info.parent_view = host;
+  info.bounds = {0, 0, 10, 10};
+  info.runtime_style = gRequestedStyle.EqualsLiteral("chrome")
+                           ? CEF_RUNTIME_STYLE_CHROME
+                       : gRequestedStyle.EqualsLiteral("default")
+                           ? CEF_RUNTIME_STYLE_DEFAULT
+                           : CEF_RUNTIME_STYLE_ALLOY;
+  cef_browser_settings_t bs = {};
+  bs.size = sizeof(bs);
+  CefStr url(@"about:blank");
+  if (ctx) {
+    ctx->base.base.add_ref(&ctx->base.base);  // the call takes one
+  }
+  gCreatingId = newId;
+  double t0 = NowMs();
+  cef_browser_t* browser =
+      gCef.create_browser_sync(&info, &gClient, url.get(), &bs, nullptr, ctx);
+  double ms = NowMs() - t0;
+  gCreatingId = 0;
+  TabEntry* stored = FindEntry(newId);
+  if (!browser || !stored) {
+    if (stored) {
+      [stored->mHost removeFromSuperview];
+      [stored->mHost release];
+      [stored->mStore release];
+      gTabs->RemoveElementsBy(
+          [newId](const TabEntry& e) { return e.mId == newId; });
+    }
+    Rel(browser);
+    return NS_ERROR_FAILURE;
+  }
+  stored->mBrowser = browser;
+  stored->mBrowserId = browser->get_identifier(browser);
+  for (NSView* sub in [host subviews]) {
+    [sub setFrame:[host bounds]];
+    sub.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  }
+  gStats[@"lastCreateBrowserMs"] = @(ms);
+  *aOutId = newId;
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
+                           double aHeight, double aRadius,
+                           const nsAString& aExclusionsJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mHost || !entry->mChildView) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSRect rectInChild =
+      NSMakeRect(aX, aY, std::max(0.0, aWidth), std::max(0.0, aHeight));
+  entry->mHoleInChild = rectInChild;
+  entry->mExclusionsInChild.clear();
+  if (!aExclusionsJson.IsEmpty()) {
+    NSData* data = [nsCocoaUtils::ToNSString(aExclusionsJson)
+        dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                       options:0
+                                                         error:nil]
+                     : nil;
+    if ([parsed isKindOfClass:[NSArray class]]) {
+      for (id item in (NSArray*)parsed) {
+        if ([item isKindOfClass:[NSArray class]] && [item count] >= 4) {
+          NSRect r = NSMakeRect([item[0] doubleValue], [item[1] doubleValue],
+                                [item[2] doubleValue], [item[3] doubleValue]);
+          if (r.size.width > 0.5 && r.size.height > 0.5) {
+            entry->mExclusionsInChild.push_back(r);
+          }
+        }
+      }
+    }
+  }
+  NSView* parent = [entry->mHost superview];
+  NSRect frame = rectInChild;
+  if (parent && parent != entry->mChildView) {
+    frame = [entry->mChildView convertRect:rectInChild toView:parent];
+  }
+  [entry->mHost setFrame:frame];
+  [entry->mHost setCornerRadius:std::max(0.0, aRadius)];
+  entry->mHoleRadius = std::max(0.0, aRadius);
+  if (entry->mBelow) {
+    UpdateHoles(entry->mChildView);
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetVisible(uint32_t aId, bool aVisible) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mHost) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (!aVisible && IsEntryFocused(*entry) && entry->mChildView) {
+    [[entry->mChildView window] makeFirstResponder:entry->mChildView];
+  }
+  entry->mVisible = aVisible;
+  [entry->mHost setHidden:!aVisible];
+  if (entry->mBelow) {
+    UpdateHoles(entry->mChildView);
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::LoadURL(uint32_t aId, const nsAString& aURL) {
+  TabEntry* entry = FindEntry(aId);
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  CefStr url(nsCocoaUtils::ToNSString(aURL));
+  frame->load_url(frame, url.get());
+  Rel(frame);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::LoadHTML(uint32_t aId, const nsAString& aHTML,
+                           const nsAString& aBaseURL) {
+  NSData* data =
+      [nsCocoaUtils::ToNSString(aHTML) dataUsingEncoding:NSUTF8StringEncoding];
+  NSString* url = [@"data:text/html;charset=utf-8;base64,"
+      stringByAppendingString:[data base64EncodedStringWithOptions:0]];
+  nsAutoString spec;
+  AssignNS(spec, url);
+  return LoadURL(aId, spec);
+}
+
+#define BROWSER_CALL(aId, aCall)          \
+  TabEntry* entry = FindEntry(aId);        \
+  if (!entry || !entry->mBrowser) {        \
+    return NS_ERROR_INVALID_ARG;           \
+  }                                        \
+  cef_browser_t* b = entry->mBrowser;      \
+  aCall;                                   \
+  return NS_OK;
+
+NS_IMETHODIMP
+nsWhimsyChromium::GoBack(uint32_t aId) { BROWSER_CALL(aId, b->go_back(b)); }
+
+NS_IMETHODIMP
+nsWhimsyChromium::GoForward(uint32_t aId) {
+  BROWSER_CALL(aId, b->go_forward(b));
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Reload(uint32_t aId) { BROWSER_CALL(aId, b->reload(b)); }
+
+NS_IMETHODIMP
+nsWhimsyChromium::Stop(uint32_t aId) { BROWSER_CALL(aId, b->stop_load(b)); }
+
+NS_IMETHODIMP
+nsWhimsyChromium::CanGoBack(uint32_t aId, bool* aOut) {
+  BROWSER_CALL(aId, *aOut = b->can_go_back(b));
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::CanGoForward(uint32_t aId, bool* aOut) {
+  BROWSER_CALL(aId, *aOut = b->can_go_forward(b));
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::IsLoading(uint32_t aId, bool* aOut) {
+  BROWSER_CALL(aId, *aOut = b->is_loading(b));
+}
+
+#undef BROWSER_CALL
+
+NS_IMETHODIMP
+nsWhimsyChromium::Focus(uint32_t aId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  cef_browser_host_t* host = HostOf(entry);
+  if (!host) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSView* view = [[entry->mHost subviews] firstObject];
+  if (view) {
+    [[entry->mHost window] makeFirstResponder:view];
+  }
+  host->set_focus(host, 1);
+  Rel(host);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Blur(uint32_t aId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  cef_browser_host_t* host = HostOf(entry);
+  if (!host) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  host->set_focus(host, 0);
+  Rel(host);
+  if (IsEntryFocused(*entry) && entry->mChildView) {
+    [[entry->mChildView window] makeFirstResponder:entry->mChildView];
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::IsFocused(uint32_t aId, bool* aOut) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  *aOut = IsEntryFocused(*entry);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetReservedShortcuts(uint32_t aId,
+                                       const nsAString& aShortcutsJson) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  entry->mReservedShortcuts = ParseReservedShortcuts(aShortcutsJson);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
+                           JSContext* aCx, Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NS_ENSURE_ARG_POINTER(aOutPromise);
+  *aOutPromise = nullptr;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  nsIGlobalObject* global = xpc::CurrentNativeGlobal(aCx);
+  if (!global) {
+    return NS_ERROR_UNEXPECTED;
+  }
+  ErrorResult rv;
+  RefPtr<Promise> promise = Promise::Create(global, rv);
+  if (rv.Failed()) {
+    return rv.StealNSResult();
+  }
+  uint32_t key = gNextEvalId++;
+  gEvalPromises[key] = promise;
+  NSString* code = [NSString
+      stringWithFormat:
+          @"(async()=>{let r,e;try{r=await (0,eval)(%@)}catch(x){e=String(x)}"
+          @"let s=typeof r==='string'?r:(r===undefined||r===null)?'':"
+          @"JSON.stringify(r);console.log(%@+%u+':'+JSON.stringify({r:s,e}))"
+          @"})()",
+          JSStringLiteral(nsCocoaUtils::ToNSString(aScript)),
+          JSStringLiteral(kEvalPrefix), key];
+  RunScript(entry, code);
+  promise.forget(aOutPromise);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::HitTestAt(uint32_t aId, double aX, double aY,
+                            nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  aOut.Truncate();
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mChildView || !entry->mHost) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSView* root = [[[entry->mChildView window] contentView] superview];
+  if (!root) {
+    return NS_ERROR_FAILURE;
+  }
+  NSPoint inRoot = [entry->mChildView convertPoint:NSMakePoint(aX, aY)
+                                            toView:root];
+  NSView* hit = [root hitTest:inRoot];
+  if (!hit) {
+    aOut.AssignLiteral("none");
+  } else if (hit == entry->mHost || [hit isDescendantOf:entry->mHost]) {
+    aOut.AssignLiteral("chromium");
+  } else if (hit == entry->mChildView ||
+             [hit isDescendantOf:entry->mChildView]) {
+    aOut.AssignLiteral("gecko");
+  } else {
+    aOut.AssignLiteral("other");
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::AcceptsFirstMouseAt(uint32_t aId, double aX, double aY,
+                                      bool* aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  *aOut = false;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mChildView || !entry->mHost) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSView* root = [[[entry->mChildView window] contentView] superview];
+  NSPoint inRoot = [entry->mChildView convertPoint:NSMakePoint(aX, aY)
+                                            toView:root];
+  NSView* hit = [root hitTest:inRoot];
+  if (hit && (hit == entry->mHost || [hit isDescendantOf:entry->mHost])) {
+    *aOut = [hit acceptsFirstMouse:nil];
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::DestroyTab(uint32_t aId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_OK;
+  }
+  CancelPendingForTab(aId);
+  NSView* child = entry->mChildView;
+  if (IsEntryFocused(*entry) && child) {
+    [[child window] makeFirstResponder:child];
+  }
+  if (cef_browser_host_t* host = HostOf(entry)) {
+    host->close_browser(host, 1);
+    Rel(host);
+  }
+  Rel(entry->mBrowser);
+  entry->mBrowser = nullptr;
+  // CEF removes its own view when the close completes; the host can go now.
+  [entry->mHost removeFromSuperview];
+  [entry->mHost release];
+  [entry->mStore release];
+  gTabs->RemoveElementsBy([aId](const TabEntry& e) { return e.mId == aId; });
+  UpdateHoles(child);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX,
+                                    double aY, double aWidth, double aHeight,
+                                    nsAString& aOut) {
+  return ::whimsy::SampleWindowColor(aWindow, aX, aY, aWidth, aHeight, aOut);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::GetCookies(const nsAString&, const nsAString&, JSContext*,
+                             Promise**) {
+  return NS_ERROR_NOT_IMPLEMENTED;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetCookies(const nsAString&, const nsAString&,
+                             const nsAString&, JSContext*, Promise**) {
+  return NS_ERROR_NOT_IMPLEMENTED;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SaveSessionState(uint32_t, nsAString& aOut) {
+  aOut.AssignLiteral("{}");
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::RestoreSessionState(uint32_t, const nsAString&, bool* aOut) {
+  *aOut = false;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Respond(uint32_t, uint32_t aRequestId,
+                          const nsAString& aResponseJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  AnswerPending(aRequestId, DictFromJSON(aResponseJson));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::CancelDownload(uint32_t) { return NS_OK; }
+
+NS_IMETHODIMP
+nsWhimsyChromium::CurrentEpoch(uint32_t, nsAString& aOut) {
+  aOut.Truncate();
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::EvaluateGuarded(uint32_t aId, const nsAString&,
+                                  const nsAString& aScript, JSContext* aCx,
+                                  Promise** aOutPromise) {
+  return Evaluate(aId, aScript, aCx, aOutPromise);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
+  aOut.AssignLiteral("{}");
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::KillContentProcessForTesting(uint32_t) {
+  return NS_ERROR_NOT_IMPLEMENTED;
+}
+
+// nsIWhimsyChromiumSpike.
+
+NS_IMETHODIMP
+nsWhimsyChromium::GetState(nsACString& aOut) {
+  switch (gState) {
+    case CefState::Unloaded:
+      aOut.AssignLiteral("unloaded");
+      break;
+    case CefState::Ready:
+      aOut.AssignLiteral("ready");
+      break;
+    case CefState::Failed:
+      aOut.AssignLiteral("failed");
+      break;
+    case CefState::ShutDown:
+      aOut.AssignLiteral("shutdown");
+      break;
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::InitializeForTesting(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  if (XRE_IsParentProcess() && !gfxPlatform::IsHeadless()) {
+    EnsureCef();
+  }
+  return StatsJson(aOut);
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::StatsJson(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NSMutableDictionary* d =
+      gStats ? [[gStats mutableCopy] autorelease] : [NSMutableDictionary dictionary];
+  nsAutoCString state;
+  GetState(state);
+  d[@"state"] = [NSString stringWithUTF8String:state.get()];
+  d[@"pump"] = @{
+    @"scheduleCalls" : @(gScheduleCalls.load()),
+    @"scheduleOffMain" : @(gScheduleOffMain.load()),
+    @"scheduleImmediate" : @(gScheduleImmediate.load()),
+    @"workCalls" : @(gWorkCalls),
+    @"workTotalMs" : @(gWorkTotalMs),
+    @"workMaxMs" : @(gWorkMaxMs),
+    @"reentrySkips" : @(gReentrySkips),
+    @"reentrySkipsDuringNest" : @(gReentrySkipsDuringNest),
+    @"nestedRuns" : @(gNestedRuns),
+    @"inWork" : @(gInWork),
+  };
+  NSMutableDictionary* crapp =
+      gCrApp ? [[gCrApp mutableCopy] autorelease] : [NSMutableDictionary dictionary];
+  crapp[@"sendEventCalls"] = @(gSendEventCalls);
+  crapp[@"isHandlingQueries"] = @(gIsHandlingQueries);
+  crapp[@"conformsNow"] =
+      @([NSApp conformsToProtocol:@protocol(CrAppControlProtocol)]);
+  d[@"crApp"] = crapp;
+  d[@"handlerCalls"] = gHandlerCalls ?: @{};
+  d[@"handlers"] = @{
+    @"cert" : @(gCertHandler),
+    @"loaderror" : @(gLoadErrorHandler),
+    @"jsdialog" : @(gJSDialogHandler),
+    @"permission" : @(gPermissionHandler),
+    @"media" : @(gMediaHandler),
+    @"auth" : @(gAuthHandler),
+  };
+  d[@"alertLog"] = gAlertLog ?: @[];
+  d[@"zonesNow"] = ZoneSnapshot();
+  d[@"footprintMB"] = @(FootprintMB());
+  d[@"helpers"] = HelperProcesses();
+  d[@"helpersSeen"] = HelpersSeenStatus();
+  d[@"openBrowsers"] = @(gOpenBrowsers);
+  d[@"closedBrowsers"] = @(gClosedBrowsers);
+  d[@"tabs"] = @(gTabs ? gTabs->Length() : 0);
+  d[@"pending"] = @(gPending.size());
+  d[@"rootCachePath"] = gRootCachePath ?: @"";
+  d[@"netLogPath"] = gNetLogPath ?: @"";
+  if (gState == CefState::Ready) {
+    d[@"contexts"] = CefContextsJson();
+  }
+  if (gShutdownReport) {
+    d[@"shutdown"] = gShutdownReport;
+  }
+  AssignNS(aOut, ToJSON(d));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::GetRequestedRuntimeStyle(nsACString& aOut) {
+  aOut = gRequestedStyle;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetRequestedRuntimeStyle(const nsACString& aStyle) {
+  gRequestedStyle = aStyle;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::RuntimeStyleInfo(uint32_t aId, nsAString& aOut) {
+  TabEntry* entry = FindEntry(aId);
+  cef_browser_host_t* host = HostOf(entry);
+  if (!host) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  cef_runtime_style_t style = host->get_runtime_style(host);
+  Rel(host);
+  NSString* actual = style == CEF_RUNTIME_STYLE_ALLOY    ? @"alloy"
+                     : style == CEF_RUNTIME_STYLE_CHROME ? @"chrome"
+                                                         : @"default";
+  AssignNS(aOut, ToJSON(@{
+             @"requested" : [NSString
+                 stringWithUTF8String:entry->mRequestedStyle.get()],
+             @"actual" : actual,
+           }));
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetHandlerEnabled(const nsACString& aGroup, bool aEnabled) {
+  if (aGroup.EqualsLiteral("cert")) {
+    gCertHandler = aEnabled;
+  } else if (aGroup.EqualsLiteral("loaderror")) {
+    gLoadErrorHandler = aEnabled;
+  } else if (aGroup.EqualsLiteral("jsdialog")) {
+    gJSDialogHandler = aEnabled;
+  } else if (aGroup.EqualsLiteral("permission")) {
+    gPermissionHandler = aEnabled;
+  } else if (aGroup.EqualsLiteral("media")) {
+    gMediaHandler = aEnabled;
+  } else if (aGroup.EqualsLiteral("auth")) {
+    gAuthHandler = aEnabled;
+  } else {
+    return NS_ERROR_INVALID_ARG;
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::RecentEventsJson(nsAString& aOut) {
+  AssignNS(aOut, ToJSON(gRecentEvents ?: @[]));
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ClearRecentEvents() {
+  [gRecentEvents removeAllObjects];
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ContextInfo(const nsAString& aDataStoreId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  if (gState != CefState::Ready) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  cef_request_context_t* ctx =
+      ContextFor(nsCocoaUtils::ToNSString(aDataStoreId));
+  if (!ctx) {
+    return NS_ERROR_FAILURE;
+  }
+  cef_request_context_t* global = gCef.get_global_context();
+  bool sameAsGlobal = global && ctx->is_same(ctx, global);  // takes global's ref
+  NSString* cachePath = FromUserFree(ctx->get_cache_path(ctx));
+  bool onDisk = [cachePath length] &&
+                [[NSFileManager defaultManager] fileExistsAtPath:cachePath];
+  AssignNS(aOut, ToJSON(@{
+             @"cachePath" : cachePath,
+             @"onDisk" : @(onDisk),
+             @"underRoot" : @([cachePath hasPrefix:RootCachePath()]),
+             @"sameAsGlobal" : @(sameAsGlobal),
+             @"rootCachePath" : RootCachePath(),
+             @"contexts" : @(gContexts.size()),
+           }));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::WindowsJson(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NSMutableArray* out = [NSMutableArray array];
+  for (NSWindow* win in [NSApp windows]) {
+    [out addObject:DescribeWindow(win)];
+  }
+  AssignNS(aOut, ToJSON(@{
+             @"windows" : out,
+             @"modalWindow" : [NSApp modalWindow]
+                 ? NSStringFromClass([[NSApp modalWindow] class])
+                 : @"",
+           }));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::DismissNativeAlerts(uint32_t* aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  *aOut = DismissAlerts(true);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ArmAlertAutoDismiss(uint32_t aMs) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  [gAlertTimer invalidate];
+  [gAlertTimer release];
+  double end = NowMs() + aMs;
+  gAlertTimer = [[NSTimer timerWithTimeInterval:0.2
+                                        repeats:YES
+                                          block:^(NSTimer* aTimer) {
+                                            DismissAlerts(true);
+                                            if (NowMs() >= end) {
+                                              [aTimer invalidate];
+                                            }
+                                          }] retain];
+  [[NSRunLoop currentRunLoop] addTimer:gAlertTimer
+                               forMode:NSRunLoopCommonModes];
+  [[NSRunLoop currentRunLoop] addTimer:gAlertTimer
+                               forMode:NSModalPanelRunLoopMode];
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mHost) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSView* parent = [entry->mHost superview];
+  NSArray* siblings = [parent subviews];
+  NSUInteger hostIndex = [siblings indexOfObject:entry->mHost];
+  NSUInteger childIndex = [siblings indexOfObject:entry->mChildView];
+  cef_browser_host_t* host = HostOf(entry);
+  NSView* handle = host ? (NSView*)host->get_window_handle(host) : nil;
+  Rel(host);
+  AssignNS(aOut, ToJSON(@{
+             @"frame" : NSStringFromRect([entry->mHost frame]),
+             @"cornerRadius" : @(entry->mHost.layer.cornerRadius),
+             @"masksToBounds" : @(entry->mHost.layer.masksToBounds),
+             @"cornerCurve" : entry->mHost.layer.cornerCurve ?: @"",
+             @"belowChildView" : @(hostIndex != NSNotFound &&
+                                   childIndex != NSNotFound &&
+                                   hostIndex < childIndex),
+             @"hidden" : @([entry->mHost isHidden]),
+             @"windowHandleClass" : handle ? NSStringFromClass([handle class])
+                                           : @"",
+             @"windowHandleInHost" : @(handle &&
+                                       [handle isDescendantOf:entry->mHost]),
+             @"windowHandleFrame" : handle ? NSStringFromRect([handle frame])
+                                           : @"",
+             @"tree" : ViewTree(entry->mHost, 0),
+             @"holes" : @(entry->mExclusionsInChild.size()),
+           }));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ArmNestedLoop(uint32_t aMs) {
+  gNestMs = aMs;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::KeychainProbe(const nsAString& aDir, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  AssignNS(aOut, ToJSON(RunKeychainProbe(nsCocoaUtils::ToNSString(aDir))));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ShutdownForTesting(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  AssignNS(aOut, ToJSON(DoShutdown(@"test")));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+}  // namespace whimsy
