@@ -45,6 +45,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsySplitKeys: "resource:///modules/whimsy/WhimsySplitKeys.sys.mjs",
   WhimsySplitLayouts: "resource:///modules/whimsy/WhimsySplitLayouts.sys.mjs",
   WhimsySplitPane: "resource:///modules/whimsy/WhimsySplitPane.sys.mjs",
+  WhimsyPanels: "resource:///modules/whimsy/WhimsyPanels.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.split-row-menu";
@@ -277,7 +278,7 @@ export const WhimsySplitRow = {
     if (event && !anchor) {
       menu.openPopupAtScreen(event.screenX, event.screenY, true, event);
     } else {
-      menu.openPopup(anchor ?? tab, { position: "after_start", isContextMenu: true });
+      menu.openPopup(anchor ?? lazy.WhimsyPanels.tabAnchor(win, tab), { position: "after_start", isContextMenu: true });
     }
     return true;
   },
