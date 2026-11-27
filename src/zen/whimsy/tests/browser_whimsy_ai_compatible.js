@@ -15,7 +15,6 @@ const { WhimsyAIProviders, ENDPOINTS, CLOUD_PROVIDERS, isLoopback } = ChromeUtil
 const { WhimsyAIContext } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIContext.sys.mjs");
 const { OSKeyStoreTestUtils } = ChromeUtils.importESModule("resource://testing-common/OSKeyStoreTestUtils.sys.mjs");
 const { HttpServer } = ChromeUtils.importESModule("resource://testing-common/httpd.sys.mjs");
-const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
 
 const PREFS = [
   "whimsy.ai.auto-enabled",
