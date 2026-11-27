@@ -14,6 +14,7 @@ const ROOT = getRootDirectory(gTestPath).replace("chrome://mochitests/content", 
 
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({ set: [
+    ["whimsy.feature.ai-hints", true],
     ["whimsy.ai.enabled", true],
     ["whimsy.ai.hints.seen", ""],
     ["whimsy.ai.hints.today", ""],

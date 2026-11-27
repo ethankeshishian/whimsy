@@ -398,7 +398,7 @@ add_task(async function mic_click_stops_when_the_window_loses_focus() {
 add_task(async function first_use_toast_only() {
   await setup();
   // Only the voice hint is new here.
-  await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.hints.seen", "ask,context-commands,chat,updates,video-summary,image-text,agent-mode"], ["whimsy.ai.hints.today", ""]] });
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.ai-hints", true], ["whimsy.ai.hints.seen", "ask,context-commands,chat,updates,video-summary,image-text,agent-mode"], ["whimsy.ai.hints.today", ""]] });
   WhimsyAIHints._resetForTesting();
   WhimsyAIHints._setTimingForTesting({ gapMs: 0, seenMs: 5000, timeoutMs: 3000, pollMs: 50 });
   WhimsyDictation.registerHint();
