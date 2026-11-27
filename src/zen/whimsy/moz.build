@@ -40,6 +40,7 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyCaptureParent.sys.mjs",
     "WhimsyCast.sys.mjs",
     "WhimsyCheatSheet.sys.mjs",
+    "WhimsyChromiumEngine.sys.mjs",
     "WhimsyChromiumSpike.sys.mjs",
     "WhimsyClaude.sys.mjs",
     "WhimsyClaudeChild.sys.mjs",

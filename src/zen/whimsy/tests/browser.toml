@@ -71,6 +71,12 @@ run-if = ["os == 'mac'"]
 tags = "whimsy-headed"
 skip-if = ["headless"] # CEF's windowed browser needs a real window
 
+# W32 lane 3 (W8, W9): the downloaded Chromium engine is used only after its
+# signed manifest and every file check out; the keychain sharing logic runs
+# against a throwaway keychain. A fake engine, so no CEF distribution needed.
+["browser_whimsy_chromium_engine.js"]
+run-if = ["os == 'mac'"]
+
 ["browser_whimsy_command_bar_extras.js"]
 
 # W10-27: the floating command bar's open/close motion.

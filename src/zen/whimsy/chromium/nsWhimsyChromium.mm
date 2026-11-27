@@ -10,6 +10,7 @@
 // gates are collected here and read through nsIWhimsyChromiumSpike.
 
 #include "nsWhimsyChromium.h"
+#include "nsWhimsyChromiumRuntime.h"
 #include "mozilla/whimsy/WhimsyEngineWindow.h"
 
 #import <Cocoa/Cocoa.h>
@@ -143,6 +144,10 @@ int gOpenBrowsers = 0;
 int gClosedBrowsers = 0;
 
 NSString* RuntimeDir() {
+  // The engine WhimsyChromiumEngine.sys.mjs downloaded and verified.
+  if (NSString* verified = whimsy::chromium_runtime::VerifiedRuntimeDir()) {
+    return verified;
+  }
   const char* env = getenv("WHIMSY_CHROMIUM_RUNTIME");
   if (env && *env) {
     return [NSString stringWithUTF8String:env];
@@ -874,8 +879,9 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
   if (!gSwitches) {
     gSwitches = [[NSMutableArray alloc] init];
   }
-  // Gate 6: never touch the login keychain unless the owner asks for it.
-  if (!getenv("WHIMSY_CHROMIUM_REAL_KEYCHAIN")) {
+  // W8: the mock keychain stores cookies under a fixed key, so only test
+  // automation uses it; the real path shares Gecko's keychain item.
+  if (whimsy::chromium_runtime::UseMockKeychain()) {
     AppendSwitch(aCmd, @"use-mock-keychain");
   }
   // Gate 11: every request the browser process makes.
@@ -1485,7 +1491,16 @@ bool EnsureCef() {
   if (gState != CefState::Unloaded) {
     return false;
   }
+  // W8/W9: a verified engine and a prepared keychain item come first. Stays
+  // Unloaded on refusal, so a later tab can start CEF once they're ready.
+  NSString* notReady = nil;
+  if (!whimsy::chromium_runtime::BeforeStart(&notReady)) {
+    [gStats release];
+    gStats = [@{@"error" : notReady ?: @"not ready"} mutableCopy];
+    return false;
+  }
   gState = CefState::Failed;
+  [gStats release];
   gStats = [[NSMutableDictionary alloc] init];
   gStats[@"runtimeDir"] = RuntimeDir();
   gStats[@"zonesBeforeDlopen"] = ZoneSnapshot();
@@ -1558,9 +1573,11 @@ bool EnsureCef() {
   SetCefString(&settings.log_file,
                [root stringByAppendingPathComponent:@"cef_debug.log"]);
   SetCefString(&settings.locale, @"en-US");
-  SetCefString(&settings.keychain_service_name,
-               @"Whimsy Chromium Safe Storage");
-  SetCefString(&settings.keychain_account_name, @"Whimsy Chromium");
+  NSString* keychainService = nil;
+  NSString* keychainAccount = nil;
+  whimsy::chromium_runtime::KeychainNames(&keychainService, &keychainAccount);
+  SetCefString(&settings.keychain_service_name, keychainService);
+  SetCefString(&settings.keychain_account_name, keychainAccount);
   gStats[@"settings"] = @{
     @"no_sandbox" : @1,
     @"external_message_pump" : @1,
@@ -1570,8 +1587,9 @@ bool EnsureCef() {
     @"framework_dir_path" : FrameworkDir(),
     @"root_cache_path" : root,
     @"main_bundle_path" : mainBundle,
-    @"keychain_service_name" : @"Whimsy Chromium Safe Storage",
-    @"keychain_account_name" : @"Whimsy Chromium",
+    @"keychain_service_name" : keychainService,
+    @"keychain_account_name" : keychainAccount,
+    @"mock_keychain" : @(whimsy::chromium_runtime::UseMockKeychain()),
   };
 
   static char argv0[] = "Whimsy";

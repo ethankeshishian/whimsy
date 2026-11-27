@@ -1,0 +1,55 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "nsISupports.idl"
+
+// W32 lane 3 (W8, W9): what CEF needs before it may start in Whimsy's
+// process. WhimsyChromiumEngine.sys.mjs downloads the engine, checks its
+// signed manifest and every file's SHA-256, and only then hands the
+// verified folder over here; it also makes sure Gecko's keychain secret
+// exists before CEF can create one of its own.
+[scriptable, uuid(5b1f3c9e-8a47-4f0e-9d6a-2c7e1b4a90d3)]
+interface nsIWhimsyChromiumRuntime : nsISupports
+{
+  // The CEF API version this build was compiled against (CEF_API_VERSION).
+  // An engine manifest must list it in apiVersions.
+  readonly attribute unsigned long apiVersion;
+
+  // The Frameworks folder (holding "Chromium Embedded Framework.framework"
+  // and the five "Whimsy Chromium Helper" apps) that CEF loads from. Call
+  // only after verifying it. Throws NS_ERROR_ALREADY_INITIALIZED once CEF
+  // has started: a process can't switch engines.
+  void useVerifiedRuntime(in AString aFrameworksDir);
+
+  // The folder set above, or "" if none.
+  readonly attribute AString verifiedRuntimeDir;
+
+  // True once CEF has started in this process.
+  readonly attribute boolean started;
+
+  // True when CEF runs with --use-mock-keychain: only under test automation
+  // (and never when WHIMSY_CHROMIUM_REAL_KEYCHAIN is set). The real path
+  // always uses the login keychain.
+  readonly attribute boolean mockKeychain;
+
+  // The keychain service CEF's os_crypt looks up, together with Gecko's
+  // account (OSKeyStore.STORE_LABEL), as one shared item.
+  readonly attribute AString keychainService;
+
+  // Shares Gecko's OSKeyStore item with Chromium: finds the one generic
+  // password whose account is aAccount (Gecko's STORE_LABEL) and, if it has
+  // no service yet, gives it keychainService. Call after OSKeyStore made
+  // sure the secret exists. Returns JSON {ok, action, service, account,
+  // error}: action is "shared" (already had the service), "tagged" (service
+  // added now), or "mock". CEF refuses to start on the real path until this
+  // succeeded, so Chromium never creates a second item under Gecko's
+  // account.
+  AString prepareKeychain(in AString aAccount);
+
+  // Tests only: runs prepareKeychain's logic against a throwaway keychain
+  // file under aDir (never the login keychain): missing item, an untagged
+  // Gecko-style item, a second run, both lookups afterwards, and an
+  // ambiguous account. JSON.
+  AString keychainShareProbe(in AString aDir);
+};

@@ -12,6 +12,7 @@ import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sy
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
 });
 
@@ -68,6 +69,10 @@ export const WhimsyChromiumSpike = {
   async whenContextReady(dataStoreId, ms = CONTEXT_READY_MS) {
     const spike = this.spike;
     if (!spike) {
+      return false;
+    }
+    // W8/W9: the verified engine and the shared keychain item, before CEF.
+    if (!(await lazy.WhimsyChromiumEngine.ensureReady()).ok) {
       return false;
     }
     const end = ChromeUtils.now() + ms;
