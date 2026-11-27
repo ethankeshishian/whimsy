@@ -76,6 +76,47 @@ function parseJSON(data) {
 // looping back to the error page.
 const CERT_RETRY_MS = 30000;
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// W32: each engine's pill icon, on the same 16px grid as the other
+// address-bar pills and painted only in currentColor, so it takes the pill's
+// on-accent color in light and dark. Firefox is the owner's fox C (11-27): an
+// original solid fox face, not Firefox's logo or colors, whose eyes are real
+// cut-outs (evenodd) so the pill shows through them on any theme. WebKit
+// keeps its compass. Chromium's (the audit's U7 option A) goes here when its
+// pill lands.
+const ENGINE_ICONS = {
+  firefox: [
+    [
+      "path",
+      {
+        fill: "currentColor",
+        "fill-rule": "evenodd",
+        d:
+          "M2.2 1.8 6 5.6h4l3.8-3.8.4 6.1L8 14.2 1.8 7.9z" +
+          "M4.4 8.3 6.8 9.4 5.4 7.1z" +
+          "M11.6 8.3 9.2 9.4l1.4-2.3z",
+      },
+    ],
+  ],
+  webkit: [
+    [
+      "circle",
+      {
+        cx: "8",
+        cy: "8",
+        r: "6.25",
+        stroke: "currentColor",
+        "stroke-width": "1.4",
+      },
+    ],
+    [
+      "polygon",
+      { points: "10.8,5.2 9.1,9.1 5.2,10.8 6.9,6.9", fill: "currentColor" },
+    ],
+  ],
+};
+
 function safeNewURI(spec) {
   if (!spec || typeof spec != "string") {
     return null;
@@ -102,6 +143,34 @@ export const WhimsyEngineTabs = {
 
   registerEngine(name, adapter) {
     this._engines.set(name, adapter);
+  },
+
+  // The engine's 12px pill icon (an aria-hidden <svg>), or null for an
+  // engine without one. Engine pills and rows that show an engine's icon
+  // take it from here, so each engine has one drawing everywhere.
+  engineIcon(doc, engine, className = "") {
+    const parts = ENGINE_ICONS[engine];
+    if (!parts) {
+      return null;
+    }
+    const svg = doc.createElementNS(SVG_NS, "svg");
+    if (className) {
+      svg.setAttribute("class", className);
+    }
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("whimsy-engine-icon", engine);
+    for (const [tag, attrs] of parts) {
+      const node = doc.createElementNS(SVG_NS, tag);
+      for (const [name, value] of Object.entries(attrs)) {
+        node.setAttribute(name, value);
+      }
+      svg.append(node);
+    }
+    return svg;
   },
 
   // The service of a tab state's engine (or of an engine name), read each

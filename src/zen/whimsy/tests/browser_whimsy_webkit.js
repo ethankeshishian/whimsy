@@ -365,6 +365,88 @@ add_webkit_task(async function test_availability_and_profile_datastore() {
   );
 });
 
+// W32 fox pill (owner's pick, 11-27): Firefox's engine icon is fox C, an
+// original solid fox face on the pills' 16px grid with its eyes cut out,
+// painted only in currentColor. WebKit's pill keeps its compass and takes
+// it from the same table. Needs no WKWebView: the icons are plain SVG.
+add_task(async function test_engine_pill_icons() {
+  const { WhimsyEngineTabs } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
+  );
+  const FOX_C =
+    "M2.2 1.8 6 5.6h4l3.8-3.8.4 6.1L8 14.2 1.8 7.9z" +
+    "M4.4 8.3 6.8 9.4 5.4 7.1z" +
+    "M11.6 8.3 9.2 9.4l1.4-2.3z";
+
+  const fox = WhimsyEngineTabs.engineIcon(document, "firefox", "probe");
+  Assert.equal(fox.getAttribute("whimsy-engine-icon"), "firefox", "Fox is Firefox's icon");
+  Assert.equal(fox.getAttribute("viewBox"), "0 0 16 16", "Fox is on the 16px grid");
+  Assert.equal(fox.getAttribute("width"), "12", "Fox draws at the pills' 12px");
+  Assert.equal(fox.getAttribute("aria-hidden"), "true", "Fox is decorative");
+  Assert.equal(fox.getAttribute("class"), "probe", "Fox takes the caller's class");
+  const paths = fox.querySelectorAll("path");
+  Assert.equal(fox.children.length, 1, "Fox C is one shape");
+  Assert.equal(paths[0].getAttribute("d"), FOX_C, "Fox C is drawn as the owner picked it");
+  Assert.equal(paths[0].getAttribute("fill-rule"), "evenodd", "Fox's eyes are cut-outs");
+
+  // Every engine icon paints only in currentColor, so it follows the
+  // pill's on-accent color in light and dark.
+  for (const engine of ["firefox", "webkit"]) {
+    const icon = WhimsyEngineTabs.engineIcon(document, engine);
+    for (const node of icon.querySelectorAll("*")) {
+      for (const attr of ["fill", "stroke"]) {
+        const v = node.getAttribute(attr);
+        Assert.ok(
+          v === null || v == "currentColor" || v == "none",
+          `${engine} icon <${node.localName}> ${attr} is currentColor (got ${v})`
+        );
+      }
+    }
+  }
+  Assert.equal(
+    WhimsyEngineTabs.engineIcon(document, "chromium"),
+    null,
+    "No Chromium icon until its pill lands (audit U7 option A)"
+  );
+
+  // The WebKit pill draws its compass from the shared table.
+  const pill = WhimsyWebKit.ensurePill(window);
+  const pillIcon = pill.querySelector(".whimsy-webkit-pill-icon");
+  Assert.equal(pillIcon.getAttribute("whimsy-engine-icon"), "webkit", "WebKit pill uses WebKit's icon");
+  Assert.ok(pillIcon.querySelector("circle") && pillIcon.querySelector("polygon"), "WebKit keeps its compass");
+
+  // Paint the fox in a light and a dark theme's text color: the face takes
+  // the color, the eyes and the space between the ears stay see-through.
+  const HTML = "http://www.w3.org/1999/xhtml";
+  for (const color of ["#ffffff", "#1c1c1e"]) {
+    const svg = WhimsyEngineTabs.engineIcon(document, "firefox");
+    svg.setAttribute("width", "64");
+    svg.setAttribute("height", "64");
+    svg.setAttribute("color", color);
+    const img = document.createElementNS(HTML, "img");
+    const loaded = new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+    });
+    img.src =
+      "data:image/svg+xml," +
+      encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await loaded;
+    const canvas = document.createElementNS(HTML, "canvas");
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, 64, 64);
+    const at = (x, y) => ctx.getImageData(x * 4, y * 4, 1, 1).data;
+    const face = at(8, 11.5);
+    const want = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+    Assert.equal(face[3], 255, `Face is solid in ${color}`);
+    Assert.deepEqual([...face.slice(0, 3)], want, `Face paints in currentColor ${color}`);
+    Assert.equal(at(5.5, 8.27)[3], 0, `Left eye is cut out in ${color}`);
+    Assert.equal(at(10.5, 8.27)[3], 0, `Right eye is cut out in ${color}`);
+    Assert.equal(at(8, 2.5)[3], 0, `Between the ears is clear in ${color}`);
+  }
+});
+
 add_webkit_task(async function test_switch_tab_to_webkit_and_back_with_metadata_and_history() {
   if (!requireWebKit()) {
     return;
