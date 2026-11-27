@@ -505,4 +505,82 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
   });
 }
 
+static NSString* SpellCodeToBCP47(NSString* aCode) {
+  return [aCode stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+}
+
+void SpellLanguagesJson(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  aOut.AssignLiteral("{\"list\":[],\"current\":[]}");
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  NSMutableArray* list = [NSMutableArray array];
+  for (NSString* code in [checker availableLanguages]) {
+    [list addObject:SpellCodeToBCP47(code)];
+  }
+  NSArray* current = @[];
+  if (NSString* language = [checker language]) {
+    current = @[ SpellCodeToBCP47(language) ];
+  }
+  NSData* data = [NSJSONSerialization
+      dataWithJSONObject:@{@"list" : list, @"current" : current}
+                 options:0
+                   error:nil];
+  if (data) {
+    NSString* json =
+        [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+            autorelease];
+    nsCocoaUtils::GetStringForNSString(json, aOut);
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
+void SetSpellLanguages(const nsAString& aJson) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSData* data = [nsCocoaUtils::ToNSString(aJson)
+      dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+  if (![parsed isKindOfClass:[NSArray class]]) {
+    return;
+  }
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  NSString* wanted = nil;
+  for (id code in (NSArray*)parsed) {
+    if (![code isKindOfClass:[NSString class]]) {
+      continue;
+    }
+    for (NSString* available in [checker availableLanguages]) {
+      if ([SpellCodeToBCP47(available) caseInsensitiveCompare:code] ==
+          NSOrderedSame) {
+        wanted = available;
+        break;
+      }
+    }
+    if (wanted) {
+      break;
+    }
+  }
+  if (!wanted) {
+    if (![(NSArray*)parsed count]) {
+      [checker setAutomaticallyIdentifiesLanguages:YES];
+    }
+    return;
+  }
+  [checker setAutomaticallyIdentifiesLanguages:NO];
+  [checker setLanguage:wanted];
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
+void UnlearnSpellingWord(const nsAString& aWord) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSString* word = nsCocoaUtils::ToNSString(aWord);
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  if ([checker hasLearnedWord:word]) {
+    [checker unlearnWord:word];
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
 }  // namespace whimsy

@@ -10,6 +10,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
   Downloads: "resource://gre/modules/Downloads.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
@@ -17,6 +18,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
   SessionHistory: "resource://gre/modules/sessionstore/SessionHistory.sys.mjs",
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
   SitePermissions: "resource:///modules/SitePermissions.sys.mjs",
   TabStateCache: "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
   WebRTCParent: "resource:///actors/WebRTCParent.sys.mjs",
@@ -1639,21 +1641,92 @@ export const WhimsyEngineTabs = {
     }
   },
 
-  // Downloads: each WKDownload is a Firefox download (a legacy-saver
+  // Downloads: each engine download is a Firefox download (a legacy-saver
   // Download in the downloads list), saved where Firefox saves downloads.
+  // Keyed by "<engine>:<download id>" (each engine counts its own).
   _downloads: new Map(),
+
+  // W32 gaps: downloads the context menu asked for (startEngineDownload),
+  // by tag: "saveas:<n>" always asks where to save, as Firefox's Save rows
+  // do; "fetch:<n>" goes to a temporary file, outside the downloads list,
+  // for Copy Image.
+  _requestedDownloads: new Map(),
+  _nextDownloadTag: 1,
+
+  // Downloads aURL through the engine tab (its cookies and session). "saveas"
+  // shows Firefox's Save dialog; "fetch" resolves to {path, mime} of a
+  // temporary copy the caller removes.
+  startEngineDownload(state, kind, url) {
+    const svc = this._svc(state);
+    if (!svc || !state.id || !url) {
+      return Promise.reject(new Error("no engine tab"));
+    }
+    const tag = `${kind}:${this._nextDownloadTag++}`;
+    return new Promise((resolve, reject) => {
+      const timer = lazy.setTimeout(() => {
+        if (this._requestedDownloads.get(tag)?.waiting) {
+          this._requestedDownloads.delete(tag);
+          reject(new Error("the engine didn't start the download"));
+        }
+      }, 30000);
+      this._requestedDownloads.set(tag, {
+        kind,
+        waiting: true,
+        resolve: value => {
+          lazy.clearTimeout(timer);
+          resolve(value);
+        },
+        reject: e => {
+          lazy.clearTimeout(timer);
+          reject(e);
+        },
+      });
+      try {
+        svc.startDownload(state.id, url, tag);
+      } catch (e) {
+        this._requestedDownloads.delete(tag);
+        lazy.clearTimeout(timer);
+        reject(e);
+      }
+    });
+  },
 
   _onDownloadEvent(type, data, engine, win) {
     const info = parseJSON(data);
+    if (!info) {
+      return;
+    }
+    const key = `${engine}:${info.dl}`;
     if (type == "download-destination") {
-      this._startDownload(info, engine, win).catch(e => {
-        console.error("WhimsyWebKit: download failed to start", e);
+      const requested = this._requestedDownloads.get(String(info.tag || ""));
+      if (requested) {
+        requested.waiting = false;
+        if (requested.kind == "fetch") {
+          this._requestedDownloads.delete(String(info.tag));
+        }
+      }
+      this._startDownload(info, engine, win, key, requested).catch(e => {
+        console.error("WhimsyEngineTabs: download failed to start", e);
         this._respond(0, info.req, {}, engine);
+        requested?.reject(e);
       });
       return;
     }
-    const record = this._downloads.get(info.dl);
+    const record = this._downloads.get(key);
     if (!record) {
+      return;
+    }
+    if (record.fetch) {
+      if (info.state == "progress") {
+        return;
+      }
+      this._downloads.delete(key);
+      if (info.state == "done") {
+        record.fetch.resolve({ path: record.path, mime: record.mime });
+      } else {
+        IOUtils.remove(record.path, { ignoreAbsent: true }).catch(() => {});
+        record.fetch.reject(new Error(`download ${info.state}`));
+      }
       return;
     }
     const { saver } = record;
@@ -1662,7 +1735,7 @@ export const WhimsyEngineTabs = {
       saver.onProgressBytes(Number(info.current) || 0, total > 0 ? total : -1);
       return;
     }
-    this._downloads.delete(info.dl);
+    this._downloads.delete(key);
     record.finished = true;
     if (info.state == "done") {
       IOUtils.stat(record.download.target.path)
@@ -1681,7 +1754,7 @@ export const WhimsyEngineTabs = {
   // (a unique name there), otherwise Firefox's Save dialog, which starts in
   // the folder last used for that site. Resolves to an nsIFile, or null
   // when the Save dialog is cancelled.
-  _chooseDownloadTarget(info, leaf, win) {
+  _chooseDownloadTarget(info, leaf, win, forcePrompt = false) {
     const { nsUnknownContentTypeDialog } = lazy;
     const source = safeNewURI(info.url) || Services.io.newURI("about:blank");
     const dot = leaf.lastIndexOf(".");
@@ -1715,7 +1788,7 @@ export const WhimsyEngineTabs = {
           context,
           leaf,
           ext,
-          false
+          forcePrompt
         );
       } catch (e) {
         console.error("WhimsyWebKit: couldn't choose where to save", e);
@@ -1724,16 +1797,35 @@ export const WhimsyEngineTabs = {
     });
   },
 
-  async _startDownload(info, engine, win) {
+  async _startDownload(info, engine, win, key, requested) {
     const { Downloads, DownloadPaths } = lazy;
+    const leaf = DownloadPaths.sanitize(String(info.filename || "")) || "download";
+    if (requested?.kind == "fetch") {
+      const temp = await IOUtils.createUniqueFile(
+        PathUtils.tempDir,
+        `whimsy-${leaf}`
+      );
+      await IOUtils.remove(temp, { ignoreAbsent: true });
+      this._downloads.set(key, {
+        fetch: requested,
+        path: temp,
+        mime: String(info.mime || ""),
+      });
+      this._respond(0, info.req, { path: temp }, engine);
+      return;
+    }
+    const forcePrompt = requested?.kind == "saveas";
+    if (requested) {
+      this._requestedDownloads.delete(String(info.tag));
+      requested.resolve(null);
+    }
     const dir = await Downloads.getPreferredDownloadsDirectory();
     if (Services.prefs.getBoolPref("browser.download.useDownloadDir", true)) {
       await IOUtils.makeDirectory(dir, { ignoreExisting: true });
     }
-    const leaf = DownloadPaths.sanitize(String(info.filename || "")) || "download";
-    const file = await this._chooseDownloadTarget(info, leaf, win);
+    const file = await this._chooseDownloadTarget(info, leaf, win, forcePrompt);
     if (!file) {
-      // Cancelled in the Save dialog: WebKit drops the download.
+      // Cancelled in the Save dialog: the engine drops the download.
       this._respond(0, info.req, {}, engine);
       return;
     }
@@ -1751,12 +1843,12 @@ export const WhimsyEngineTabs = {
     });
     const saver = download.saver;
     const record = { download, saver, finished: false };
-    this._downloads.set(info.dl, record);
-    // Cancelled from the downloads list: stop WebKit's download too.
+    this._downloads.set(key, record);
+    // Cancelled from the downloads list: stop the engine's download too.
     saver.deferCanceled?.promise.then(() => {
       if (!record.finished) {
         record.finished = true;
-        this._downloads.delete(info.dl);
+        this._downloads.delete(key);
         try {
           this._svc(engine)?.cancelDownload(info.dl);
         } catch {}

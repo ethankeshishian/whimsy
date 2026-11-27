@@ -1235,8 +1235,6 @@ void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
   Rel(aBrowser);
 }
 
-void RunScript(TabEntry* aEntry, NSString* aCode);
-
 // W32 gaps: runs aCode in one frame (Whimsy's own scripts).
 void RunScriptInFrame(cef_frame_t* aFrame, NSString* aCode) {
   if (!aFrame) {
@@ -1772,7 +1770,7 @@ int CEF_CALLBACK OnBeforeDownload(cef_download_handler_t*,
   ChromiumDownload& record = gChromiumDownloads[dl];
   record.mListener = entry->mListener;
   int64_t total = aItem->get_total_bytes(aItem);
-  uint32_t req = AddPending(PendingKind::Download, entry->mId, aCallback, dl);
+  uint32_t req = AddPending(PendingKind::Download, 0, aCallback, dl);
   NotifyDownload(record.mListener, "download-destination", @{
     @"req" : @(req),
     @"dl" : @(dl),
@@ -2580,6 +2578,159 @@ cef_frame_t* MainFrameOf(TabEntry* aEntry) {
              : nullptr;
 }
 
+// W32 gaps: the renderer process that hosts a tab's main frame, for the
+// tab unloader. CEF names no process for a browser, and its frame
+// identifiers are only documented as unique, so a match is accepted only
+// when two independent sources agree:
+//  - the main frame's identifier reads "<child id>-<token>" and exactly one
+//    renderer helper was launched with that --renderer-client-id, or
+//  - Chromium's task manager reports the tab's memory, and exactly one
+//    renderer helper's footprint is that close to it.
+// When both are available they must name the same process. Anything else
+// reports no process (pid 0), as before.
+int ChildIdFromFrameIdentifier(NSString* aIdentifier) {
+  NSRange dash = [aIdentifier rangeOfString:@"-"];
+  if (dash.location == NSNotFound || dash.location == 0) {
+    return 0;
+  }
+  NSString* head = [aIdentifier substringToIndex:dash.location];
+  NSCharacterSet* nonDigits =
+      [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+  if ([head rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+    return 0;
+  }
+  return [head intValue];
+}
+
+struct RendererHelper {
+  pid_t mPid;
+  int mClientId;
+  uint64_t mFootprint;
+};
+
+std::vector<RendererHelper> RendererHelpers() {
+  std::vector<RendererHelper> out;
+  for (NSDictionary* helper in HelperProcesses()) {
+    if (![helper[@"type"] isEqual:@"renderer"]) {
+      continue;
+    }
+    pid_t pid = [helper[@"pid"] intValue];
+    int client = 0;
+    for (NSString* arg in ProcArgs(pid)) {
+      if ([arg hasPrefix:@"--renderer-client-id="]) {
+        client = [[arg substringFromIndex:21] intValue];
+      }
+    }
+    rusage_info_v2 ru = {};
+    uint64_t footprint = 0;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2,
+                        reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+      footprint = ru.ri_phys_footprint;
+    }
+    out.push_back(RendererHelper{pid, client, footprint});
+  }
+  return out;
+}
+
+// The task manager's memory for the browser's task, or -1.
+int64_t TaskMemoryForBrowser(int aBrowserId) {
+  if (!aBrowserId || !gCef.task_manager_get) {
+    return -1;
+  }
+  cef_task_manager_t* tm = gCef.task_manager_get();
+  if (!tm) {
+    return -1;
+  }
+  int64_t memory = -1;
+  int64_t task = tm->get_task_id_for_browser_id(tm, aBrowserId);
+  if (task >= 0) {
+    cef_task_info_t info = {};
+    info.size = sizeof(info);
+    if (tm->get_task_info(tm, task, &info)) {
+      memory = info.memory;
+    }
+    gCef.utf16_clear(&info.title);
+  }
+  Rel(tm);
+  return memory;
+}
+
+bool FootprintsAgree(uint64_t aA, uint64_t aB) {
+  uint64_t diff = aA > aB ? aA - aB : aB - aA;
+  uint64_t larger = std::max(aA, aB);
+  return diff <= std::max<uint64_t>(32ull << 20, larger * 3 / 10);
+}
+
+bool IsRendererHelper(pid_t aPid, int aClientId) {
+  bool renderer = false;
+  int client = 0;
+  for (NSString* arg in ProcArgs(aPid)) {
+    if ([arg isEqualToString:@"--type=renderer"]) {
+      renderer = true;
+    } else if ([arg hasPrefix:@"--renderer-client-id="]) {
+      client = [[arg substringFromIndex:21] intValue];
+    }
+  }
+  return renderer && (!aClientId || client == aClientId);
+}
+
+pid_t RendererPidFor(TabEntry* aEntry) {
+  cef_frame_t* frame = MainFrameOf(aEntry);
+  NSString* identifier =
+      frame ? FromUserFree(frame->get_identifier(frame)) : @"";
+  Rel(frame);
+  int childId = ChildIdFromFrameIdentifier(identifier);
+  if (aEntry->mRendererPid && childId == aEntry->mRendererChildId &&
+      IsRendererHelper(aEntry->mRendererPid, childId)) {
+    return aEntry->mRendererPid;
+  }
+  aEntry->mRendererPid = 0;
+  aEntry->mRendererChildId = 0;
+  std::vector<RendererHelper> helpers = RendererHelpers();
+  pid_t byId = 0;
+  if (childId) {
+    int matches = 0;
+    for (const auto& helper : helpers) {
+      if (helper.mClientId == childId) {
+        byId = helper.mPid;
+        matches++;
+      }
+    }
+    if (matches != 1) {
+      byId = 0;
+    }
+  }
+  int64_t memory = TaskMemoryForBrowser(aEntry->mBrowserId);
+  pid_t byMemory = 0;
+  bool memoryAgrees = false;
+  if (memory > 0) {
+    int matches = 0;
+    for (const auto& helper : helpers) {
+      if (FootprintsAgree(helper.mFootprint, uint64_t(memory))) {
+        matches++;
+        byMemory = helper.mPid;
+        if (helper.mPid == byId) {
+          memoryAgrees = true;
+        }
+      }
+    }
+    if (matches != 1) {
+      byMemory = 0;
+    }
+  }
+  pid_t pid = 0;
+  if (byId && (memory <= 0 || memoryAgrees)) {
+    pid = byId;
+  } else if (!byId && byMemory) {
+    pid = byMemory;
+  }
+  if (pid) {
+    aEntry->mRendererPid = pid;
+    aEntry->mRendererChildId = byId ? childId : 0;
+  }
+  return pid;
+}
+
 NSArray* ViewTree(NSView* aView, int aDepth) {
   NSMutableArray* out = [NSMutableArray array];
   if (aDepth > 4) {
@@ -2716,17 +2867,6 @@ NSString* JSStringLiteral(NSString* aStr) {
                                          encoding:NSUTF8StringEncoding]
       autorelease];
   return [arr substringWithRange:NSMakeRange(1, [arr length] - 2)];
-}
-
-void RunScript(TabEntry* aEntry, NSString* aCode) {
-  cef_frame_t* frame = MainFrameOf(aEntry);
-  if (!frame) {
-    return;
-  }
-  CefStr code(aCode);
-  CefStr url(@"about:whimsy-spike");
-  frame->execute_java_script(frame, code.get(), url.get(), 1);
-  Rel(frame);
 }
 
 }  // namespace
@@ -3035,10 +3175,12 @@ nsWhimsyChromium::SetReservedShortcuts(uint32_t aId,
   return NS_OK;
 }
 
-NS_IMETHODIMP
-nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
+// Runs aScript in aFrameKey's frame (the main frame when it names none
+// this browser still has) and resolves with its result. aTargeted gives the
+// script whimsyContextTarget(): the element the last right-click there hit.
+static nsresult EvaluateIn(uint32_t aId, const nsAString& aFrameKey,
+                           const nsAString& aScript, bool aTargeted,
                            JSContext* aCx, Promise** aOutPromise) {
-  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   NS_ENSURE_ARG_POINTER(aOutPromise);
   *aOutPromise = nullptr;
   TabEntry* entry = FindEntry(aId);
@@ -3054,20 +3196,103 @@ nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
   if (rv.Failed()) {
     return rv.StealNSResult();
   }
+  cef_frame_t* frame = nullptr;
+  if (!aFrameKey.IsEmpty()) {
+    CefStr key(nsCocoaUtils::ToNSString(aFrameKey));
+    frame = entry->mBrowser->get_frame_by_identifier(entry->mBrowser,
+                                                     key.get());
+    if (frame && !frame->is_valid(frame)) {
+      Rel(frame);
+      frame = nullptr;
+    }
+  }
+  if (!frame) {
+    frame = MainFrameOf(entry);
+  }
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
   uint32_t key = gNextEvalId++;
   gEvalPromises[key] = promise;
+  // Whimsy's own expression (the context menu's) runs as written, which
+  // a page's CSP can't refuse as it can eval().
+  NSString* run =
+      aTargeted
+          ? [NSString
+                stringWithFormat:
+                    @"const whimsyContextTarget=()=>window.__whimsyFrame?"
+                    @"window.__whimsyFrame.target():null;"
+                    @"try{r=await (\n%@\n)}catch(x){e=String(x)}",
+                    nsCocoaUtils::ToNSString(aScript)]
+          : [NSString
+                stringWithFormat:
+                    @"try{r=await (0,eval)(%@)}catch(x){e=String(x)}",
+                    JSStringLiteral(nsCocoaUtils::ToNSString(aScript))];
   NSString* code = [NSString
       stringWithFormat:
-          @"(async()=>{let r,e;try{r=await (0,eval)(%@)}catch(x){e=String(x)}"
+          @"(async()=>{let r,e;%@"
           @"let s=typeof r==='string'?r:(r===undefined||r===null)?'':"
           @"JSON.stringify(r);console.log(%@+%u+':'+JSON.stringify({r:s,e}))"
           @"})()",
-          JSStringLiteral(nsCocoaUtils::ToNSString(aScript)),
-          JSStringLiteral(kEvalPrefix), key];
-  RunScript(entry, code);
+          run, JSStringLiteral(kEvalPrefix), key];
+  RunScriptInFrame(frame, code);
+  Rel(frame);
   promise.forget(aOutPromise);
   return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
+                           JSContext* aCx, Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  return EvaluateIn(aId, u""_ns, aScript, false, aCx, aOutPromise);
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's rows act on the frame it opened in.
+NS_IMETHODIMP
+nsWhimsyChromium::EvaluateInFrame(uint32_t aId, const nsAString& aFrame,
+                                  const nsAString& aScript, JSContext* aCx,
+                                  Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  return EvaluateIn(aId, aFrame, aScript, true, aCx, aOutPromise);
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's Save rows download through Chromium, with
+// the page's cookies and referrer; the destination request carries aTag.
+NS_IMETHODIMP
+nsWhimsyChromium::StartDownload(uint32_t aId, const nsAString& aURL,
+                                const nsAString& aTag) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  cef_browser_host_t* host = HostOf(entry);
+  if (!host) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (gRequestedDownloads.size() > 64) {
+    gRequestedDownloads.erase(gRequestedDownloads.begin());
+  }
+  gRequestedDownloads.push_back(
+      RequestedDownload{entry->mBrowserId, nsString(aURL), nsString(aTag)});
+  CefStr url(nsCocoaUtils::ToNSString(aURL));
+  host->start_download(host, url.get());
+  Rel(host);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: Chromium checks spelling with macOS's spell checker.
+NS_IMETHODIMP
+nsWhimsyChromium::SpellLanguages(uint32_t, nsAString& aOut) {
+  SpellLanguagesJson(aOut);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetSpellLanguages(uint32_t, const nsAString& aLanguages) {
+  whimsy::SetSpellLanguages(aLanguages);
+  return NS_OK;
 }
 
 NS_IMETHODIMP
@@ -3249,22 +3474,37 @@ nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
   return NS_OK;
 }
 
-// W32 parity: Chromium names no renderer process for a browser, so pid is 0
-// (the unloader then weighs the tab without its memory).
+// W32 gaps: the renderer that hosts the tab's main frame (RendererPidFor),
+// or pid 0 when it can't be told for certain.
 NS_IMETHODIMP
 nsWhimsyChromium::TabActivity(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   aOut.AssignLiteral("{}");
   TabEntry* entry = FindEntry(aId);
   if (!entry || !entry->mBrowser) {
     return NS_OK;
   }
+  pid_t pid = RendererPidFor(entry);
+  uint64_t footprint = 0;
+  if (pid > 0) {
+    rusage_info_v2 ru = {};
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2,
+                        reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+      footprint = ru.ri_phys_footprint;
+    } else {
+      int64_t memory = TaskMemoryForBrowser(entry->mBrowserId);
+      footprint = memory > 0 ? uint64_t(memory) : 0;
+    }
+  }
   nsAutoString json;
-  json.AppendPrintf("{\"pid\":0,\"footprint\":0,\"audio\":%s,"
+  json.AppendPrintf("{\"pid\":%d,\"footprint\":%llu,\"audio\":%s,"
                     "\"capture\":%s}",
+                    int(pid), (unsigned long long)footprint,
                     entry->mAudio ? "true" : "false",
                     entry->mCapture ? "true" : "false");
   aOut.Assign(json);
   return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 // W32 parity: Gecko's context menu edits the Chromium page through these
@@ -3290,6 +3530,12 @@ nsWhimsyChromium::EditCommand(uint32_t aId, const nsAString& aCommand,
       host->add_word_to_dictionary(host, word.get());
     }
     Rel(host);
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("removeFromDictionary")) {
+    // CEF has no call for it; Chromium's dictionary on macOS is the
+    // system's.
+    UnlearnSpellingWord(aArgument);
     return NS_OK;
   }
   cef_frame_t* frame = entry->mBrowser->get_focused_frame(entry->mBrowser);

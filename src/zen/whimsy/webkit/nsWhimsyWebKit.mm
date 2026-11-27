@@ -159,6 +159,11 @@ struct TabEntry {
   id mScriptHandler = nil;       // retained (WhimsyWebKitScriptHandler*)
   id mUserContent = nil;         // retained (WKUserContentController*)
   NSString* mEpoch = nil;        // retained; the main-frame document's epoch
+  // W32 gaps: the frame (WKFrameInfo) the last right-click hit, until a
+  // context menu takes it, and the frame of the menu that's open, which
+  // evaluateInFrame("context") runs in. Both retained; nil: the main frame.
+  id mContextFrame = nil;
+  id mMenuFrame = nil;
   double mScrollX = 0;
   double mScrollY = 0;
   nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
@@ -355,6 +360,24 @@ static NSString* const kEpochScript =
      "    timer = setTimeout(() => post('scroll'), 120);"
      "  }, { passive: true, capture: true });"
      "  addEventListener('pagehide', () => post('scroll'));"
+     "})();";
+
+// W32 gaps: runs in Whimsy's isolated world of every frame. It keeps the
+// element the last right-click hit (the context menu's rows act on it) and
+// tells the native side which frame that was, before WebKit asks for the
+// menu.
+static NSString* const kContextScript =
+    @"(() => {"
+     "  if (globalThis.__whimsyFrame) { return; }"
+     "  let target = null;"
+     "  addEventListener('contextmenu', e => {"
+     "    target = (e.composedPath && e.composedPath()[0]) || e.target;"
+     "    try { webkit.messageHandlers.whimsy.postMessage({ t: 'ctx' }); }"
+     "    catch (_) {}"
+     "  }, true);"
+     "  Object.defineProperty(globalThis, '__whimsyFrame', {"
+     "    value: Object.freeze({ target: () => target }),"
+     "  });"
      "})();";
 
 // W32: logins. Runs in Whimsy's isolated world of the main frame only (a
@@ -695,6 +718,48 @@ static void RunGuarded(uint32_t aTabId, NSString* aEpoch, NSString* aBody,
   RunGuardedWithArguments(aTabId, aEpoch, aBody, nil, aDone);
 }
 
+// W32 gaps: RunGuardedWithArguments in a subframe (aFrame, a WKFrameInfo;
+// nil is the main frame). The guard is the main frame's document: a
+// subframe has no epoch of its own.
+static void RunGuardedInFrame(uint32_t aTabId, id aFrame, NSString* aBody,
+                              NSDictionary* aArguments,
+                              WhimsyGuardedDone aDone) {
+  if (!aFrame || IsMainFrame(aFrame)) {
+    RunGuardedWithArguments(aTabId, nil, aBody, aArguments, aDone);
+    return;
+  }
+  TabEntry* entry = FindEntry(aTabId);
+  if (!entry || !entry->mWebView || !entry->mEpoch.length) {
+    aDone(nil, entry ? @"stale" : @"gone");
+    return;
+  }
+  id world = WhimsyContentWorld();
+  SEL sel = NSSelectorFromString(
+      @"callAsyncJavaScript:arguments:inFrame:inContentWorld:"
+       "completionHandler:");
+  if (!world || ![entry->mWebView respondsToSelector:sel]) {
+    aDone(nil, @"unsupported");
+    return;
+  }
+  NSString* held = [[entry->mEpoch copy] autorelease];
+  WhimsyGuardedDone done = [[aDone copy] autorelease];
+  void (^handler)(id, NSError*) = ^(id aResult, NSError* aError) {
+    TabEntry* now = FindEntry(aTabId);
+    if (!now || !now->mEpoch || ![now->mEpoch isEqualToString:held]) {
+      done(nil, @"stale");
+      return;
+    }
+    if (aError) {
+      done(nil, [aError localizedDescription] ?: @"error");
+      return;
+    }
+    done(aResult, nil);
+  };
+  ((void (*)(id, SEL, NSString*, NSDictionary*, id, id,
+             void (^)(id, NSError*)))objc_msgSend)(
+      entry->mWebView, sel, aBody, aArguments ?: @{}, aFrame, world, handler);
+}
+
 // W32: the origin of the page a WKWebView shows, in OriginString's form
 // ("" unless it is http or https).
 static NSString* URLOrigin(NSURL* aURL) {
@@ -727,7 +792,8 @@ static NSString* VerifiedMainFrameOrigin(NSView* aWebView, id aFrameInfo) {
   return page;
 }
 
-static void StartWebKitDownload(uint32_t aTabId, id aDownload);
+static void StartWebKitDownload(uint32_t aTabId, id aDownload,
+                                NSString* aTag = nil);
 
 }  // namespace
 
@@ -1402,6 +1468,28 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
   NSString* page = [[view valueForKey:@"URL"] absoluteString] ?: @"";
   info[@"pageURL"] = page;
   info[@"frameURL"] = page;
+  // W32 gaps: the frame the right-click hit (kContextScript said which),
+  // which the menu's rows act on until the next menu.
+  id frame = nil;
+  if (TabEntry* entry = FindEntry(_tabId)) {
+    frame = [[entry->mContextFrame retain] autorelease];
+    [entry->mContextFrame release];
+    entry->mContextFrame = nil;
+    [entry->mMenuFrame release];
+    entry->mMenuFrame = [frame retain];
+  }
+  info[@"inFrame"] = @(frame != nil);
+  info[@"frameKey"] = frame ? @"context" : @"";
+  if (frame) {
+    @try {
+      NSString* frameURL =
+          [[[frame valueForKey:@"request"] URL] absoluteString];
+      if (frameURL.length) {
+        info[@"frameURL"] = frameURL;
+      }
+    } @catch (NSException*) {
+    }
+  }
   // A misspelled word under the pointer in a field: NSSpellChecker's guesses
   // (WebKit checks with it too).
   NSString* word = hitString(@"lookupText");
@@ -1428,14 +1516,16 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
   NSString* probe = [NSString
       stringWithFormat:
           @"const a = document.activeElement;"
-           "const at = document.elementFromPoint(%f, %f);"
+           "const at = (globalThis.__whimsyFrame &&"
+           "  globalThis.__whimsyFrame.target()) ||"
+           "  document.elementFromPoint(%f, %f);"
            "const m = at && at.closest ? at.closest('video, audio') : null;"
            "const media = m ? { paused: m.paused || m.ended, muted: m.muted,"
            "  loop: m.loop, controls: m.controls, error: !!m.error,"
            "  hasAudio: true } : null;"
            "let text = String(getSelection() || '');",
           point.x, point.y];
-  RunGuarded(tabId, nil,
+  RunGuardedInFrame(tabId, frame,
              [probe stringByAppendingString:
                         @"const field = a && (a.localName == 'input' ||"
               "  a.localName == 'textarea');"
@@ -1446,7 +1536,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
               "}"
               "return { text, media, charset: document.characterSet,"
               "  password: !!field && a.type == 'password' };"],
-             ^(id aResult, NSString* aFailure) {
+             nil, ^(id aResult, NSString* aFailure) {
                if ([aResult isKindOfClass:[NSDictionary class]]) {
                  NSDictionary* r = (NSDictionary*)aResult;
                  if ([r[@"text"] isKindOfClass:[NSString class]]) {
@@ -1491,12 +1581,21 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
     return;
   }
   @try {
-    if ([aMessage valueForKey:@"webView"] != entry->mWebView ||
-        !IsMainFrame([aMessage valueForKey:@"frameInfo"])) {
+    if ([aMessage valueForKey:@"webView"] != entry->mWebView) {
       return;
     }
+    id frameInfo = [aMessage valueForKey:@"frameInfo"];
     NSDictionary* body = [aMessage valueForKey:@"body"];
     if (![body isKindOfClass:[NSDictionary class]]) {
+      return;
+    }
+    if ([body[@"t"] isEqual:@"ctx"]) {
+      // W32 gaps: any frame; it only says where the right-click was.
+      [entry->mContextFrame release];
+      entry->mContextFrame = IsMainFrame(frameInfo) ? nil : [frameInfo retain];
+      return;
+    }
+    if (!IsMainFrame(frameInfo)) {
       return;
     }
     NSString* epoch = body[@"e"];
@@ -1550,6 +1649,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
   uint32_t _dlId;
   uint32_t _tabId;
   id _download;  // retained (WKDownload*)
+  NSString* _tag;  // retained; startDownload()'s, for the destination request
   nsIWhimsyEngineTabListener* _listener;  // strong (manual AddRef)
   bool _observing;
   bool _done;
@@ -1595,6 +1695,7 @@ static uint32_t gNextDownloadId = 1;
 - (void)dealloc {
   [self stopObserving];
   [_download release];
+  [_tag release];
   NS_IF_RELEASE(_listener);
   [super dealloc];
 }
@@ -1704,6 +1805,7 @@ static uint32_t gNextDownloadId = 1;
     @"filename" : aFilename ?: @"",
     @"mime" : [aResponse MIMEType] ?: @"",
     @"total" : @([aResponse expectedContentLength]),
+    @"tag" : _tag ?: @"",
   }
         type:"download-destination"];
 }
@@ -1721,7 +1823,8 @@ static uint32_t gNextDownloadId = 1;
 @end
 
 namespace {
-static void StartWebKitDownload(uint32_t aTabId, id aDownload) {
+static void StartWebKitDownload(uint32_t aTabId, id aDownload,
+                                NSString* aTag) {
   TabEntry* entry = FindEntry(aTabId);
   if (!aDownload || !entry || !entry->mListener) {
     if (aDownload) {
@@ -1739,6 +1842,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload) {
                                           tabId:aTabId
                                        download:aDownload
                                        listener:entry->mListener] autorelease];
+  record->_tag = [aTag copy];
   gDownloads[@(dlId)] = record;
   @try {
     [aDownload setValue:record forKey:@"delegate"];
@@ -1830,6 +1934,10 @@ static void DestroyEntry(TabEntry& aEntry) {
   aEntry.mScriptHandler = nil;
   [aEntry.mEpoch release];
   aEntry.mEpoch = nil;
+  [aEntry.mContextFrame release];
+  aEntry.mContextFrame = nil;
+  [aEntry.mMenuFrame release];
+  aEntry.mMenuFrame = nil;
   if (aEntry.mObserver) {
     [(WhimsyWebKitObserver*)aEntry.mObserver detach];
     [aEntry.mObserver release];
@@ -2120,6 +2228,13 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
       [userContent performSelector:@selector(addUserScript:)
                         withObject:loginScript];
       [loginScript release];
+      id contextScript =
+          ((id (*)(id, SEL, NSString*, NSInteger, BOOL, id))objc_msgSend)(
+              [userScriptClass alloc], initScriptSel, kContextScript,
+              0 /* WKUserScriptInjectionTimeAtDocumentStart */, NO, world);
+      [userContent performSelector:@selector(addUserScript:)
+                        withObject:contextScript];
+      [contextScript release];
       scriptHandler = [[WhimsyWebKitScriptHandler alloc] initWithTabId:newId];
       ((void (*)(id, SEL, id, id, NSString*))objc_msgSend)(
           userContent, addHandlerSel, scriptHandler, world, @"whimsy");
@@ -2492,6 +2607,95 @@ nsWhimsyWebKit::Evaluate(uint32_t aId, const nsAString& aScript, JSContext* aCx,
   promise.forget(aOutPromise);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's rows act on the frame it opened in
+// ("context"; anything else is the main frame), in Whimsy's world, where
+// whimsyContextTarget() is the element the right-click hit.
+NS_IMETHODIMP
+nsWhimsyWebKit::EvaluateInFrame(uint32_t aId, const nsAString& aFrame,
+                                const nsAString& aScript, JSContext* aCx,
+                                Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NS_ENSURE_ARG_POINTER(aOutPromise);
+  *aOutPromise = nullptr;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mWebView) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  nsIGlobalObject* global = xpc::CurrentNativeGlobal(aCx);
+  if (!global) {
+    return NS_ERROR_UNEXPECTED;
+  }
+  ErrorResult rv;
+  RefPtr<Promise> promise = Promise::Create(global, rv);
+  if (rv.Failed()) {
+    return rv.StealNSResult();
+  }
+  id frame = aFrame.EqualsLiteral("context") ? entry->mMenuFrame : nil;
+  NSString* body = [NSString
+      stringWithFormat:@"const whimsyContextTarget = () =>"
+                        "  globalThis.__whimsyFrame ?"
+                        "  globalThis.__whimsyFrame.target() : null;\n"
+                        "return await (\n%@\n);",
+                       nsCocoaUtils::ToNSString(aScript)];
+  RefPtr<Promise> held = promise;
+  RunGuardedInFrame(aId, frame, body, nil, ^(id aResult, NSString* aFailure) {
+    if (aFailure) {
+      nsAutoString msg;
+      nsCocoaUtils::GetStringForNSString(aFailure, msg);
+      held->MaybeRejectWithOperationError(NS_ConvertUTF16toUTF8(msg));
+      return;
+    }
+    nsAutoString out;
+    nsCocoaUtils::GetStringForNSString(ResultToString(aResult), out);
+    held->MaybeResolve(out);
+  });
+  promise.forget(aOutPromise);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's Save rows download through WebKit, with the
+// page's cookies; the destination request carries aTag.
+NS_IMETHODIMP
+nsWhimsyWebKit::StartDownload(uint32_t aId, const nsAString& aURL,
+                              const nsAString& aTag) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mWebView) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSURL* url = [NSURL URLWithString:nsCocoaUtils::ToNSString(aURL)];
+  SEL sel = NSSelectorFromString(@"startDownloadUsingRequest:completionHandler:");
+  if (!url) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (![entry->mWebView respondsToSelector:sel]) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  NSString* tag = [[nsCocoaUtils::ToNSString(aTag) copy] autorelease];
+  uint32_t tabId = aId;
+  void (^started)(id) = ^(id aDownload) {
+    StartWebKitDownload(tabId, aDownload, tag);
+  };
+  ((void (*)(id, SEL, NSURLRequest*, void (^)(id)))objc_msgSend)(
+      entry->mWebView, sel, [NSURLRequest requestWithURL:url], started);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: WebKit checks spelling with macOS's spell checker.
+NS_IMETHODIMP
+nsWhimsyWebKit::SpellLanguages(uint32_t, nsAString& aOut) {
+  SpellLanguagesJson(aOut);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyWebKit::SetSpellLanguages(uint32_t, const nsAString& aLanguages) {
+  whimsy::SetSpellLanguages(aLanguages);
+  return NS_OK;
 }
 
 NS_IMETHODIMP
@@ -3042,6 +3246,10 @@ nsWhimsyWebKit::EditCommand(uint32_t aId, const nsAString& aCommand,
   }
   if (aCommand.EqualsLiteral("addToDictionary")) {
     [[NSSpellChecker sharedSpellChecker] learnWord:word];
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("removeFromDictionary")) {
+    UnlearnSpellingWord(aArgument);
     return NS_OK;
   }
   if (aCommand.EqualsLiteral("undo") || aCommand.EqualsLiteral("redo")) {

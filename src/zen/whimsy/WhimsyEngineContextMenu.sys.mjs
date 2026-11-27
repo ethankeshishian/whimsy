@@ -19,17 +19,24 @@
 //    media: {paused, muted, loop, controls, error, hasAudio}}
 //
 // Rows that act on the page go back to the engine: edit commands through
-// editCommand(), media commands through a script at the point, spelling
-// through the engine's own checker. Rows that read the page itself (Save Page
-// As…, View Page Source) load its address in Gecko. Rows that need Gecko's
-// DOM (Inspect, Take Screenshot, Print Selection, text recognition) aren't
-// shown on an engine page.
+// editCommand(), media, frame, canvas, and password rows through a script in
+// the right-clicked frame (evaluateInFrame), spelling through the engine's
+// own checker, and the Save rows through the engine's downloads (its cookies).
+// Save Page As… and View Page Source load the address in Gecko. Rows that
+// need Gecko's DOM (Inspect, Take Screenshot, Print Selection, Print Frame,
+// Page Info, text recognition) aren't shown on an engine page.
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  WhimsyEngineTabs: "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs",
 });
+
+// How long the menu waits for the page to say what was right-clicked.
+const PROBE_TIMEOUT_MS = 300;
 
 // Gecko's edit commands and the engine command each one sends.
 const EDIT_COMMANDS = {
@@ -65,7 +72,99 @@ const GECKO_DOM_ROWS = [
   "context-viewpartialsource-selection",
   "context-video-saveimage",
   "context-setDesktopBackground",
+  "context-printframe",
+  "print-frame-sep",
+  "context-viewframeinfo",
+  "context-frameOsPid",
 ];
+
+// The right-clicked element, in the frame's script: evaluateInFrame's
+// whimsyContextTarget(), else what is at the point.
+function targetScript(x, y) {
+  return `(() => {
+    let t = whimsyContextTarget();
+    if (t && t.nodeType != 1) {
+      t = t.parentElement;
+    }
+    return t || document.elementFromPoint(${Number(x) || 0}, ${Number(y) || 0});
+  })()`;
+}
+
+// What the engine's menu event can't say: a password field (and whether
+// Whimsy revealed it), a canvas, and the frame's title and type.
+function probeScript(x, y) {
+  return `(() => {
+    const el = ${targetScript(x, y)};
+    const field = el && el.closest ? el.closest("input") : null;
+    const revealed = !!field && !!field.__whimsyRevealed && field.type == "text";
+    return JSON.stringify({
+      password: !!field && (field.type == "password" || revealed),
+      revealed,
+      canvas: !!(el && el.closest && el.closest("canvas")),
+      title: document.title,
+      contentType: document.contentType,
+    });
+  })()`;
+}
+
+function revealScript(x, y) {
+  return `(() => {
+    const el = ${targetScript(x, y)};
+    const f = el && el.closest ? el.closest("input") : null;
+    if (!f) {
+      return false;
+    }
+    if (f.type == "password") {
+      f.__whimsyRevealed = true;
+      f.type = "text";
+    } else if (f.__whimsyRevealed) {
+      f.__whimsyRevealed = false;
+      f.type = "password";
+    }
+    return true;
+  })()`;
+}
+
+// The right-clicked canvas as a PNG data: URL ("" when the page tainted it).
+function canvasScript(x, y) {
+  return `(() => {
+    const el = ${targetScript(x, y)};
+    const c = el && el.closest ? el.closest("canvas") : null;
+    try {
+      return c ? c.toDataURL("image/png") : "";
+    } catch {
+      return "";
+    }
+  })()`;
+}
+
+function dataURLBytes(url) {
+  const comma = url.indexOf(",");
+  if (!url.startsWith("data:") || comma < 0) {
+    throw new Error("not a data: URL");
+  }
+  const binary = atob(url.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function isWebURL(uri) {
+  return !!uri && (uri.schemeIs("http") || uri.schemeIs("https"));
+}
+
+// Firefox's personal dictionary reaches the engines' checker once a session.
+let gPersonalWordsPushed = false;
+// Words the menu taught the engines, for Undo Add to Dictionary.
+const gLearnedWords = new Set();
+
+function personalDictionary() {
+  return Cc["@mozilla.org/spellchecker/personaldictionary;1"].getService(
+    Ci.mozIPersonalDictionary
+  );
+}
 
 function safeNewURI(spec) {
   if (!spec || typeof spec != "string") {
@@ -82,13 +181,13 @@ function str(value) {
   return typeof value == "string" ? value : "";
 }
 
-// The script a media command runs in the page: the <video> or <audio> at
-// the right-clicked point.
+// The script a media command runs in the frame: the right-clicked <video>
+// or <audio>.
 function mediaScript(x, y, command, data) {
   const args = JSON.stringify({ x, y, command, data });
   return `(() => {
     const { x, y, command, data } = ${args};
-    const at = document.elementFromPoint(x, y);
+    const at = ${targetScript(x, y)};
     let m = at && at.closest ? at.closest("video, audio") : null;
     if (!m) {
       m = [...document.querySelectorAll("video, audio")].find(el => {
@@ -119,10 +218,42 @@ export const WhimsyEngineContextMenu = {
   // The menu shown for an engine page in each window: {tab, state, svc, data}.
   _open: new WeakMap(),
 
-  // Opens Gecko's context menu for an engine page's right-click.
+  // Opens Gecko's context menu for an engine page's right-click, once the
+  // right-clicked frame said what is there (or didn't in time).
   open(tab, state, svc, data) {
     const win = state?.win;
     if (!win || win.closed || !tab.selected || state.geckoPage || !svc) {
+      return false;
+    }
+    const id = state.id;
+    this._probe(svc, id, data).then(probe => {
+      if (state.id == id) {
+        this._show(tab, state, svc, data, probe);
+      }
+    });
+    return true;
+  },
+
+  async _probe(svc, id, data) {
+    let timer;
+    try {
+      const reply = await Promise.race([
+        svc.evaluateInFrame(id, str(data.frameKey), probeScript(data.x, data.y)),
+        new Promise(resolve => {
+          timer = lazy.setTimeout(() => resolve(""), PROBE_TIMEOUT_MS);
+        }),
+      ]);
+      return reply ? JSON.parse(reply) : {};
+    } catch {
+      return {};
+    } finally {
+      lazy.clearTimeout(timer);
+    }
+  },
+
+  _show(tab, state, svc, data, probe) {
+    const win = state?.win;
+    if (!win || win.closed || !tab.selected || state.geckoPage) {
       return false;
     }
     const browser = state.browser;
@@ -136,6 +267,8 @@ export const WhimsyEngineContextMenu = {
     if (!pageURI) {
       return false;
     }
+    const { inFrame, frameURI, onCanvas, onPassword, revealed, contentType } =
+      this._probed(data, probe, pageURI);
     const attrs = browser.browsingContext.originAttributes;
     const principal =
       Services.scriptSecurityManager.createContentPrincipal(pageURI, attrs);
@@ -173,7 +306,10 @@ export const WhimsyEngineContextMenu = {
     // ContextMenuChild sends a stand-in for the clicked element; the media
     // rows read these.
     const target = {
-      ownerDocument: { fullscreen: false, contentType: "text/html" },
+      ownerDocument: {
+        fullscreen: false,
+        contentType,
+      },
       paused: media.paused !== false,
       ended: false,
       muted: !!media.muted,
@@ -214,7 +350,7 @@ export const WhimsyEngineContextMenu = {
       onCompletedImage: onImage,
       onVideo,
       onAudio,
-      onCanvas: false,
+      onCanvas,
       onDRMMedia: false,
       onPiPVideo: false,
       mediaURL: onImage || onVideo || onAudio ? srcURL : "",
@@ -223,15 +359,15 @@ export const WhimsyEngineContextMenu = {
       onTextInput: editable,
       onNumeric: false,
       onSearchField: false,
-      onPassword: false,
-      passwordRevealed: false,
+      onPassword,
+      passwordRevealed: revealed,
       onSpellcheckable: spellCheck,
       canSpellCheck: spellCheck,
       shouldInitInlineSpellCheckerUINoChildren: spellCheck,
       hasBGImage: false,
       hasMultipleBGImages: false,
       isDesignMode: false,
-      inFrame: false,
+      inFrame,
       inPDFViewer: false,
       inSrcdocFrame: false,
       inSyntheticDoc: false,
@@ -244,19 +380,19 @@ export const WhimsyEngineContextMenu = {
     };
 
     const spellInfo = spellCheck
-      ? {
-          canSpellCheck: true,
-          initialSpellCheckPending: false,
-          enableRealTimeSpell: true,
-          overMisspelling: !!misspelling,
-          misspelling,
-          spellSuggestions: misspelling ? suggestions : [],
-          currentDictionaries: [],
-          dictionaryList: [],
-        }
+      ? this._spellInfo(svc, state.id, misspelling, suggestions)
       : null;
 
-    const entry = { tab, state, svc, data, id: state.id };
+    const entry = {
+      tab,
+      state,
+      svc,
+      data,
+      probe,
+      id: state.id,
+      frameKey: str(data.frameKey),
+      frameURI,
+    };
     const actor = this._actorFor(entry, wgp, misspelling);
 
     win.nsContextMenu.contentData = {
@@ -267,13 +403,13 @@ export const WhimsyEngineContextMenu = {
       spellInfo,
       principal,
       storagePrincipal: principal,
-      documentURIObject: pageURI,
-      docLocation: pageURI.spec,
+      documentURIObject: frameURI,
+      docLocation: frameURI.spec,
       charSet: str(data.charset) || "UTF-8",
       referrerInfo,
       frameReferrerInfo: referrerInfo,
       linkReferrerInfo: referrerInfo,
-      contentType: "text/html",
+      contentType,
       contentDisposition: null,
       frameID: 0,
       frameOuterWindowID: wgp.outerWindowId,
@@ -307,6 +443,67 @@ export const WhimsyEngineContextMenu = {
     return true;
   },
 
+  // What the engine's event and the frame's probe say about the target.
+  _probed(data, probe, pageURI) {
+    const inFrame = !!data.inFrame;
+    const mediaType = str(data.mediaType);
+    const onPassword = !!probe.password || !!data.isPassword;
+    return {
+      inFrame,
+      frameURI: (inFrame && safeNewURI(str(data.frameURL))) || pageURI,
+      onCanvas: mediaType == "canvas" || (!mediaType && !!probe.canvas),
+      onPassword,
+      revealed: onPassword && !!probe.revealed,
+      contentType: str(probe.contentType) || "text/html",
+    };
+  },
+
+  // What Gecko's spelling rows show: the misspelling and its suggestions,
+  // and the engine checker's languages.
+  _spellInfo(svc, id, misspelling, suggestions) {
+    let languages = {};
+    try {
+      languages = JSON.parse(svc.spellLanguages(id)) || {};
+    } catch {}
+    this._pushPersonalWords(svc, id);
+    return {
+      canSpellCheck: true,
+      initialSpellCheckPending: false,
+      enableRealTimeSpell: true,
+      overMisspelling: !!misspelling,
+      misspelling,
+      spellSuggestions: misspelling ? suggestions : [],
+      currentDictionaries: Array.isArray(languages.current)
+        ? languages.current
+        : [],
+      dictionaryList: Array.isArray(languages.list) ? languages.list : [],
+    };
+  },
+
+  // Firefox's Add to Dictionary words, taught to the engines' checker.
+  _pushPersonalWords(svc, id) {
+    if (gPersonalWordsPushed) {
+      return;
+    }
+    gPersonalWordsPushed = true;
+    try {
+      const words = personalDictionary().wordList;
+      while (words.hasMore()) {
+        svc.editCommand(id, "addToDictionary", words.getNext());
+      }
+    } catch (e) {
+      console.error("WhimsyEngineContextMenu: personal words failed", e);
+    }
+  },
+
+  // Runs aScript in the right-clicked frame; resolves to its string result.
+  _inFrame(entry, script) {
+    if (entry.state.id != entry.id) {
+      return Promise.reject(new Error("the engine tab changed"));
+    }
+    return entry.svc.evaluateInFrame(entry.id, entry.frameKey, script);
+  },
+
   // The actor nsContextMenu talks to: the parked browser's window global
   // for what Gecko keeps (its process and browsing context), the engine for
   // what acts on the page.
@@ -325,22 +522,36 @@ export const WhimsyEngineContextMenu = {
       registerDestructionObserver() {},
       unregisterDestructionObserver() {},
       uninit() {},
-      selectDictionaries() {},
+      selectDictionaries({ localeCodes }) {
+        if (entry.state.id != entry.id) {
+          return;
+        }
+        try {
+          entry.svc.setSpellLanguages(
+            entry.id,
+            JSON.stringify(Array.isArray(localeCodes) ? localeCodes : [])
+          );
+        } catch (e) {
+          console.error("WhimsyEngineContextMenu: languages failed", e);
+        }
+      },
       toggleEnabled() {},
       replaceMisspelling({ suggestion }) {
         edit("replaceMisspelling", suggestion);
       },
-      // Gecko's Add to Dictionary puts the word in Firefox's personal
-      // dictionary, then asks for a recheck: the engine learns it too.
+      // Gecko's Add to Dictionary (and its Undo) changes Firefox's personal
+      // dictionary, then asks for a recheck: the engine follows it.
       recheckSpelling() {
-        if (!misspelling) {
-          return;
-        }
         try {
-          const dict = Cc[
-            "@mozilla.org/spellchecker/personaldictionary;1"
-          ].getService(Ci.mozIPersonalDictionary);
-          if (dict.check(misspelling, "")) {
+          const dict = personalDictionary();
+          for (const word of [...gLearnedWords]) {
+            if (!dict.check(word, "")) {
+              gLearnedWords.delete(word);
+              edit("removeFromDictionary", word);
+            }
+          }
+          if (misspelling && dict.check(misspelling, "")) {
+            gLearnedWords.add(misspelling);
             edit("addToDictionary", misspelling);
           }
         } catch {}
@@ -369,28 +580,33 @@ export const WhimsyEngineContextMenu = {
       },
       hiding() {},
       mediaCommand: (_target, command, data) => {
-        if (entry.state.id != entry.id) {
-          return;
-        }
-        entry.svc
-          .evaluate(
-            entry.id,
-            mediaScript(
-              Number(entry.data.x) || 0,
-              Number(entry.data.y) || 0,
-              command,
-              data
-            )
+        this._inFrame(
+          entry,
+          mediaScript(
+            Number(entry.data.x) || 0,
+            Number(entry.data.y) || 0,
+            command,
+            data
           )
-          .catch(() => {});
+        ).catch(() => {});
       },
       reloadImage() {},
-      reloadFrame() {},
-      toggleRevealPassword() {},
+      reloadFrame: () => {
+        this._inFrame(entry, "(location.reload(), true)").catch(() => {});
+      },
+      toggleRevealPassword: () => {
+        this._inFrame(entry, revealScript(entry.data.x, entry.data.y)).catch(
+          () => {}
+        );
+      },
       useRelayMask() {},
-      getFrameTitle: none,
+      getFrameTitle: () => Promise.resolve(str(entry.probe.title)),
       getImageText: none,
       canvasToBlobURL: none,
+      canvasToBlob: async () => {
+        const url = await this._canvasURL(entry);
+        return { arrayBuffer: async () => dataURLBytes(url) };
+      },
       saveVideoFrameAsImage: none,
       setAsDesktopBackground: none,
       getSearchFieldEngineData: none,
@@ -410,6 +626,65 @@ export const WhimsyEngineContextMenu = {
       return null;
     }
     return entry;
+  },
+
+  async _canvasURL(entry) {
+    const url = await this._inFrame(
+      entry,
+      canvasScript(entry.data.x, entry.data.y)
+    );
+    if (!url) {
+      throw new Error("the canvas can't be read");
+    }
+    return url;
+  },
+
+  _setClipboardImage(image) {
+    const trans = Cc["@mozilla.org/widget/transferable;1"].createInstance(
+      Ci.nsITransferable
+    );
+    trans.init(null);
+    trans.addDataFlavor("application/x-moz-nativeimage");
+    trans.setTransferData("application/x-moz-nativeimage", image);
+    Services.clipboard.setData(trans, null, Ci.nsIClipboard.kGlobalClipboard);
+  },
+
+  // Copy Image: the engine downloads the image with the page's cookies, and
+  // the copy decodes it. Gecko loads it itself if the engine can't.
+  async _copyEngineImage(entry, url, principal) {
+    let fetched = null;
+    try {
+      fetched = await lazy.WhimsyEngineTabs.startEngineDownload(
+        entry.state,
+        "fetch",
+        url
+      );
+    } catch {}
+    if (!fetched) {
+      await this._copyImage(url, principal);
+      return;
+    }
+    try {
+      const bytes = await IOUtils.read(fetched.path);
+      const imgTools = Cc["@mozilla.org/image/tools;1"].getService(
+        Ci.imgITools
+      );
+      const image = imgTools.decodeImageFromArrayBuffer(
+        bytes.buffer,
+        fetched.mime || "image/png"
+      );
+      this._setClipboardImage(image);
+    } finally {
+      IOUtils.remove(fetched.path, { ignoreAbsent: true }).catch(() => {});
+    }
+  },
+
+  // Save Link As…, Save Image As…, and the rest: the engine downloads with
+  // the page's cookies, and Firefox's Save dialog asks where.
+  _saveThroughEngine(entry, url) {
+    lazy.WhimsyEngineTabs.startEngineDownload(entry.state, "saveas", url).catch(
+      e => console.error("WhimsyEngineContextMenu: save failed", e)
+    );
   },
 
   // Copies the image at aURL (loaded by Gecko, as Firefox's Copy Image
@@ -437,13 +712,7 @@ export const WhimsyEngineContextMenu = {
         null
       );
     });
-    const trans = Cc["@mozilla.org/widget/transferable;1"].createInstance(
-      Ci.nsITransferable
-    );
-    trans.init(null);
-    trans.addDataFlavor("application/x-moz-nativeimage");
-    trans.setTransferData("application/x-moz-nativeimage", image);
-    Services.clipboard.setData(trans, null, Ci.nsIClipboard.kGlobalClipboard);
+    this._setClipboardImage(image);
   },
 
   // Rows that act on the page, sent to the engine instead of the parked
@@ -465,11 +734,87 @@ export const WhimsyEngineContextMenu = {
       entry.svc.editCommand(entry.id, EDIT_COMMANDS[id], "");
       return true;
     }
+    const failed = what => e =>
+      console.error(`WhimsyEngineContextMenu: ${what} failed`, e);
+    const isPrivate = lazy.PrivateBrowsingUtils.isBrowserPrivate(
+      entry.state.browser
+    );
     switch (id) {
       case "context-copyimage-contents":
-        this._copyImage(menu.mediaURL, menu.principal).catch(e =>
-          console.error("WhimsyEngineContextMenu: copy image failed", e)
+        if (menu.onCanvas) {
+          return false;
+        }
+        this._copyEngineImage(entry, menu.mediaURL, menu.principal).catch(
+          failed("copy image")
         );
+        return true;
+      case "context-saveimage":
+        if (menu.onCanvas) {
+          this._canvasURL(entry)
+            .then(url =>
+              win.internalSave(
+                url,
+                null,
+                null,
+                "canvas.png",
+                null,
+                "image/png",
+                true,
+                "SaveImageTitle",
+                null,
+                menu.contentData?.referrerInfo ?? null,
+                menu.contentData?.cookieJarSettings ?? null,
+                null,
+                false,
+                null,
+                isPrivate,
+                Services.scriptSecurityManager.getSystemPrincipal()
+              )
+            )
+            .catch(failed("save canvas"));
+          return true;
+        }
+        if (menu.mediaURL) {
+          this._saveThroughEngine(entry, menu.mediaURL);
+        }
+        return true;
+      case "context-savevideo":
+      case "context-saveaudio":
+        if (menu.mediaURL) {
+          this._saveThroughEngine(entry, menu.mediaURL);
+        }
+        return true;
+      case "context-savelink":
+        if (menu.linkURL) {
+          this._saveThroughEngine(entry, menu.linkURL);
+        }
+        return true;
+      case "context-saveframe":
+        if (isWebURL(entry.frameURI)) {
+          this._saveThroughEngine(entry, entry.frameURI.spec);
+        }
+        return true;
+      case "context-viewimage":
+        if (!menu.onCanvas) {
+          return false;
+        }
+        this._canvasURL(entry)
+          .then(url =>
+            win.openTrustedLinkIn(url, "tab", { relatedToCurrent: true })
+          )
+          .catch(failed("view canvas"));
+        return true;
+      case "context-showonlythisframe":
+        if (isWebURL(entry.frameURI)) {
+          lazy.WhimsyEngineTabs.loadURLInTab(entry.tab, entry.frameURI.spec, {
+            waitForLoad: false,
+          }).catch(failed("show only this frame"));
+        }
+        return true;
+      case "context-viewframesource":
+        win.openTrustedLinkIn(`view-source:${entry.frameURI.spec}`, "tab", {
+          relatedToCurrent: true,
+        });
         return true;
       case "context-savepage":
         win.saveURL(
@@ -482,7 +827,7 @@ export const WhimsyEngineContextMenu = {
           menu.contentData?.referrerInfo ?? null,
           menu.contentData?.cookieJarSettings ?? null,
           null,
-          lazy.PrivateBrowsingUtils.isBrowserPrivate(entry.state.browser),
+          isPrivate,
           menu.principal
         );
         return true;

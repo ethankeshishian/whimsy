@@ -7,7 +7,11 @@
 // tabs (the CefBrowser is freed, selecting the tab loads its address
 // again), tell Gecko's tab unloader when they play sound, show Firefox's
 // tab-crashed page when their renderer dies, and show Gecko's own context
-// menu (nsContextMenu) instead of Chromium's.
+// menu (nsContextMenu) instead of Chromium's. W32 gaps: that menu's Save
+// and Copy Image rows use Chromium's cookies, its frame, canvas, and
+// password rows act in the right-clicked frame, its languages are
+// Chromium's, sound in frames and from Web Audio counts, and the tab names
+// its renderer process.
 
 const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
@@ -80,6 +84,57 @@ function silentWav() {
 const RED_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC";
 
+// W32 gaps: /frames holds /inner in an <iframe>: a heading, a red canvas, a
+// password field, a button that starts Web Audio, and an <audio>. /gate sets
+// a cookie that /gated.png needs (Gecko's own loads don't have it).
+const RED_PNG_BYTES = atob(RED_PNG.split(",")[1]);
+let gInnerLoads = 0;
+
+function gapsResponse(path, request, wav) {
+  if (path.startsWith("/frames")) {
+    return {
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>Parity Frames</title></head>` +
+        `<body style="margin:0;padding:16px;font:20px sans-serif"><h1 id="heading">Frames</h1>` +
+        `<iframe id="fr" src="/inner" width="420" height="320" style="border:0"></iframe></body></html>`,
+    };
+  }
+  if (path.startsWith("/inner")) {
+    gInnerLoads++;
+    return {
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>Inner Frame</title></head>` +
+        `<body style="margin:0;padding:8px;font:20px sans-serif"><h2 id="ih">Inner heading</h2>` +
+        `<canvas id="cv" width="60" height="60"></canvas>` +
+        `<p><input id="pw" type="password" value="hunter2" style="font-size:20px"></p>` +
+        `<p><button id="beep" style="font-size:20px">Beep</button>` +
+        `<button id="iplay" style="font-size:20px" onclick="document.getElementById('isnd').play()">Play</button></p>` +
+        `<audio id="isnd" loop src="${wav}"></audio>` +
+        `<script>const c = document.getElementById("cv").getContext("2d");` +
+        `c.fillStyle = "red"; c.fillRect(0, 0, 60, 60);` +
+        `document.getElementById("beep").onclick = () => {` +
+        `window.ac = new AudioContext(); const o = ac.createOscillator();` +
+        `const g = ac.createGain(); g.gain.value = 0.0001;` +
+        `o.connect(g).connect(ac.destination); o.start(); };</script></body></html>`,
+    };
+  }
+  if (path.startsWith("/gate")) {
+    return {
+      headers: "Set-Cookie: gate=1; Path=/\r\n",
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>Parity Gate</title></head>` +
+        `<body style="margin:0;padding:24px"><img id="gimg" src="/gated.png" width="80" height="80"></body></html>`,
+    };
+  }
+  if (path.startsWith("/gated.png")) {
+    if (/\r\ncookie:[^\r]*gate=1/i.test(request)) {
+      return { type: "image/png", binary: RED_PNG_BYTES };
+    }
+    return { status: "403 Forbidden", type: "text/plain", body: "no cookie" };
+  }
+  return null;
+}
+
 // A local HTTP server: /one links to /two and has text, a text field, an
 // image, and an <audio>; /two links back.
 function startLocalServer() {
@@ -130,14 +185,19 @@ function startLocalServer() {
               }
               const first = request.split("\r\n")[0] || "";
               const path = /^[A-Z]+\s+(\S+)/.exec(first)?.[1] || "/one";
-              const body = path.startsWith("/two")
-                ? page("Parity Two", "Second Page", "/one")
-                : page("Parity One", "First Page", "/two");
-              const utf8 = String.fromCharCode(
-                ...new TextEncoder().encode(body)
-              );
+              const gaps = gapsResponse(path, request, wav);
+              const body =
+                gaps?.body ??
+                (path.startsWith("/two")
+                  ? page("Parity Two", "Second Page", "/one")
+                  : page("Parity One", "First Page", "/two"));
+              const utf8 =
+                gaps?.binary ??
+                String.fromCharCode(...new TextEncoder().encode(body));
               const head =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                `HTTP/1.1 ${gaps?.status || "200 OK"}\r\n` +
+                (gaps?.headers || "") +
+                `Content-Type: ${gaps?.type || "text/html; charset=utf-8"}\r\n` +
                 `Content-Length: ${utf8.length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n`;
               try {
                 output.write(head, head.length);
@@ -558,6 +618,348 @@ add_task(async function test_right_click_shows_geckos_context_menu() {
         "(f => f.selectionEnd - f.selectionStart)(document.getElementById('field'))"
       )) == "Parity field text".length,
     "Select All in the context menu selects the field's text in Chromium"
+  );
+  BrowserTestUtils.removeTab(tab);
+});
+
+// ---------------------------------------------------------------------------
+// W32 gaps: the rows that need the engine's frame, its cookies, or its
+// checker; per-frame sound; and the renderer's process.
+
+const { Subprocess } = ChromeUtils.importESModule(
+  "resource://gre/modules/Subprocess.sys.mjs"
+);
+const { Downloads } = ChromeUtils.importESModule(
+  "resource://gre/modules/Downloads.sys.mjs"
+);
+
+// The screen centre of the element aExpr names in the page's script (`fr`
+// is the <iframe>'s document when it has one).
+async function screenCenterOf(tab, expr) {
+  const state = WhimsyEngineTabs.stateOf(tab);
+  const r = JSON.parse(
+    await evalIn(
+      tab,
+      `JSON.stringify((() => {
+        const frame = document.getElementById("fr");
+        const fr = frame ? frame.contentDocument : document;
+        const off = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+        const r = (${expr}).getBoundingClientRect();
+        return { x: off.left + r.left + r.width / 2, y: off.top + r.top + r.height / 2 };
+      })())`
+    )
+  );
+  const b = state.browser.getBoundingClientRect();
+  return {
+    x: window.mozInnerScreenX + b.left + r.x,
+    y: window.mozInnerScreenY + b.top + r.y,
+  };
+}
+
+async function rightClickAt(expr, tab) {
+  const popup = document.getElementById("contentAreaContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  const { x, y } = await screenCenterOf(tab, expr);
+  await nativeMouse("mousemove", x, y);
+  await nativeMouse("mousedown", x, y, 2);
+  await nativeMouse("mouseup", x, y, 2);
+  await shown;
+  return popup;
+}
+
+async function clickAt(expr, tab) {
+  const { x, y } = await screenCenterOf(tab, expr);
+  await nativeMouse("mousemove", x, y);
+  await nativeMouse("mousedown", x, y);
+  await nativeMouse("mouseup", x, y);
+}
+
+function clipboardHasImage() {
+  return Services.clipboard.hasDataMatchingFlavors(
+    ["image/png", "application/x-moz-nativeimage"],
+    Ci.nsIClipboard.kGlobalClipboard
+  );
+}
+
+// Save … As: the engine downloads aURL, and Firefox's Save dialog (the mock
+// file picker) asks where, even with the download folder pref on.
+async function saveThroughMenu(popup, rowId, leaf) {
+  const dir = PathUtils.join(PathUtils.tempDir, `whimsy-gaps-${Date.now()}`);
+  await IOUtils.makeDirectory(dir);
+  const target = PathUtils.join(dir, leaf);
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["browser.download.useDownloadDir", true],
+      ["browser.download.alwaysOpenPanel", false],
+    ],
+  });
+  const MockFilePicker = SpecialPowers.MockFilePicker;
+  MockFilePicker.init(window.browsingContext);
+  let picked = 0;
+  MockFilePicker.showCallback = () => {
+    picked++;
+  };
+  MockFilePicker.returnValue = MockFilePicker.returnOK;
+  MockFilePicker.setFiles([new FileUtils.File(target)]);
+  const list = await Downloads.getList(Downloads.ALL);
+  const added = [];
+  const view = { onDownloadAdded: d => added.push(d) };
+  await list.addView(view);
+  try {
+    await activate(popup, rowId);
+    await TestUtils.waitForCondition(
+      () => added.some(d => d.target.path == target && d.stopped),
+      `${rowId} saved through the engine`
+    );
+    const download = added.find(d => d.target.path == target);
+    Assert.ok(download.succeeded, `${rowId}'s download succeeded`);
+    Assert.equal(picked, 1, `${rowId} asked where to save`);
+    return await IOUtils.read(target);
+  } finally {
+    await list.removeView(view);
+    for (const d of added) {
+      await list.remove(d);
+      await d.finalize(true).catch(() => {});
+    }
+    MockFilePicker.cleanup();
+    await SpecialPowers.popPrefEnv();
+    await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true });
+  }
+}
+
+function isPNG(bytes) {
+  return (
+    bytes.length > 8 &&
+    String.fromCharCode(bytes[1], bytes[2], bytes[3]) == "PNG"
+  );
+}
+
+add_task(async function test_save_and_copy_use_the_engines_cookies() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await openChromiumTab("/gate", "Parity Gate");
+  await TestUtils.waitForCondition(
+    async () =>
+      (await evalIn(tab, "document.getElementById('gimg').naturalWidth")) == "4",
+    "The cookie-gated image loaded in Chromium"
+  );
+
+  let popup = await rightClickAt(`document.getElementById("gimg")`, tab);
+  Assert.ok(visible("context-saveimage"), "The image menu shows Save Image As…");
+  const bytes = await saveThroughMenu(popup, "context-saveimage", "gated.png");
+  Assert.ok(isPNG(bytes), "Save Image As… saved the image the page's cookie unlocks");
+
+  SpecialPowers.clipboardCopyString("not an image");
+  popup = await rightClickAt(`document.getElementById("gimg")`, tab);
+  await activate(popup, "context-copyimage-contents");
+  await TestUtils.waitForCondition(
+    clipboardHasImage,
+    "Copy Image copied the cookie-gated image"
+  );
+  BrowserTestUtils.removeTab(tab);
+});
+
+add_task(async function test_frame_canvas_and_password_rows() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await openChromiumTab("/frames", "Parity Frames");
+  const state = WhimsyEngineTabs.stateOf(tab);
+  await TestUtils.waitForCondition(
+    async () =>
+      (await evalIn(
+        tab,
+        "document.getElementById('fr').contentDocument?.title || ''"
+      )) == "Inner Frame",
+    "The frame loaded"
+  );
+
+  // The frame submenu, about the frame.
+  let popup = await rightClickAt(`fr.getElementById("ih")`, tab);
+  Assert.ok(gContextMenu.inFrame, "The menu knows the click was in a frame");
+  Assert.ok(visible("frame"), "The This Frame submenu shows");
+  Assert.equal(
+    gContextMenu.contentData.docLocation,
+    gServer.url("/inner"),
+    "The frame rows act on the frame's address"
+  );
+  for (const id of [
+    "context-showonlythisframe",
+    "context-openframeintab",
+    "context-reloadframe",
+    "context-bookmarkframe",
+    "context-saveframe",
+  ]) {
+    Assert.ok(!document.getElementById(id).hidden, `The frame submenu has ${id}`);
+  }
+  for (const id of [
+    "context-printframe",
+    "context-viewframeinfo",
+    "context-frameOsPid",
+  ]) {
+    Assert.ok(!visible(id), `${id} (Gecko's DOM of the frame) isn't shown`);
+  }
+  const loads = gInnerLoads;
+  await activate(popup, "context-reloadframe");
+  await TestUtils.waitForCondition(
+    () => gInnerLoads > loads,
+    "Reload Frame reloads the frame in Chromium"
+  );
+  Assert.equal(state.title, "Parity Frames", "Only the frame reloaded");
+  await TestUtils.waitForCondition(
+    async () =>
+      (await evalIn(
+        tab,
+        "document.getElementById('fr').contentDocument?.readyState || ''"
+      )) == "complete",
+    "The frame loaded again"
+  );
+
+  // A canvas: Firefox's canvas rows, from the canvas's pixels.
+  popup = await rightClickAt(`fr.getElementById("cv")`, tab);
+  Assert.ok(gContextMenu.onCanvas, "The menu knows a canvas was clicked");
+  Assert.ok(visible("context-copyimage-contents"), "Copy Image shows for a canvas");
+  SpecialPowers.clipboardCopyString("not an image");
+  await activate(popup, "context-copyimage-contents");
+  await TestUtils.waitForCondition(
+    clipboardHasImage,
+    "Copy Image copied the canvas"
+  );
+  popup = await rightClickAt(`fr.getElementById("cv")`, tab);
+  const opened = BrowserTestUtils.waitForNewTab(gBrowser, url =>
+    url.startsWith("data:image/png")
+  );
+  await activate(popup, "context-viewimage");
+  BrowserTestUtils.removeTab(await opened);
+  gBrowser.selectedTab = tab;
+
+  // A password field: Reveal Password, checked once revealed.
+  popup = await rightClickAt(`fr.getElementById("pw")`, tab);
+  Assert.ok(visible("context-reveal-password"), "Reveal Password shows");
+  Assert.ok(
+    !document.getElementById("context-reveal-password").hasAttribute("checked"),
+    "It isn't checked yet"
+  );
+  await activate(popup, "context-reveal-password");
+  const typeOf = () =>
+    evalIn(tab, "document.getElementById('fr').contentDocument.getElementById('pw').type");
+  await TestUtils.waitForCondition(
+    async () => (await typeOf()) == "text",
+    "Reveal Password shows the password"
+  );
+  popup = await rightClickAt(`fr.getElementById("pw")`, tab);
+  Assert.ok(
+    document.getElementById("context-reveal-password").hasAttribute("checked"),
+    "Reveal Password is checked while revealed"
+  );
+  await activate(popup, "context-reveal-password");
+  await TestUtils.waitForCondition(
+    async () => (await typeOf()) == "password",
+    "Reveal Password again hides it"
+  );
+  BrowserTestUtils.removeTab(tab);
+});
+
+add_task(async function test_spell_languages_follow_the_menu() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await openChromiumTab();
+  const state = WhimsyEngineTabs.stateOf(tab);
+  const languages = JSON.parse(svc().spellLanguages(state.id));
+  Assert.ok(languages.list.length, "The engine lists its spelling languages");
+  await evalIn(tab, "(f => (f.focus(), true))(document.getElementById('field'))");
+  const popup = await openContextMenuOn(tab, "#field");
+  if (InlineSpellCheckerUI.canSpellCheck) {
+    Assert.deepEqual(
+      InlineSpellCheckerUI.mRemote.dictionaryList,
+      languages.list,
+      "The Languages submenu lists the engine's languages"
+    );
+  }
+  await closeContextMenu(popup);
+  const pick = languages.list.find(l => !languages.current.includes(l));
+  if (pick) {
+    try {
+      svc().setSpellLanguages(state.id, JSON.stringify([pick]));
+      Assert.deepEqual(
+        JSON.parse(svc().spellLanguages(state.id)).current,
+        [pick],
+        "Choosing a language makes it the engine's"
+      );
+    } finally {
+      svc().setSpellLanguages(state.id, "[]");
+    }
+  }
+  BrowserTestUtils.removeTab(tab);
+});
+
+add_task(async function test_web_audio_and_frame_sound() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await openChromiumTab("/frames", "Parity Frames");
+  await TestUtils.waitForCondition(
+    async () =>
+      (await evalIn(
+        tab,
+        "document.getElementById('fr').contentDocument?.readyState || ''"
+      )) == "complete",
+    "The frame loaded"
+  );
+  const inner = js =>
+    evalIn(tab, `(d => (${js}))(document.getElementById('fr').contentDocument)`);
+
+  await clickAt(`fr.getElementById("iplay")`, tab);
+  await TestUtils.waitForCondition(
+    () => WhimsyEngineTabs.unloaderActivity(tab)?.audio,
+    "An <audio> playing in a frame makes the tab one that plays sound"
+  );
+  await inner("d.getElementById('isnd').pause(), true");
+  await TestUtils.waitForCondition(
+    () => WhimsyEngineTabs.unloaderActivity(tab)?.audio === false,
+    "Pausing it makes the tab quiet"
+  );
+
+  await clickAt(`fr.getElementById("beep")`, tab);
+  await TestUtils.waitForCondition(
+    () => WhimsyEngineTabs.unloaderActivity(tab)?.audio,
+    "Web Audio in a frame makes the tab one that plays sound"
+  );
+  await inner("d.defaultView.ac.close(), true");
+  await TestUtils.waitForCondition(
+    () => WhimsyEngineTabs.unloaderActivity(tab)?.audio === false,
+    "Closing the AudioContext makes the tab quiet"
+  );
+  BrowserTestUtils.removeTab(tab);
+});
+
+add_task(async function test_activity_names_the_renderer_process() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await openChromiumTab();
+  const state = WhimsyEngineTabs.stateOf(tab);
+  let activity = null;
+  await TestUtils.waitForCondition(() => {
+    activity = JSON.parse(svc().tabActivity(state.id));
+    return activity.pid > 0;
+  }, "The tab names its content process");
+  Assert.ok(activity.footprint > 0, "and that process's memory footprint");
+  const proc = await Subprocess.call({
+    command: "/bin/ps",
+    arguments: ["-o", "command=", "-p", String(activity.pid)],
+  });
+  let out = "";
+  let chunk;
+  while ((chunk = await proc.stdout.readString())) {
+    out += chunk;
+  }
+  await proc.wait();
+  Assert.ok(
+    out.includes("--type=renderer"),
+    `The process is a Chromium renderer helper (${out.trim().slice(0, 80)})`
   );
   BrowserTestUtils.removeTab(tab);
 });

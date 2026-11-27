@@ -84,6 +84,16 @@ using FocusedEngineTabFinder =
 // instead. The monitor is removed at shutdown.
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder);
 
+// W32 gaps: macOS's spell checker, which both engines check spelling with.
+// The languages it has and the one it checks in, as JSON {list, current}
+// of BCP 47 codes.
+void SpellLanguagesJson(nsAString& aOut);
+// Checks in the first of a JSON list of codes; an empty list lets macOS
+// pick the language as one types.
+void SetSpellLanguages(const nsAString& aJson);
+// Takes a word added to the dictionary back out.
+void UnlearnSpellingWord(const nsAString& aWord);
+
 }  // namespace whimsy
 
 #endif  // mozilla_whimsy_WhimsyEngineWindow_h

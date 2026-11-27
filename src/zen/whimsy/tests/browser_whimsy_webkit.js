@@ -18,6 +18,11 @@ const { WhimsyCommands } = ChromeUtils.importESModule(
 
 // Local loopback HTTP server (127.0.0.1) so both Gecko and macOS WKWebView load
 // deterministic local test pages with zero external network access.
+// A 4×4 red PNG.
+const RED_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC";
+let gInnerLoads = 0;
+
 function startLocalTestServer() {
   const srv = Cc["@mozilla.org/network/server-socket;1"].createInstance(
     Ci.nsIServerSocket
@@ -115,6 +120,26 @@ function startLocalTestServer() {
                 extraHeaders =
                   'Content-Disposition: attachment; filename="whimsy-webkit-test.bin"\r\n';
                 body = "whimsy webkit download\n";
+              } else if (path.startsWith("/frames")) {
+                // W32 gaps: a page with a frame holding a heading, a red
+                // canvas, and a password field.
+                body = `<!doctype html><html><head><meta charset="utf-8"><title>Frames Page</title></head><body style="margin:0;padding:16px"><h1 id="heading">Frames</h1><iframe id="fr" src="/inner" width="420" height="320" style="border:0"></iframe></body></html>`;
+              } else if (path.startsWith("/inner")) {
+                gInnerLoads++;
+                body = `<!doctype html><html><head><meta charset="utf-8"><title>Inner Frame</title></head><body style="margin:0;padding:8px;font:20px sans-serif"><h2 id="ih">Inner heading</h2><canvas id="cv" width="60" height="60"></canvas><p><input id="pw" type="password" value="hunter2" style="font-size:20px"></p><script>const c = document.getElementById("cv").getContext("2d"); c.fillStyle = "red"; c.fillRect(0, 0, 60, 60);</script></body></html>`;
+              } else if (path.startsWith("/gated.png")) {
+                // W32 gaps: an image only the page's cookie unlocks.
+                if (/\r\ncookie:[^\r]*gate=1/i.test(requestData)) {
+                  contentType = "image/png";
+                  body = atob(RED_PNG.split(",")[1]);
+                } else {
+                  status = "403 Forbidden";
+                  contentType = "text/plain";
+                  body = "no cookie";
+                }
+              } else if (path.startsWith("/gate")) {
+                extraHeaders = "Set-Cookie: gate=1; Path=/\r\n";
+                body = `<!doctype html><html><head><meta charset="utf-8"><title>Gate Page</title></head><body style="margin:0;padding:24px"><img id="gimg" src="/gated.png" width="80" height="80"></body></html>`;
               } else if (path.startsWith("/file")) {
                 body = `<!doctype html><html><head><meta charset="utf-8"><title>File Page</title></head><body><input type="file" id="f"></body></html>`;
               } else {
@@ -1841,4 +1866,208 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
   hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
   popup.hidePopup();
   await hidden;
+});
+
+// ---------------------------------------------------------------------------
+// W32 gaps: the Save and Copy Image rows download through WebKit (its
+// cookies), the frame, canvas, and password rows act in the right-clicked
+// frame, and the Languages submenu is WebKit's checker's.
+
+const { WhimsyEngineTabs } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
+);
+
+// Right-clicks the element aExpr names (`fr` is the <iframe>'s document
+// when the page has one).
+async function webkitRightClickAt(tab, expr) {
+  const r = JSON.parse(
+    await WhimsyWebKit.evaluateInTab(
+      tab,
+      `JSON.stringify((() => {
+        const frame = document.getElementById("fr");
+        const fr = frame ? frame.contentDocument : document;
+        const off = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+        const r = (${expr}).getBoundingClientRect();
+        return { x: off.left + r.left + r.width / 2, y: off.top + r.top + r.height / 2 };
+      })())`
+    )
+  );
+  const b = tab.linkedBrowser.getBoundingClientRect();
+  const x = window.mozInnerScreenX + b.left + r.x;
+  const y = window.mozInnerScreenY + b.top + r.y;
+  const popup = document.getElementById("contentAreaContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  for (const [type, button] of [
+    ["mousemove", 0],
+    ["mousedown", 2],
+    ["mouseup", 2],
+  ]) {
+    await new Promise(resolve =>
+      EventUtils.synthesizeNativeMouseEvent(
+        { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
+        resolve
+      )
+    );
+  }
+  await shown;
+  return popup;
+}
+
+function menuRowVisible(id) {
+  const item = document.getElementById(id);
+  return !!item && !item.hidden && !item.collapsed;
+}
+
+async function activateMenuRow(popup, id) {
+  const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+  popup.activateItem(document.getElementById(id));
+  await hidden;
+}
+
+function clipboardHasImage() {
+  return Services.clipboard.hasDataMatchingFlavors(
+    ["image/png", "application/x-moz-nativeimage"],
+    Ci.nsIClipboard.kGlobalClipboard
+  );
+}
+
+add_webkit_task(async function test_w32_gaps_save_and_copy_use_webkits_cookies() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab("/gate", "Gate Page");
+  await TestUtils.waitForCondition(
+    async () => (await WhimsyWebKit.evaluateInTab(tab, "document.getElementById('gimg').naturalWidth")) == 4,
+    "The cookie-gated image loaded in WebKit"
+  );
+  const dir = PathUtils.join(PathUtils.tempDir, `whimsy-webkit-gaps-${Date.now()}`);
+  await IOUtils.makeDirectory(dir);
+  const target = PathUtils.join(dir, "gated.png");
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["browser.download.useDownloadDir", true],
+      ["browser.download.alwaysOpenPanel", false],
+    ],
+  });
+  const MockFilePicker = SpecialPowers.MockFilePicker;
+  MockFilePicker.init(window.browsingContext);
+  let picked = 0;
+  MockFilePicker.showCallback = () => {
+    picked++;
+  };
+  MockFilePicker.returnValue = MockFilePicker.returnOK;
+  MockFilePicker.setFiles([new FileUtils.File(target)]);
+  const list = await Downloads.getList(Downloads.ALL);
+  const added = [];
+  const view = { onDownloadAdded: d => added.push(d) };
+  await list.addView(view);
+  try {
+    let popup = await webkitRightClickAt(tab, `document.getElementById("gimg")`);
+    Assert.ok(menuRowVisible("context-saveimage"), "The image menu shows Save Image As…");
+    await activateMenuRow(popup, "context-saveimage");
+    await TestUtils.waitForCondition(
+      () => added.some(d => d.target.path == target && d.stopped),
+      "Save Image As… saved through WebKit"
+    );
+    Assert.ok(added.find(d => d.target.path == target).succeeded, "The save succeeded");
+    Assert.equal(picked, 1, "Save Image As… asked where to save");
+    const bytes = await IOUtils.read(target);
+    Assert.equal(
+      String.fromCharCode(bytes[1], bytes[2], bytes[3]),
+      "PNG",
+      "It saved the image the page's cookie unlocks"
+    );
+
+    SpecialPowers.clipboardCopyString("not an image");
+    popup = await webkitRightClickAt(tab, `document.getElementById("gimg")`);
+    await activateMenuRow(popup, "context-copyimage-contents");
+    await TestUtils.waitForCondition(clipboardHasImage, "Copy Image copied the cookie-gated image");
+  } finally {
+    await list.removeView(view);
+    for (const d of added) {
+      await list.remove(d);
+      await d.finalize(true).catch(() => {});
+    }
+    MockFilePicker.cleanup();
+    await SpecialPowers.popPrefEnv();
+    await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true });
+  }
+});
+
+add_webkit_task(async function test_w32_gaps_frame_canvas_and_password_rows() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab("/frames", "Frames Page");
+  const innerReady = () =>
+    TestUtils.waitForCondition(
+      async () =>
+        (await WhimsyWebKit.evaluateInTab(
+          tab,
+          "document.getElementById('fr').contentDocument?.readyState || ''"
+        )) == "complete",
+      "The frame loaded"
+    );
+  await innerReady();
+
+  let popup = await webkitRightClickAt(tab, `fr.getElementById("ih")`);
+  Assert.ok(gContextMenu.inFrame, "The menu knows the click was in a frame");
+  Assert.ok(menuRowVisible("frame"), "The This Frame submenu shows");
+  Assert.equal(
+    gContextMenu.contentData.docLocation,
+    gServer.url("/inner"),
+    "The frame rows act on the frame's address"
+  );
+  for (const id of ["context-printframe", "context-viewframeinfo", "context-frameOsPid"]) {
+    Assert.ok(!menuRowVisible(id), `${id} (Gecko's DOM of the frame) isn't shown`);
+  }
+  const loads = gInnerLoads;
+  await activateMenuRow(popup, "context-reloadframe");
+  await TestUtils.waitForCondition(() => gInnerLoads > loads, "Reload Frame reloads the frame in WebKit");
+  Assert.equal(tab.label, "Frames Page", "Only the frame reloaded");
+  await innerReady();
+
+  popup = await webkitRightClickAt(tab, `fr.getElementById("cv")`);
+  Assert.ok(gContextMenu.onCanvas, "The menu knows a canvas was clicked");
+  SpecialPowers.clipboardCopyString("not an image");
+  await activateMenuRow(popup, "context-copyimage-contents");
+  await TestUtils.waitForCondition(clipboardHasImage, "Copy Image copied the canvas");
+
+  const typeOf = () =>
+    WhimsyWebKit.evaluateInTab(tab, "document.getElementById('fr').contentDocument.getElementById('pw').type");
+  popup = await webkitRightClickAt(tab, `fr.getElementById("pw")`);
+  Assert.ok(menuRowVisible("context-reveal-password"), "Reveal Password shows");
+  await activateMenuRow(popup, "context-reveal-password");
+  await TestUtils.waitForCondition(async () => (await typeOf()) == "text", "Reveal Password shows the password");
+  popup = await webkitRightClickAt(tab, `fr.getElementById("pw")`);
+  Assert.ok(
+    document.getElementById("context-reveal-password").hasAttribute("checked"),
+    "Reveal Password is checked while revealed"
+  );
+  await activateMenuRow(popup, "context-reveal-password");
+  await TestUtils.waitForCondition(async () => (await typeOf()) == "password", "Reveal Password again hides it");
+});
+
+add_webkit_task(async function test_w32_gaps_spell_languages() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab();
+  const state = WhimsyEngineTabs.stateOf(tab);
+  const svc = WhimsyEngineTabs._svc(state);
+  const languages = JSON.parse(svc.spellLanguages(state.id));
+  Assert.ok(languages.list.length, "WebKit lists its spelling languages");
+  const pick = languages.list.find(l => !languages.current.includes(l));
+  if (pick) {
+    try {
+      svc.setSpellLanguages(state.id, JSON.stringify([pick]));
+      Assert.deepEqual(
+        JSON.parse(svc.spellLanguages(state.id)).current,
+        [pick],
+        "Choosing a language makes it WebKit's"
+      );
+    } finally {
+      svc.setSpellLanguages(state.id, "[]");
+    }
+  }
 });
