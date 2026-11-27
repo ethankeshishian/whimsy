@@ -60,8 +60,13 @@ bool CanvasNeedsDarkFilter(dom::HTMLCanvasElement* aCanvas,
 
 // aSurface through invert(1) hue-rotate(180deg), for the software paint
 // path, keeping each pixel's alpha (a transparent canvas stays
-// transparent); null if it couldn't be made.
-already_AddRefed<gfx::SourceSurface> DarkFiltered(gfx::SourceSurface* aSurface);
+// transparent); null if it couldn't be made. aFrame (the canvas's frame)
+// dates the per-refresh pixel budget for the exact flip; past it, a cheaper
+// fixed-point flip is used. aCache keeps the result on aSurface for the next
+// paint; pass it only for a surface that never changes in place.
+already_AddRefed<gfx::SourceSurface> DarkFiltered(gfx::SourceSurface* aSurface,
+                                                  const nsIFrame* aFrame,
+                                                  bool aCache);
 
 }  // namespace whimsy
 }  // namespace mozilla
