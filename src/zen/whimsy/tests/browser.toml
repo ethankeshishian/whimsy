@@ -1442,6 +1442,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_
 ["browser_whimsy_dark_pages_canvas.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_canvas2d.html"]
 
+# W32 perf (H1): past the pixel budget, and from a kept flipped frame, a dark canvas shows the same flip.
+["browser_whimsy_dark_canvas_budget.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_canvas_budget.html"]
+
 # W30: every way a page shows an emoji keeps its colours on a generated dark page.
 ["browser_whimsy_dark_pages_emoji.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_emoji.html", "whimsy_dark_emoji/1f605.svg"]
