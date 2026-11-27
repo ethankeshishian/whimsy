@@ -10,13 +10,13 @@
 # Spike only: the local CEF distribution (see helper/build_helper.sh and
 # ~/Repos/whimsy-handoff/chromium/spike.md). -isystem keeps CEF's headers out
 # of Gecko's warnings-as-errors.
-CEF_DIST = "/Users/ethankeshishian/Repos/whimsy-handoff/chromium/cef-dist/current"
+cef_dist = "/Users/ethankeshishian/Repos/whimsy-handoff/chromium/cef-dist/current"
 
-CMMFLAGS += ["-isystem", CEF_DIST]
-CXXFLAGS += ["-isystem", CEF_DIST]
+CMMFLAGS += ["-isystem", cef_dist]
+CXXFLAGS += ["-isystem", cef_dist]
 
 DEFINES["CEF_API_VERSION"] = 15800
-DEFINES["WHIMSY_CEF_DIST"] = '"%s"' % CEF_DIST
+DEFINES["WHIMSY_CEF_DIST"] = '"%s"' % cef_dist
 
 XPIDL_SOURCES += [
     "nsIWhimsyChromiumSpike.idl",
