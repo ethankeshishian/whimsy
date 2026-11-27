@@ -63,7 +63,7 @@ function measure(n, what, data) {
 }
 
 function now() {
-  return Cu.now();
+  return ChromeUtils.now();
 }
 
 function svc() {
@@ -389,7 +389,7 @@ function spike_task(fn) {
     } catch (e) {
       const line = `${fn.name}: threw ${e}\n${e?.stack || ""}`;
       dump(`GATE ERROR ${line}\n`);
-      todo(false, line);
+      ok(false, line);
     } finally {
       gSpikeResponder = null;
       if (tabsBefore.has(selectedBefore) && selectedBefore.isConnected) {
