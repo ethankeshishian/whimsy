@@ -1,12 +1,10 @@
 diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
 --- a/layout/base/PresShell.cpp
 +++ b/layout/base/PresShell.cpp
-@@ -9617,8 +9617,54 @@
-       PointerLockManager::Unlock("EscapeKey");
-     }
+@@ -9619,6 +9619,70 @@
    }
-+}
-+
+ }
+ 
 +// Whimsy: Settings > Look and Feel > "Press Esc twice to leave full screen".
 +// With it on, the first Esc in a page's full screen goes to the page like any
 +// other key and the full-screen notice asks for a second press; an Esc within
@@ -20,11 +18,29 @@ diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
 +// The first press's keydown was let through and its keyup hasn't come yet.
 +static bool sWhimsyFirstEscapeHeld = false;
 +
++// Both switches, cached and kept current by a pref callback, so an Esc in
++// full screen doesn't look two prefs up by name.
++static bool sWhimsyDoubleEscape = false;
++static const char* const kWhimsyDoubleEscapePrefs[] = {
++    "whimsy.feature.double-escape", "whimsy.fullscreen.double-escape",
++    nullptr};
++
++static void WhimsyDoubleEscapePrefChanged(const char*, void*) {
++  sWhimsyDoubleEscape =
++      Preferences::GetBool("whimsy.feature.double-escape", false) &&
++      Preferences::GetBool("whimsy.fullscreen.double-escape", false);
++}
++
 +static bool WhimsyDoubleEscapeEnabled() {
-+  return Preferences::GetBool("whimsy.feature.double-escape", false) &&
-+         Preferences::GetBool("whimsy.fullscreen.double-escape", false);
- }
- 
++  static bool sRegistered = false;
++  if (!sRegistered) {
++    sRegistered = true;
++    Preferences::RegisterCallbacksAndCall(WhimsyDoubleEscapePrefChanged,
++                                          kWhimsyDoubleEscapePrefs);
++  }
++  return sWhimsyDoubleEscape;
++}
++
 +// True when this Esc event belongs to a first press: it is dispatched as is
 +// and doesn't exit full screen.
 +static bool WhimsyIsFirstEscape(WidgetKeyboardEvent* aKeyboardEvent,
@@ -56,7 +72,7 @@ diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
  void PresShell::EventHandler::MaybeHandleKeyboardEventBeforeDispatch(
      WidgetKeyboardEvent* aKeyboardEvent) {
    MOZ_ASSERT(aKeyboardEvent);
-@@ -9675,6 +9721,13 @@
+@@ -9675,6 +9739,13 @@
  
        // If fullscreen keyboard-lock is enabled, return here, as we don't allow
        // escaping from pointerlock when escape is pressed.
