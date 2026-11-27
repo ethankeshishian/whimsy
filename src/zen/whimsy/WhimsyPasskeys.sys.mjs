@@ -35,6 +35,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   JSONFile: "resource://gre/modules/JSONFile.sys.mjs",
   OSKeyStore: "resource://gre/modules/OSKeyStore.sys.mjs",
   Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsySurface: "resource:///modules/whimsy/WhimsySurface.sys.mjs",
 });
@@ -257,8 +258,19 @@ export const WhimsyPasskeys = {
   _initialized: false,
   // The transaction in flight: { tid, done, controller, prompt, callback }.
   _active: null,
-  // origin → cancel timestamps (back-off).
-  _cancels: new Map(),
+  // origin → cancel timestamps (back-off). W32 perf: a WhimsyCache made on
+  // first use; an origin's entry ages out once none of its times can block
+  // any more, and memory pressure leaves it alone (it guards against prompt
+  // spam).
+  get _cancels() {
+    this.__cancels ??= lazy.WhimsyCache.create("passkey-cancels", {
+      maxEntries: 500,
+      ttlMs: BACKOFF.windowMs + BACKOFF.blockMs,
+      pressure: false,
+    });
+    return this.__cancels;
+  },
+  __cancels: null,
 
   get signer() {
     return this._signer ?? (this._helper ??= new HelperSigner());
@@ -405,7 +417,11 @@ export const WhimsyPasskeys = {
   _blocked(origin) {
     const now = Date.now();
     const times = (this._cancels.get(origin) || []).filter(t => now - t < BACKOFF.windowMs + BACKOFF.blockMs);
-    this._cancels.set(origin, times);
+    if (times.length) {
+      this._cancels.set(origin, times);
+    } else {
+      this._cancels.delete(origin);
+    }
     if (times.length < BACKOFF.cancels) {
       return false;
     }

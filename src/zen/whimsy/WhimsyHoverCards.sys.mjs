@@ -33,6 +33,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIContext: "resource:///modules/whimsy/WhimsyAIContext.sys.mjs",
   WhimsyAIPage: "resource:///modules/whimsy/WhimsyAIPage.sys.mjs",
   WhimsyAIReader: "resource:///modules/whimsy/WhimsyAIReader.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyConnectors: "resource:///modules/whimsy/WhimsyConnectors.sys.mjs",
   WhimsyHoverCard: "resource:///modules/whimsy/WhimsyHoverCard.sys.mjs",
   WhimsyPeople: "resource:///modules/whimsy/WhimsyPeople.sys.mjs",
@@ -70,10 +71,16 @@ const LOGO_NAME = /(?:^|[\/_.-])(?:logo|logos|favicon|apple-touch-icon|touch-ico
 // after this long, so the card never sits empty-but-loading for long.
 const INBOX_TIMEOUT_MS = 2000;
 
-// url -> { at, data: { title, image, description } }: a link's own title,
+// url -> { title, image, description, icons, wall }: a link's own title,
 // preview image address, and summary from its tags (never the page's text).
-const metaCache = new Map();
-Services.obs.addObserver(() => metaCache.clear(), "browser:purge-session-history");
+// W32 perf: a WhimsyCache made on first use (bounded, aged out after
+// META_CACHE_MS, given back under memory pressure).
+let metaCacheStore = null;
+function metaCache() {
+  metaCacheStore ??= lazy.WhimsyCache.create("hover-card-meta", { maxEntries: META_CACHE_MAX, ttlMs: META_CACHE_MS });
+  return metaCacheStore;
+}
+Services.obs.addObserver(() => metaCacheStore?.clear(), "browser:purge-session-history");
 
 const tabHovers = new WeakMap();
 // panel -> HostPointer (below).
@@ -187,7 +194,7 @@ export const WhimsyHoverCards = {
     }
     this._testFetcher = fn || null;
     // A stand-in starts from nothing remembered.
-    metaCache.clear();
+    metaCacheStore?.clear();
   },
 
   get enabled() {
@@ -659,9 +666,9 @@ export const WhimsyHoverCards = {
   },
 
   async linkMeta(win, url, { signal } = {}) {
-    const cached = metaCache.get(url);
-    if (cached && Date.now() - cached.at < META_CACHE_MS) {
-      return cached.data;
+    const cached = metaCache().get(url);
+    if (cached) {
+      return cached;
     }
     const { text } = await this.fetch(url, { kind: "page", signal });
     const found = lazy.WhimsyPeople.parseMeta(win, text);
@@ -673,10 +680,7 @@ export const WhimsyHoverCards = {
       icons: found.icons ?? [],
       wall: !!found.wall,
     };
-    metaCache.set(url, { at: Date.now(), data });
-    if (metaCache.size > META_CACHE_MAX) {
-      metaCache.delete(metaCache.keys().next().value);
-    }
+    metaCache().set(url, data);
     return data;
   },
 

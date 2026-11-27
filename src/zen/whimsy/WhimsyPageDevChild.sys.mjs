@@ -406,7 +406,17 @@ export class WhimsyPageDevChild extends JSWindowActorChild {
 
   // ---- Page Colors ----
 
+  // W32 perf: the color cache lives for one read only, even when the read
+  // throws (it used to stay until the page went away).
   colors() {
+    try {
+      return this._colors();
+    } finally {
+      this._colorCache = null;
+    }
+  }
+
+  _colors() {
     const doc = this.document;
     const win = this.contentWindow;
     if (!doc?.documentElement || !win) {

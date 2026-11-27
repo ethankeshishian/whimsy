@@ -18,6 +18,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIRouter: "resource:///modules/whimsy/WhimsyAIRouter.sys.mjs",
   WhimsyAISensitive: "resource:///modules/whimsy/WhimsyAISensitive.sys.mjs",
   WhimsyAIStore: "resource:///modules/whimsy/WhimsyAIStore.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyChat: "resource:///modules/whimsy/WhimsyChat.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyPrivate: "resource:///modules/whimsy/WhimsyPrivate.sys.mjs",
@@ -456,8 +457,18 @@ export const WhimsyAICommands = {
     }
   },
 
-  // "Save as a command" shows on answers to a prompt you've sent before.
-  _promptOf: new Map(),
+  // "Save as a command" shows on answers to a prompt you've sent before:
+  // answer id -> its prompt, rebuilt from the last 50 threads. W32 perf: a
+  // bounded WhimsyCache made on first use; it is the feature's state, not a
+  // copy, so memory pressure leaves it alone.
+  get _promptOf() {
+    this.__promptOf ??= lazy.WhimsyCache.create("ai-command-prompts", { maxEntries: 5000, pressure: false });
+    return this.__promptOf;
+  },
+  set _promptOf(map) {
+    this.__promptOf = map;
+  },
+  __promptOf: null,
   reused(msg) {
     return this._promptOf.has(msg?.id);
   },
@@ -491,7 +502,13 @@ export const WhimsyAICommands = {
         }
       }
     }
-    this._promptOf = new Map(answers.filter(([, p]) => counts.get(p.toLowerCase().replace(/\s+/g, " ")) > 1));
+    const promptOf = this._promptOf;
+    promptOf.clear();
+    for (const [id, prompt] of answers) {
+      if (counts.get(prompt.toLowerCase().replace(/\s+/g, " ")) > 1) {
+        promptOf.set(id, prompt);
+      }
+    }
   },
 
   async _resetForTesting() {
