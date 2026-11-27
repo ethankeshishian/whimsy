@@ -15,8 +15,15 @@ support-files = ["whimsy_slow_load.sjs"]
 # with both off so other features' provider stubs and command-bar rows only
 # see their own (browser_whimsy_ai_memory.js, _ai_index.js, and the
 # memory-fire screens turn them on).
+# W32: the AI discovery hints are off too. The chat's ⌘E hint comes up on a
+# timer after any page load in the shared window and counts itself in
+# whimsy.ai.hints.today (and .seen), so it could land in whichever file ran
+# after its load, even after that file's cleanup; the files that test hints
+# turn the switch on (browser_whimsy_ai_hints.js, _dictation.js, and the
+# cmdbar, ai-base, and voice-image screens).
 prefs = [
   "whimsy.ai.enabled=true",
+  "whimsy.feature.ai-hints=false",
   "whimsy.ai.memory=false",
   "whimsy.feature.ai-related=false",
   # Adaptive conversion is exercised explicitly by its own file; other

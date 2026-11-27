@@ -98,7 +98,9 @@ add_task(async function ai_off_no_selection_rows() {
 // text; not merged yet), and shows no halo on any control when it does.
 add_task(async function hints_never_show_with_ai_off_unless_marked() {
   await SpecialPowers.pushPrefEnv({
-    set: [["whimsy.ai.enabled", false], ["whimsy.ai.hints.seen", ""], ["whimsy.ai.hints.today", ""]],
+    // The hints' own switch stays on (browser.toml turns it off), so it's AI
+    // being off that refuses the hint.
+    set: [["whimsy.feature.ai-hints", true], ["whimsy.ai.enabled", false], ["whimsy.ai.hints.seen", ""], ["whimsy.ai.hints.today", ""]],
   });
   // A hint that came up while AI was still on goes first: the chat's ⌘E hint
   // shows 3s after the last page load (watchForHint), so the previous file's

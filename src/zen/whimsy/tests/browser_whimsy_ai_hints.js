@@ -13,6 +13,7 @@ const FAST = { gapMs: 300, seenMs: 150, timeoutMs: 1500, pollMs: 50 };
 
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({ set: [
+    ["whimsy.feature.ai-hints", true],
     ["whimsy.ai.enabled", true],
     ["whimsy.ai.hints.seen", ""],
     ["whimsy.ai.hints.today", ""],

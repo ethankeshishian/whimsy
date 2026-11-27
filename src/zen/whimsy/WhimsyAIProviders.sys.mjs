@@ -609,12 +609,21 @@ export const WhimsyAIProviders = {
     this._changed("usage");
   },
 
+  // Writes only when there was something to forget: saving or removing a
+  // key with no usage on record leaves the pref as it was, and the last
+  // entry going clears it rather than leaving "{}" behind.
   clearUsage(id, method = null) {
-    try {
-      const all = JSON.parse(Services.prefs.getStringPref(USAGE_PREF, "{}"));
-      for (const auth of method ? [method] : ["key", "plan"]) { delete all[`${id}:${auth}`]; }
+    let all;
+    try { all = JSON.parse(Services.prefs.getStringPref(USAGE_PREF, "{}")); } catch { return; }
+    if (!all || typeof all != "object") { return; }
+    const keys = (method ? [method] : ["key", "plan"]).map(auth => `${id}:${auth}`).filter(key => Object.hasOwn(all, key));
+    if (!keys.length) { return; }
+    for (const key of keys) { delete all[key]; }
+    if (Object.keys(all).length) {
       Services.prefs.setStringPref(USAGE_PREF, JSON.stringify(all));
-    } catch {}
+    } else {
+      Services.prefs.clearUserPref(USAGE_PREF);
+    }
   },
 
   usage(id) {
@@ -1005,8 +1014,10 @@ export const WhimsyAIProviders = {
       Services.prefs.setStringPref(ACCOUNTS_PREF, JSON.stringify(accounts));
       delete this._plans[provider];
       const labels = this._accountLabels();
-      delete labels[provider];
-      Services.prefs.setStringPref("whimsy.ai.account-labels", JSON.stringify(labels));
+      if (Object.hasOwn(labels, provider)) {
+        delete labels[provider];
+        Services.prefs.setStringPref("whimsy.ai.account-labels", JSON.stringify(labels));
+      }
       Services.obs.notifyObservers(null, "whimsy-ai-accounts-changed", provider);
       return;
     }
