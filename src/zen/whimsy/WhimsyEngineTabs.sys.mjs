@@ -20,6 +20,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   SitePermissions: "resource:///modules/SitePermissions.sys.mjs",
   TabStateCache: "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
   WebRTCParent: "resource:///actors/WebRTCParent.sys.mjs",
+  WhimsyEngineContextMenu:
+    "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs",
   WhimsyEngineLogins: "resource:///modules/whimsy/WhimsyEngineLogins.sys.mjs",
 });
 
@@ -808,6 +810,15 @@ export const WhimsyEngineTabs = {
         this._onMedia(tab, state, id, parseJSON(data)).catch(e => {
           console.error("WhimsyWebKit: media request failed", e);
         });
+        break;
+      // W32 parity: Gecko's own context menu (WhimsyEngineContextMenu).
+      case "contextmenu":
+        lazy.WhimsyEngineContextMenu.open(
+          tab,
+          state,
+          this._svc(state),
+          parseJSON(data) || {}
+        );
         break;
       // W32: Firefox's password manager (WhimsyEngineLogins).
       case "login":
@@ -2234,7 +2245,25 @@ export const WhimsyEngineTabs = {
     // Intercept Back, Forward, Reload, Stop, and ⌘L focus hand-off commands
     // when the selected tab is a WebKit tab.
     const onCommand = event => {
-      const id = event.target?.id;
+      let id = event.target?.id;
+      // W32 parity: the context menu's and toolbar's Back, Forward, and
+      // Reload rows duplicate the tab on a middle click or modifier (Gecko
+      // does that); a plain activation is the same as the plain command.
+      const plain = {
+        "Browser:BackOrBackDuplicate": "Browser:Back",
+        "Browser:ForwardOrForwardDuplicate": "Browser:Forward",
+        "Browser:ReloadOrDuplicate": "Browser:Reload",
+      }[id];
+      if (plain) {
+        let where = "current";
+        try {
+          where = win.BrowserUtils.whereToOpenLink(event, false, true);
+        } catch {}
+        if (where != "current") {
+          return;
+        }
+        id = plain;
+      }
       const tab = gBrowser.selectedTab;
       const state = this.stateOf(tab);
       if (!state) {
@@ -2284,6 +2313,7 @@ export const WhimsyEngineTabs = {
       }
     };
     doc.addEventListener("command", onCommand, true);
+    lazy.WhimsyEngineContextMenu.initWindow(win);
 
     // Focus hand-offs (⌘L / URL bar focus, ⌘T, ⌘W, and chrome focusin):
     // whenever a Gecko chrome element outside the placeholder <browser>

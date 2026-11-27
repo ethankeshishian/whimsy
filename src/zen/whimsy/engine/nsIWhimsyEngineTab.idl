@@ -17,7 +17,7 @@ interface nsIWhimsyEngineTabListener : nsISupports
   void onEvent(in uint32_t aId, in AString aType, in AString aData);
 };
 
-[scriptable, uuid(a78c49ce-fc6e-45bc-b539-c5f2fb1438a1)]
+[scriptable, uuid(0d02f9a4-1862-48f3-b5d2-6e789ed69be3)]
 interface nsIWhimsyEngineTab : nsISupports
 {
   // The engine this service runs: "webkit".
@@ -145,6 +145,12 @@ interface nsIWhimsyEngineTab : nsISupports
   // (0 when unknown), and whether the page plays sound or captures from the
   // camera or microphone.
   AString tabActivity(in uint32_t aId);
+
+  // W32 parity: an edit command from Gecko's context menu, on the page's
+  // focused frame: "undo", "redo", "cut", "copy", "paste",
+  // "pasteNoFormatting", "delete", "selectAll", "replaceMisspelling" (aArgument
+  // is the word to use), or "addToDictionary" (aArgument is the word).
+  void editCommand(in uint32_t aId, in AString aCommand, in AString aArgument);
 
   // Tests only: kills the tab's content process (WebKit's WebContent
   // process).

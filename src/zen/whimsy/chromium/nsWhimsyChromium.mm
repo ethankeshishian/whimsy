@@ -41,6 +41,7 @@
 #include "include/capi/cef_callback_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_context_menu_handler_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_jsdialog_handler_capi.h"
@@ -50,6 +51,7 @@
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_context_handler_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_task_manager_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/internal/cef_string_list.h"
 
@@ -130,6 +132,10 @@ struct CefFns {
   decltype(&cef_string_list_size) list_size = nullptr;
   decltype(&cef_string_list_value) list_value = nullptr;
   decltype(&cef_value_create) value_create = nullptr;
+  // Optional: a missing one turns off only what uses it.
+  decltype(&cef_string_list_alloc) list_alloc = nullptr;
+  decltype(&cef_string_list_free) list_free = nullptr;
+  decltype(&cef_task_manager_get) task_manager_get = nullptr;
 };
 
 CefFns gCef;
@@ -651,6 +657,11 @@ struct TabEntry {
   WhimsyChromiumHost* mHost = nil;   // retained
   cef_browser_t* mBrowser = nullptr;  // one reference
   nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
+  // W32 parity: what Gecko's tab unloader weighs. mAudio comes from the
+  // page's media elements (kAudioProbe); mCapture from Chromium's media
+  // access notifications.
+  bool mAudio = false;
+  bool mCapture = false;
 };
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
@@ -826,6 +837,35 @@ void CancelPendingForTab(uint32_t aTabId) {
 std::map<uint32_t, RefPtr<Promise>> gEvalPromises;
 uint32_t gNextEvalId = 1;
 NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
+// W32 parity: CEF can't say whether a page plays sound, so the main frame
+// reports whether any audible <video> or <audio> plays (Gecko's tab unloader
+// keeps such a tab). Only this tab's own flag depends on it.
+NSString* const kAudioPrefix = @"\u0001whimsy-audio:";
+NSString* const kAudioProbe =
+    @"(() => {"
+     "  if (window.__whimsyAudioProbe) { return; }"
+     "  window.__whimsyAudioProbe = true;"
+     "  const log = console.debug.bind(console);"
+     "  let last = null;"
+     "  const report = () => {"
+     "    let playing = false;"
+     "    for (const m of document.querySelectorAll('video, audio')) {"
+     "      if (!m.paused && !m.ended && !m.muted && m.volume > 0) {"
+     "        playing = true;"
+     "        break;"
+     "      }"
+     "    }"
+     "    if (playing !== last) {"
+     "      last = playing;"
+     "      log('\\u0001whimsy-audio:' + (playing ? '1' : '0'));"
+     "    }"
+     "  };"
+     "  for (const t of ['play', 'playing', 'pause', 'ended', 'volumechange',"
+     "                   'emptied']) {"
+     "    document.addEventListener(t, report, true);"
+     "  }"
+     "  report();"
+     "})();";
 
 // Handler switches (setHandlerEnabled); all on by default.
 bool gCertHandler = true;
@@ -856,6 +896,7 @@ cef_display_handler_t gDisplay;
 cef_request_handler_t gRequest;
 cef_jsdialog_handler_t gJSDialog;
 cef_permission_handler_t gPermission;
+cef_context_menu_handler_t gContextMenu;
 
 void AppendSwitch(cef_command_line_t* aCmd, NSString* aName,
                   NSString* aValue = nil) {
@@ -1056,12 +1097,20 @@ void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
   Rel(aBrowser);
 }
 
+void RunScript(TabEntry* aEntry, NSString* aCode);
+
 // Load.
 void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
                                        cef_browser_t* aBrowser, int aLoading,
                                        int aBack, int aForward) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    if (aLoading) {
+      // A new page plays nothing until its probe says so.
+      entry->mAudio = false;
+    } else {
+      RunScript(entry, kAudioProbe);
+    }
     entry->mLoading = aLoading;
     entry->mCanGoBack = aBack;
     entry->mCanGoForward = aForward;
@@ -1135,6 +1184,14 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
                                   const cef_string_t* aMessage,
                                   const cef_string_t*, int) {
   NSString* msg = FromCef(aMessage);
+  if ([msg hasPrefix:kAudioPrefix]) {
+    if (TabEntry* entry = EntryForBrowser(aBrowser)) {
+      entry->mAudio = [[msg substringFromIndex:[kAudioPrefix length]]
+          isEqualToString:@"1"];
+    }
+    Rel(aBrowser);
+    return 1;
+  }
   Rel(aBrowser);
   if ([msg hasPrefix:kEvalPrefix]) {
     NSString* rest = [msg substringFromIndex:[kEvalPrefix length]];
@@ -1248,8 +1305,119 @@ void CEF_CALLBACK OnRenderProcessTerminated(cef_request_handler_t*,
                                             int, const cef_string_t*) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    entry->mAudio = false;
+    entry->mCapture = false;
+    NotifyListener(entry->mId, @"loading", @"false");
     NotifyListener(entry->mId, @"crashed", @"");
   }
+  Rel(aBrowser);
+}
+
+// W32 parity: the camera or microphone in use (Gecko's tab unloader keeps a
+// tab that captures).
+void CEF_CALLBACK OnMediaAccessChange(cef_display_handler_t*,
+                                      cef_browser_t* aBrowser, int aVideo,
+                                      int aAudio) {
+  if (TabEntry* entry = EntryForBrowser(aBrowser)) {
+    entry->mCapture = aVideo || aAudio;
+  }
+  Rel(aBrowser);
+}
+
+// W32 parity: Gecko's own context menu (nsContextMenu) replaces Chromium's.
+// The cleared model cancels Chromium's menu; what was right-clicked goes to
+// WhimsyEngineContextMenu as a "contextmenu" event, in the view's points.
+void CEF_CALLBACK OnBeforeContextMenu(cef_context_menu_handler_t*,
+                                      cef_browser_t* aBrowser,
+                                      cef_frame_t* aFrame,
+                                      cef_context_menu_params_t* aParams,
+                                      cef_menu_model_t* aModel) {
+  CountCall(@"OnBeforeContextMenu");
+  if (aModel) {
+    aModel->clear(aModel);
+  }
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aParams) {
+    cef_context_menu_params_t* p = aParams;
+    int types = int(p->get_type_flags(p));
+    int media = int(p->get_media_state_flags(p));
+    int edit = int(p->get_edit_state_flags(p));
+    NSString* mediaType = @"";
+    switch (p->get_media_type(p)) {
+      case CM_MEDIATYPE_IMAGE:
+        mediaType = @"image";
+        break;
+      case CM_MEDIATYPE_VIDEO:
+        mediaType = @"video";
+        break;
+      case CM_MEDIATYPE_AUDIO:
+        mediaType = @"audio";
+        break;
+      case CM_MEDIATYPE_CANVAS:
+        mediaType = @"canvas";
+        break;
+      default:
+        break;
+    }
+    NSMutableArray* suggestions = [NSMutableArray array];
+    if (gCef.list_alloc && gCef.list_free) {
+      cef_string_list_t list = gCef.list_alloc();
+      if (list && p->get_dictionary_suggestions(p, list)) {
+        size_t count = gCef.list_size(list);
+        for (size_t i = 0; i < count; i++) {
+          cef_string_t word = {};
+          if (gCef.list_value(list, i, &word)) {
+            [suggestions addObject:FromCef(&word)];
+            gCef.utf16_clear(&word);
+          }
+        }
+      }
+      if (list) {
+        gCef.list_free(list);
+      }
+    }
+    NotifyListener(entry->mId, @"contextmenu", ToJSON(@{
+      @"x" : @(p->get_xcoord(p)),
+      @"y" : @(p->get_ycoord(p)),
+      @"linkURL" : FromUserFree(p->get_link_url(p)),
+      @"srcURL" : FromUserFree(p->get_source_url(p)),
+      @"mediaType" : mediaType,
+      @"hasImageContents" : @(p->has_image_contents(p) != 0),
+      @"titleText" : FromUserFree(p->get_title_text(p)),
+      @"pageURL" : FromUserFree(p->get_page_url(p)),
+      @"frameURL" : FromUserFree(p->get_frame_url(p)),
+      @"charset" : FromUserFree(p->get_frame_charset(p)),
+      @"inFrame" : @((types & CM_TYPEFLAG_FRAME) != 0),
+      @"selectionText" : FromUserFree(p->get_selection_text(p)),
+      @"isEditable" : @(p->is_editable(p) != 0),
+      @"spellCheck" : @(p->is_spell_check_enabled(p) != 0),
+      @"misspelledWord" : FromUserFree(p->get_misspelled_word(p)),
+      @"suggestions" : suggestions,
+      @"edit" : @{
+        @"undo" : @((edit & CM_EDITFLAG_CAN_UNDO) != 0),
+        @"redo" : @((edit & CM_EDITFLAG_CAN_REDO) != 0),
+        @"cut" : @((edit & CM_EDITFLAG_CAN_CUT) != 0),
+        @"copy" : @((edit & CM_EDITFLAG_CAN_COPY) != 0),
+        @"paste" : @((edit & CM_EDITFLAG_CAN_PASTE) != 0),
+        @"delete" : @((edit & CM_EDITFLAG_CAN_DELETE) != 0),
+        @"selectAll" : @((edit & CM_EDITFLAG_CAN_SELECT_ALL) != 0),
+      },
+      @"media" : @{
+        @"error" : @((media & CM_MEDIAFLAG_IN_ERROR) != 0),
+        @"paused" : @((media & CM_MEDIAFLAG_PAUSED) != 0),
+        @"muted" : @((media & CM_MEDIAFLAG_MUTED) != 0),
+        @"loop" : @((media & CM_MEDIAFLAG_LOOP) != 0),
+        @"canSave" : @((media & CM_MEDIAFLAG_CAN_SAVE) != 0),
+        @"hasAudio" : @((media & CM_MEDIAFLAG_HAS_AUDIO) != 0),
+        @"controls" : @((media & CM_MEDIAFLAG_CONTROLS) != 0),
+        @"pictureInPicture" :
+            @((media & CM_MEDIAFLAG_PICTURE_IN_PICTURE) != 0),
+      },
+    }));
+  }
+  Rel(aModel);
+  Rel(aParams);
+  Rel(aFrame);
   Rel(aBrowser);
 }
 
@@ -1355,6 +1523,9 @@ void CEF_CALLBACK OnDismissPermissionPrompt(cef_permission_handler_t*,
 }
 
 // Client.
+cef_context_menu_handler_t* CEF_CALLBACK GetContextMenuHandler(cef_client_t*) {
+  return &gContextMenu;
+}
 cef_life_span_handler_t* CEF_CALLBACK GetLifeSpanHandler(cef_client_t*) {
   return &gLifeSpan;
 }
@@ -1406,6 +1577,7 @@ void InitHandlers() {
   gDisplay.on_title_change = OnTitleChange;
   gDisplay.on_favicon_urlchange = OnFaviconChange;
   gDisplay.on_console_message = OnConsoleMessage;
+  gDisplay.on_media_access_change = OnMediaAccessChange;
 
   InitStatic(gRequest);
   gRequest.get_auth_credentials = GetAuthCredentials;
@@ -1423,7 +1595,11 @@ void InitHandlers() {
   gPermission.on_show_permission_prompt = OnShowPermissionPrompt;
   gPermission.on_dismiss_permission_prompt = OnDismissPermissionPrompt;
 
+  InitStatic(gContextMenu);
+  gContextMenu.on_before_context_menu = OnBeforeContextMenu;
+
   InitStatic(gClient);
+  gClient.get_context_menu_handler = GetContextMenuHandler;
   gClient.get_life_span_handler = GetLifeSpanHandler;
   gClient.get_load_handler = GetLoadHandler;
   gClient.get_display_handler = GetDisplayHandler;
@@ -1613,6 +1789,12 @@ bool EnsureCef() {
       !Sym(gCef.value_create, "cef_value_create")) {
     return false;
   }
+  gCef.list_alloc = reinterpret_cast<decltype(gCef.list_alloc)>(
+      dlsym(gCef.lib, "cef_string_list_alloc"));
+  gCef.list_free = reinterpret_cast<decltype(gCef.list_free)>(
+      dlsym(gCef.lib, "cef_string_list_free"));
+  gCef.task_manager_get = reinterpret_cast<decltype(gCef.task_manager_get)>(
+      dlsym(gCef.lib, "cef_task_manager_get"));
   // Must come first: it fixes the API version the framework speaks.
   const char* hash = gCef.api_hash(CEF_API_VERSION, 0);
   gStats[@"apiHash"] = hash ? [NSString stringWithUTF8String:hash] : @"";
@@ -2681,10 +2863,23 @@ nsWhimsyChromium::SetCookies(const nsAString&, const nsAString&,
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 
+// W32 parity: a discarded Chromium tab comes back by its address (Chromium
+// has no state to restore from), with the title and icon Whimsy kept.
 NS_IMETHODIMP
-nsWhimsyChromium::SaveSessionState(uint32_t, nsAString& aOut) {
+nsWhimsyChromium::SaveSessionState(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   aOut.AssignLiteral("{}");
+  cef_frame_t* frame = MainFrameOf(FindEntry(aId));
+  if (!frame) {
+    return NS_OK;
+  }
+  NSString* url = FromUserFree(frame->get_url(frame));
+  Rel(frame);
+  if ([url length]) {
+    AssignNS(aOut, ToJSON(@{@"url" : url}));
+  }
   return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 NS_IMETHODIMP
@@ -2724,9 +2919,110 @@ nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
   return NS_OK;
 }
 
+// W32 parity: Chromium names no renderer process for a browser, so pid is 0
+// (the unloader then weighs the tab without its memory).
 NS_IMETHODIMP
-nsWhimsyChromium::KillContentProcessForTesting(uint32_t) {
-  return NS_ERROR_NOT_IMPLEMENTED;
+nsWhimsyChromium::TabActivity(uint32_t aId, nsAString& aOut) {
+  aOut.AssignLiteral("{}");
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_OK;
+  }
+  nsAutoString json;
+  json.AppendPrintf("{\"pid\":0,\"footprint\":0,\"audio\":%s,"
+                    "\"capture\":%s}",
+                    entry->mAudio ? "true" : "false",
+                    entry->mCapture ? "true" : "false");
+  aOut.Assign(json);
+  return NS_OK;
+}
+
+// W32 parity: Gecko's context menu edits the Chromium page through these
+// (the frame the right-click focused).
+NS_IMETHODIMP
+nsWhimsyChromium::EditCommand(uint32_t aId, const nsAString& aCommand,
+                              const nsAString& aArgument) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (aCommand.EqualsLiteral("replaceMisspelling") ||
+      aCommand.EqualsLiteral("addToDictionary")) {
+    cef_browser_host_t* host = HostOf(entry);
+    if (!host) {
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+    CefStr word(nsCocoaUtils::ToNSString(aArgument));
+    if (aCommand.EqualsLiteral("replaceMisspelling")) {
+      host->replace_misspelling(host, word.get());
+    } else {
+      host->add_word_to_dictionary(host, word.get());
+    }
+    Rel(host);
+    return NS_OK;
+  }
+  cef_frame_t* frame = entry->mBrowser->get_focused_frame(entry->mBrowser);
+  if (!frame) {
+    frame = MainFrameOf(entry);
+  }
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  nsresult rv = NS_OK;
+  if (aCommand.EqualsLiteral("undo")) {
+    frame->undo(frame);
+  } else if (aCommand.EqualsLiteral("redo")) {
+    frame->redo(frame);
+  } else if (aCommand.EqualsLiteral("cut")) {
+    frame->cut(frame);
+  } else if (aCommand.EqualsLiteral("copy")) {
+    frame->copy(frame);
+  } else if (aCommand.EqualsLiteral("paste")) {
+    frame->paste(frame);
+  } else if (aCommand.EqualsLiteral("pasteNoFormatting")) {
+    frame->paste_and_match_style(frame);
+  } else if (aCommand.EqualsLiteral("delete")) {
+    frame->del(frame);
+  } else if (aCommand.EqualsLiteral("selectAll")) {
+    frame->select_all(frame);
+  } else {
+    rv = NS_ERROR_INVALID_ARG;
+  }
+  Rel(frame);
+  return rv;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// Tests only: ends the tab's renderer through Chromium's task manager, which
+// reports it as a crash (OnRenderProcessTerminated).
+NS_IMETHODIMP
+nsWhimsyChromium::KillContentProcessForTesting(uint32_t aId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser || !entry->mBrowserId) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (gCef.task_manager_get) {
+    if (cef_task_manager_t* tm = gCef.task_manager_get()) {
+      int64_t task = tm->get_task_id_for_browser_id(tm, entry->mBrowserId);
+      bool killed = task >= 0 && tm->kill_task(tm, task);
+      Rel(tm);
+      if (killed) {
+        return NS_OK;
+      }
+    }
+  }
+  // Chromium's own crash URL, for a build without the task manager.
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  CefStr url(@"chrome://kill");
+  frame->load_url(frame, url.get());
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 // nsIWhimsyChromiumSpike.

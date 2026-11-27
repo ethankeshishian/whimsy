@@ -1765,3 +1765,80 @@ add_webkit_task(async function test_w32_epoch_guard_drops_stale_scripts() {
     "An unpinned guarded script runs on the current page"
   );
 });
+
+// ---------------------------------------------------------------------------
+// W32 parity: a right-click on a WebKit page shows Gecko's own context menu
+// (nsContextMenu), the same rows as a Firefox tab, instead of WebKit's.
+
+async function webkitRightClick(tab, selector) {
+  const r = JSON.parse(
+    await WhimsyWebKit.evaluateInTab(
+      tab,
+      `JSON.stringify((r => ({x: r.left + r.width / 2, y: r.top + r.height / 2}))(document.querySelector(${JSON.stringify(
+        selector
+      )}).getBoundingClientRect()))`
+    )
+  );
+  const b = tab.linkedBrowser.getBoundingClientRect();
+  const x = window.mozInnerScreenX + b.left + r.x;
+  const y = window.mozInnerScreenY + b.top + r.y;
+  const popup = document.getElementById("contentAreaContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  for (const [type, button] of [
+    ["mousemove", 0],
+    ["mousedown", 2],
+    ["mouseup", 2],
+  ]) {
+    await new Promise(resolve =>
+      EventUtils.synthesizeNativeMouseEvent(
+        {
+          type,
+          screenX: x,
+          screenY: y,
+          button,
+          win: window,
+          elementOnWidget: document.documentElement,
+        },
+        resolve
+      )
+    );
+  }
+  await shown;
+  return popup;
+}
+
+add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab();
+  const visible = id => {
+    const item = document.getElementById(id);
+    return !!item && !item.hidden && !item.collapsed;
+  };
+
+  let popup = await webkitRightClick(tab, "#heading");
+  Assert.ok(gContextMenu, "Gecko's nsContextMenu built the menu");
+  for (const id of ["context-navigation", "context-reload", "context-savepage", "context-selectall"]) {
+    Assert.ok(visible(id), `The page menu shows ${id}`);
+  }
+  Assert.ok(!visible("context-openlinkintab"), "No link rows off a link");
+  let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+  popup.activateItem(document.getElementById("context-selectall"));
+  await hidden;
+  await TestUtils.waitForCondition(
+    async () =>
+      String(await WhimsyWebKit.evaluateInTab(tab, "String(getSelection()).includes('First Page')")) ==
+      "true",
+    "Select All in the context menu selects the WebKit page"
+  );
+
+  popup = await webkitRightClick(tab, "#next-link");
+  for (const id of ["context-openlinkintab", "context-savelink", "context-copylink"]) {
+    Assert.ok(visible(id), `The link menu shows ${id}`);
+  }
+  Assert.equal(gContextMenu.linkURL, gServer.url("/page2"), "The menu has the link's address");
+  hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+  popup.hidePopup();
+  await hidden;
+});

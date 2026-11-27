@@ -70,6 +70,14 @@ run-if = ["os == 'mac'"]
 tags = "whimsy-headed"
 skip-if = ["headless"] # CEF's windowed browser needs a real window
 
+# W32 Chromium parity (W11): discards free the CefBrowser and restore by
+# address; the tab unloader sees sound; renderer crashes show Firefox's
+# tab-crashed page; a right-click shows Gecko's own context menu.
+["browser_whimsy_chromium_parity.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # CEF's windowed browser needs a real window
+
 # W32 chromium-spike (throwaway lane, never merged to dev): one task per
 # Chromium gate, logging "GATE n:" lines. Needs the CEF distribution and the
 # prebuilt helper bundles in ~/Repos/whimsy-handoff/chromium/cef-dist/.

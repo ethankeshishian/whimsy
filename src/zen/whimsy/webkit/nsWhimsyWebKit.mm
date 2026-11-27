@@ -1294,6 +1294,176 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload);
               });
 }
 
+// W32 parity: Gecko's own context menu (nsContextMenu) replaces WebKit's, as
+// it does Chromium's. WebKit gets an empty menu (nothing shows); what was
+// right-clicked goes to WhimsyEngineContextMenu as a "contextmenu" event, in
+// the view's points, after Whimsy's world reads the selection.
+- (void)_webView:(id)aWebView
+    getContextMenuFromProposedMenu:(NSMenu*)aMenu
+                        forElement:(id)aElement
+                          userInfo:(id)aUserInfo
+                 completionHandler:(void (^)(NSMenu*))aCompletion {
+  if (aCompletion) {
+    aCompletion([[[NSMenu alloc] initWithTitle:@""] autorelease]);
+  }
+  if (!_observing || !aWebView) {
+    return;
+  }
+  NSView* view = (NSView*)aWebView;
+  NSPoint point = [view convertPoint:[[view window]
+                                         mouseLocationOutsideOfEventStream]
+                            fromView:nil];
+  if (![view isFlipped]) {
+    point.y = NSHeight([view bounds]) - point.y;
+  }
+  NSMutableDictionary* info = [NSMutableDictionary dictionary];
+  info[@"x"] = @(point.x);
+  info[@"y"] = @(point.y);
+  // What WebKit offered says what the page allows (a selection to copy, an
+  // editable field to cut from and paste into).
+  NSMutableSet* offered = [NSMutableSet set];
+  for (NSMenuItem* item in [aMenu itemArray]) {
+    if ([item respondsToSelector:@selector(identifier)] && item.identifier) {
+      [offered addObject:item.identifier];
+    }
+  }
+  id hit = nil;
+  @try {
+    if ([aElement respondsToSelector:NSSelectorFromString(@"hitTestResult")]) {
+      hit = [aElement valueForKey:@"hitTestResult"];
+    }
+  } @catch (NSException*) {
+    hit = nil;
+  }
+  auto hitString = ^NSString*(NSString* aKey) {
+    @try {
+      if (hit && [hit respondsToSelector:NSSelectorFromString(aKey)]) {
+        id value = [hit valueForKey:aKey];
+        if ([value isKindOfClass:[NSURL class]]) {
+          return [(NSURL*)value absoluteString] ?: @"";
+        }
+        if ([value isKindOfClass:[NSString class]]) {
+          return (NSString*)value;
+        }
+      }
+    } @catch (NSException*) {
+    }
+    return @"";
+  };
+  auto hitBool = ^bool(NSString* aKey) {
+    @try {
+      if (hit && [hit respondsToSelector:NSSelectorFromString(aKey)]) {
+        return [[hit valueForKey:aKey] boolValue];
+      }
+    } @catch (NSException*) {
+    }
+    return false;
+  };
+  NSString* image = hitString(@"absoluteImageURL");
+  NSString* mediaURL = hitString(@"absoluteMediaURL");
+  NSInteger elementType = 0;  // _WKHitTestResultElementType: 1 audio, 2 video
+  @try {
+    if (hit && [hit respondsToSelector:NSSelectorFromString(@"elementType")]) {
+      elementType = [[hit valueForKey:@"elementType"] integerValue];
+    }
+  } @catch (NSException*) {
+  }
+  NSString* mediaType = @"";
+  NSString* src = @"";
+  if (mediaURL.length && elementType == 1) {
+    mediaType = @"audio";
+    src = mediaURL;
+  } else if (mediaURL.length) {
+    mediaType = @"video";
+    src = mediaURL;
+  } else if (image.length) {
+    mediaType = @"image";
+    src = image;
+  }
+  info[@"linkURL"] = hitString(@"absoluteLinkURL");
+  info[@"linkText"] = hitString(@"linkLabel");
+  info[@"titleText"] = hitString(@"linkTitle");
+  info[@"srcURL"] = src;
+  info[@"mediaType"] = mediaType;
+  info[@"hasImageContents"] = @(image.length > 0);
+  bool editable = hitBool(@"isContentEditable") ||
+                  [offered containsObject:@"WKMenuItemIdentifierPaste"];
+  info[@"isEditable"] = @(editable);
+  NSUndoManager* undo = [view undoManager];
+  info[@"edit"] = @{
+    @"undo" : @(editable && [undo canUndo]),
+    @"redo" : @(editable && [undo canRedo]),
+    @"cut" : @([offered containsObject:@"WKMenuItemIdentifierCut"]),
+    @"copy" : @([offered containsObject:@"WKMenuItemIdentifierCopy"]),
+    @"paste" : @([offered containsObject:@"WKMenuItemIdentifierPaste"]),
+    @"delete" : @(editable),
+    @"selectAll" : @YES,
+  };
+  NSString* page = [[view valueForKey:@"URL"] absoluteString] ?: @"";
+  info[@"pageURL"] = page;
+  info[@"frameURL"] = page;
+  // A misspelled word under the pointer in a field: NSSpellChecker's guesses
+  // (WebKit checks with it too).
+  NSString* word = hitString(@"lookupText");
+  info[@"spellCheck"] = @(editable);
+  info[@"misspelledWord"] = @"";
+  info[@"suggestions"] = @[];
+  if (editable && word.length && word.length < 64 &&
+      [word rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+              .location == NSNotFound) {
+    NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+    NSRange bad = [checker checkSpellingOfString:word startingAt:0];
+    if (bad.location != NSNotFound) {
+      info[@"misspelledWord"] = word;
+      info[@"suggestions"] =
+          [checker guessesForWordRange:NSMakeRange(0, word.length)
+                              inString:word
+                              language:nil
+                inSpellDocumentWithTag:0]
+              ?: @[];
+    }
+  }
+  uint32_t tabId = _tabId;
+  NSMutableDictionary* held = [[info retain] autorelease];
+  NSString* probe = [NSString
+      stringWithFormat:
+          @"const a = document.activeElement;"
+           "const at = document.elementFromPoint(%f, %f);"
+           "const m = at && at.closest ? at.closest('video, audio') : null;"
+           "const media = m ? { paused: m.paused || m.ended, muted: m.muted,"
+           "  loop: m.loop, controls: m.controls, error: !!m.error,"
+           "  hasAudio: true } : null;"
+           "let text = String(getSelection() || '');",
+          point.x, point.y];
+  RunGuarded(tabId, nil,
+             [probe stringByAppendingString:
+                        @"const field = a && (a.localName == 'input' ||"
+              "  a.localName == 'textarea');"
+              "if (!text && field) {"
+              "  try {"
+              "    text = a.value.substring(a.selectionStart, a.selectionEnd);"
+              "  } catch {}"
+              "}"
+              "return { text, media, charset: document.characterSet,"
+              "  password: !!field && a.type == 'password' };"],
+             ^(id aResult, NSString* aFailure) {
+               if ([aResult isKindOfClass:[NSDictionary class]]) {
+                 NSDictionary* r = (NSDictionary*)aResult;
+                 if ([r[@"text"] isKindOfClass:[NSString class]]) {
+                   held[@"selectionText"] = r[@"text"];
+                 }
+                 if ([r[@"charset"] isKindOfClass:[NSString class]]) {
+                   held[@"charset"] = r[@"charset"];
+                 }
+                 held[@"isPassword"] = @([r[@"password"] boolValue]);
+                 if ([r[@"media"] isKindOfClass:[NSDictionary class]]) {
+                   held[@"media"] = r[@"media"];
+                 }
+               }
+               NotifyListener(tabId, "contextmenu", ToJSON(held));
+             });
+}
+
 @end
 
 // W32 epoch guard: messages from Whimsy's isolated-world script. Only the
@@ -2844,6 +3014,61 @@ nsWhimsyWebKit::TabActivity(uint32_t aId, nsAString& aOut) {
                     int(pid), (unsigned long long)footprint,
                     audio ? "true" : "false", capture ? "true" : "false");
   aOut.Assign(json);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 parity: Gecko's context menu edits the WebKit page through these
+// (WKWebView's own responder actions, as its Edit menu uses them).
+NS_IMETHODIMP
+nsWhimsyWebKit::EditCommand(uint32_t aId, const nsAString& aCommand,
+                            const nsAString& aArgument) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mWebView) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSView* webView = entry->mWebView;
+  NSString* word = nsCocoaUtils::ToNSString(aArgument);
+  if (aCommand.EqualsLiteral("replaceMisspelling")) {
+    // WebKit selects the misspelled word under a right-click in a field.
+    SEL insert = @selector(insertText:replacementRange:);
+    if (![webView respondsToSelector:insert]) {
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+    ((void (*)(id, SEL, id, NSRange))objc_msgSend)(
+        webView, insert, word, NSMakeRange(NSNotFound, 0));
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("addToDictionary")) {
+    [[NSSpellChecker sharedSpellChecker] learnWord:word];
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("undo") || aCommand.EqualsLiteral("redo")) {
+    NSUndoManager* undo = [webView undoManager];
+    if (aCommand.EqualsLiteral("undo")) {
+      [undo undo];
+    } else {
+      [undo redo];
+    }
+    return NS_OK;
+  }
+  NSString* action = aCommand.EqualsLiteral("cut")    ? @"cut:"
+                     : aCommand.EqualsLiteral("copy") ? @"copy:"
+                     : aCommand.EqualsLiteral("paste") ? @"paste:"
+                     : aCommand.EqualsLiteral("pasteNoFormatting")
+                         ? @"pasteAsPlainText:"
+                     : aCommand.EqualsLiteral("delete")    ? @"delete:"
+                     : aCommand.EqualsLiteral("selectAll") ? @"selectAll:"
+                                                           : nil;
+  if (!action) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  SEL sel = NSSelectorFromString(action);
+  if (![webView respondsToSelector:sel]) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  ((void (*)(id, SEL, id))objc_msgSend)(webView, sel, nil);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
