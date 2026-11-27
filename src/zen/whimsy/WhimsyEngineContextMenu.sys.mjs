@@ -155,15 +155,24 @@ function isWebURL(uri) {
   return !!uri && (uri.schemeIs("http") || uri.schemeIs("https"));
 }
 
-// Firefox's personal dictionary reaches the engines' checker once a session.
-let gPersonalWordsPushed = false;
-// Words the menu taught the engines, for Undo Add to Dictionary.
+// Words the menu's Add to Dictionary taught the engines, for its Undo.
 const gLearnedWords = new Set();
 
 function personalDictionary() {
   return Cc["@mozilla.org/spellchecker/personaldictionary;1"].getService(
     Ci.mozIPersonalDictionary
   );
+}
+
+// The engine's misspelled word, unless Firefox's personal dictionary has it
+// (the engine's checker, macOS's, may not know it).
+function misspellingOf(data) {
+  const word = str(data.misspelledWord);
+  try {
+    return word && personalDictionary().check(word, "") ? "" : word;
+  } catch {
+    return word;
+  }
 }
 
 function safeNewURI(spec) {
@@ -293,7 +302,7 @@ export const WhimsyEngineContextMenu = {
     const onAudio = mediaType == "audio" && !!srcURL;
     const editable = !!data.isEditable;
     const selectionText = str(data.selectionText);
-    const misspelling = str(data.misspelledWord);
+    const misspelling = misspellingOf(data);
     const suggestions = Array.isArray(data.suggestions)
       ? data.suggestions.filter(s => typeof s == "string")
       : [];
@@ -465,7 +474,6 @@ export const WhimsyEngineContextMenu = {
     try {
       languages = JSON.parse(svc.spellLanguages(id)) || {};
     } catch {}
-    this._pushPersonalWords(svc, id);
     return {
       canSpellCheck: true,
       initialSpellCheckPending: false,
@@ -478,22 +486,6 @@ export const WhimsyEngineContextMenu = {
         : [],
       dictionaryList: Array.isArray(languages.list) ? languages.list : [],
     };
-  },
-
-  // Firefox's Add to Dictionary words, taught to the engines' checker.
-  _pushPersonalWords(svc, id) {
-    if (gPersonalWordsPushed) {
-      return;
-    }
-    gPersonalWordsPushed = true;
-    try {
-      const words = personalDictionary().wordList;
-      while (words.hasMore()) {
-        svc.editCommand(id, "addToDictionary", words.getNext());
-      }
-    } catch (e) {
-      console.error("WhimsyEngineContextMenu: personal words failed", e);
-    }
   },
 
   // Runs aScript in the right-clicked frame; resolves to its string result.

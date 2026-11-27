@@ -3527,16 +3527,22 @@ nsWhimsyChromium::EditCommand(uint32_t aId, const nsAString& aCommand,
     if (aCommand.EqualsLiteral("replaceMisspelling")) {
       host->replace_misspelling(host, word.get());
     } else {
+      // Chromium's own dictionary, and macOS's (learnWord) on a Mac.
+      LearnSpellingWord(aArgument, false);
       host->add_word_to_dictionary(host, word.get());
     }
     Rel(host);
     return NS_OK;
   }
   if (aCommand.EqualsLiteral("removeFromDictionary")) {
-    // CEF has no call for it; Chromium's dictionary on macOS is the
-    // system's.
+    // CEF has no call for it: macOS forgets the word, Chromium's own
+    // dictionary keeps it.
     UnlearnSpellingWord(aArgument);
     return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("ignoreWords")) {
+    // Chromium's spelling documents aren't reachable through CEF.
+    return NS_ERROR_NOT_AVAILABLE;
   }
   cef_frame_t* frame = entry->mBrowser->get_focused_frame(entry->mBrowser);
   if (!frame) {

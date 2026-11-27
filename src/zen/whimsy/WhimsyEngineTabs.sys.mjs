@@ -180,6 +180,7 @@ export const WhimsyEngineTabs = {
       return null;
     }
     state.id = id;
+    this._ignorePersonalWords(svc, id);
     tab._whimsyEngineState = state;
     tab.setAttribute(state.tabAttribute, "true");
     browser.setAttribute(state.tabAttribute, "true");
@@ -987,6 +988,24 @@ export const WhimsyEngineTabs = {
     }
   },
 
+  // Firefox's personal dictionary, as words the engine page's own spelling
+  // document ignores: macOS's dictionary, which every app shares, stays as
+  // it was. Engines without such a document (Chromium) skip it.
+  _ignorePersonalWords(svc, id) {
+    try {
+      const words = [];
+      const list = Cc["@mozilla.org/spellchecker/personaldictionary;1"]
+        .getService(Ci.mozIPersonalDictionary)
+        .wordList;
+      while (list.hasMore()) {
+        words.push(list.getNext());
+      }
+      if (words.length) {
+        svc.editCommand(id, "ignoreWords", JSON.stringify(words));
+      }
+    } catch {}
+  },
+
   _resumeTab(tab) {
     const state = this.stateOf(tab);
     const svc = this._svc(state);
@@ -1002,6 +1021,7 @@ export const WhimsyEngineTabs = {
       return;
     }
     state.id = id;
+    this._ignorePersonalWords(svc, id);
     if (!state.uriHooked) {
       this._hookURI(state);
     }

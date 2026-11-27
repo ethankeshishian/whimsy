@@ -892,6 +892,11 @@ add_task(async function test_spell_languages_follow_the_menu() {
       svc().setSpellLanguages(state.id, "[]");
     }
   }
+  Assert.throws(
+    () => svc().editCommand(state.id, "ignoreWords", JSON.stringify(["zqxwhimsyprobe"])),
+    /NS_ERROR_NOT_AVAILABLE/,
+    "Chromium has no page spelling document to ignore Firefox's words in (macOS's dictionary stays as it was)"
+  );
   BrowserTestUtils.removeTab(tab);
 });
 

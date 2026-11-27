@@ -573,9 +573,32 @@ void SetSpellLanguages(const nsAString& aJson) {
   NS_OBJC_END_TRY_IGNORE_BLOCK;
 }
 
+static NSMutableSet<NSString*>* LearnedByWhimsy() {
+  static NSMutableSet<NSString*>* sWords = [[NSMutableSet alloc] init];
+  return sWords;
+}
+
+void LearnSpellingWord(const nsAString& aWord, bool aLearn) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSString* word = nsCocoaUtils::ToNSString(aWord);
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  if (!word.length || [checker hasLearnedWord:word]) {
+    return;
+  }
+  [LearnedByWhimsy() addObject:word];
+  if (aLearn) {
+    [checker learnWord:word];
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
 void UnlearnSpellingWord(const nsAString& aWord) {
   NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
   NSString* word = nsCocoaUtils::ToNSString(aWord);
+  if (![LearnedByWhimsy() containsObject:word]) {
+    return;
+  }
+  [LearnedByWhimsy() removeObject:word];
   NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
   if ([checker hasLearnedWord:word]) {
     [checker unlearnWord:word];

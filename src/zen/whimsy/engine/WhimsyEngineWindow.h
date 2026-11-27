@@ -91,7 +91,11 @@ void SpellLanguagesJson(nsAString& aOut);
 // Checks in the first of a JSON list of codes; an empty list lets macOS
 // pick the language as one types.
 void SetSpellLanguages(const nsAString& aJson);
-// Takes a word added to the dictionary back out.
+// Add to Dictionary, as Safari does: macOS learns the word. Records it as
+// Whimsy's when macOS didn't know it yet; aLearn false only records, for an
+// engine that has macOS learn it itself (Chromium).
+void LearnSpellingWord(const nsAString& aWord, bool aLearn);
+// Undo Add to Dictionary: takes a word back out only if Whimsy added it.
 void UnlearnSpellingWord(const nsAString& aWord);
 
 }  // namespace whimsy

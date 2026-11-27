@@ -21,6 +21,7 @@ const { WhimsyCommands } = ChromeUtils.importESModule(
 // A 4×4 red PNG.
 const RED_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC";
+const SPELL_WORD = "zqxwhimsyprobe";
 let gInnerLoads = 0;
 
 function startLocalTestServer() {
@@ -127,6 +128,9 @@ function startLocalTestServer() {
               } else if (path.startsWith("/inner")) {
                 gInnerLoads++;
                 body = `<!doctype html><html><head><meta charset="utf-8"><title>Inner Frame</title></head><body style="margin:0;padding:8px;font:20px sans-serif"><h2 id="ih">Inner heading</h2><canvas id="cv" width="60" height="60"></canvas><p><input id="pw" type="password" value="hunter2" style="font-size:20px"></p><script>const c = document.getElementById("cv").getContext("2d"); c.fillStyle = "red"; c.fillRect(0, 0, 60, 60);</script></body></html>`;
+              } else if (path.startsWith("/spell")) {
+                // W32 gaps: an editable word no dictionary has.
+                body = `<!doctype html><html><head><meta charset="utf-8"><title>Spell Page</title></head><body style="margin:0;padding:24px"><div id="sp" contenteditable="true" spellcheck="true" style="display:inline-block;font:28px sans-serif">${SPELL_WORD}</div></body></html>`;
               } else if (path.startsWith("/gated.png")) {
                 // W32 gaps: an image only the page's cookie unlocks.
                 if (/\r\ncookie:[^\r]*gate=1/i.test(requestData)) {
@@ -2070,4 +2074,45 @@ add_webkit_task(async function test_w32_gaps_spell_languages() {
       svc.setSpellLanguages(state.id, "[]");
     }
   }
+});
+
+// Firefox's personal dictionary reaches a WebKit page as words its own
+// spelling document ignores, never as words macOS learns for every app.
+add_webkit_task(async function test_w32_gaps_personal_words_stay_in_the_page() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const dict = Cc["@mozilla.org/spellchecker/personaldictionary;1"].getService(
+    Ci.mozIPersonalDictionary
+  );
+  dict.addWord(SPELL_WORD);
+  registerCleanupFunction(() => {
+    try {
+      dict.removeWord(SPELL_WORD);
+    } catch {}
+  });
+  const misspelledAt = async tab => {
+    await WhimsyWebKit.evaluateInTab(tab, "(document.getElementById('sp').focus(), true)");
+    const popup = await webkitRightClickAt(tab, `fr.getElementById("sp")`);
+    const flagged = !!gContextMenu.onMisspelledWord;
+    const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+    popup.hidePopup();
+    await hidden;
+    return flagged;
+  };
+
+  const seeded = await openWebKitTab("/spell", "Spell Page");
+  Assert.ok(!(await misspelledAt(seeded)), "A word in Firefox's dictionary isn't a misspelling");
+  dict.removeWord(SPELL_WORD);
+  Assert.ok(
+    !(await misspelledAt(seeded)),
+    "The page's own spelling document ignores the word Firefox knew"
+  );
+  const fresh = await openWebKitTab("/spell", "Spell Page");
+  Assert.ok(
+    await misspelledAt(fresh),
+    "Another page still flags it: macOS's dictionary didn't learn the word"
+  );
+  BrowserTestUtils.removeTab(fresh);
+  BrowserTestUtils.removeTab(seeded);
 });

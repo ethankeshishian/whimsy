@@ -49,6 +49,16 @@ using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
 using whimsy::SetWindowHoles;
 
+// W32 gaps: the page's own spelling document, which WebKit checks it in
+// (0 when this WebKit doesn't say).
+static NSInteger SpellDocumentTagOf(NSView* aWebView) {
+  SEL sel = NSSelectorFromString(@"_spellCheckerDocumentTag");
+  if (!aWebView || ![aWebView respondsToSelector:sel]) {
+    return 0;
+  }
+  return ((NSInteger (*)(id, SEL))objc_msgSend)(aWebView, sel);
+}
+
 // Dynamically load WebKit.framework so we don't need moz.build OS_LIBS changes
 // across Gecko's static link config. All WK* interactions go through the Obj-C
 // runtime and KVC.
@@ -1491,8 +1501,11 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
     }
   }
   // A misspelled word under the pointer in a field: NSSpellChecker's guesses
-  // (WebKit checks with it too).
+  // in the page's spelling document (WebKit checks with it too).
   NSString* word = hitString(@"lookupText");
+  TabEntry* spellEntry = FindEntry(_tabId);
+  NSInteger spellTag =
+      SpellDocumentTagOf(spellEntry ? spellEntry->mWebView : nil);
   info[@"spellCheck"] = @(editable);
   info[@"misspelledWord"] = @"";
   info[@"suggestions"] = @[];
@@ -1500,14 +1513,19 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
       [word rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
               .location == NSNotFound) {
     NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
-    NSRange bad = [checker checkSpellingOfString:word startingAt:0];
+    NSRange bad = [checker checkSpellingOfString:word
+                                      startingAt:0
+                                        language:nil
+                                            wrap:NO
+                          inSpellDocumentWithTag:spellTag
+                                       wordCount:nullptr];
     if (bad.location != NSNotFound) {
       info[@"misspelledWord"] = word;
       info[@"suggestions"] =
           [checker guessesForWordRange:NSMakeRange(0, word.length)
                               inString:word
                               language:nil
-                inSpellDocumentWithTag:0]
+                inSpellDocumentWithTag:spellTag]
               ?: @[];
     }
   }
@@ -3245,7 +3263,31 @@ nsWhimsyWebKit::EditCommand(uint32_t aId, const nsAString& aCommand,
     return NS_OK;
   }
   if (aCommand.EqualsLiteral("addToDictionary")) {
-    [[NSSpellChecker sharedSpellChecker] learnWord:word];
+    LearnSpellingWord(aArgument, true);
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("ignoreWords")) {
+    // aArgument is a JSON list; the words count as spelled right in this
+    // page's spelling document only.
+    NSInteger tag = SpellDocumentTagOf(webView);
+    NSData* json = [word dataUsingEncoding:NSUTF8StringEncoding];
+    id list = json ? [NSJSONSerialization JSONObjectWithData:json
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+    if (!tag || ![list isKindOfClass:[NSArray class]]) {
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+    NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+    NSMutableOrderedSet* words = [NSMutableOrderedSet
+        orderedSetWithArray:[checker ignoredWordsInSpellDocumentWithTag:tag]
+                                ?: @[]];
+    for (id w in (NSArray*)list) {
+      if ([w isKindOfClass:[NSString class]] && [(NSString*)w length]) {
+        [words addObject:w];
+      }
+    }
+    [checker setIgnoredWords:words.array inSpellDocumentWithTag:tag];
     return NS_OK;
   }
   if (aCommand.EqualsLiteral("removeFromDictionary")) {

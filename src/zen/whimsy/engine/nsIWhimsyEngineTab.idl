@@ -150,7 +150,10 @@ interface nsIWhimsyEngineTab : nsISupports
   // focused frame: "undo", "redo", "cut", "copy", "paste",
   // "pasteNoFormatting", "delete", "selectAll", "replaceMisspelling" (aArgument
   // is the word to use), or "addToDictionary" (aArgument is the word).
-  // "removeFromDictionary" (aArgument is the word) undoes "addToDictionary".
+  // "removeFromDictionary" (aArgument is the word) undoes "addToDictionary"
+  // for a word Whimsy added. "ignoreWords" (aArgument is a JSON list) has the
+  // page's own spelling document accept the words, leaving macOS's
+  // dictionary alone; NS_ERROR_NOT_AVAILABLE where the engine has none.
   void editCommand(in uint32_t aId, in AString aCommand, in AString aArgument);
 
   // W32 gaps: the engine downloads aURL itself, with the tab's own cookies
