@@ -8,6 +8,17 @@
 #
 #   sh whimsy/signing/sign.sh <app-bundle>
 #   sh whimsy/signing/sign.sh --check     (exit 0 iff the identity is usable here)
+#   sh whimsy/signing/sign.sh --code <bundle-or-binary> [identifier]
+#
+# --code signs ONE piece of code (a .framework, a helper .app, a dylib) with
+# the same identity, not --deep: the Chromium engine
+# (whimsy/chromium_engine.py) signs CEF's framework and the five Chromium
+# helpers inside-out with it, each with its own identifier and a designated
+# requirement anchored to this certificate, so macOS treats a downloaded
+# engine update as the same code as the last one (keychain ACLs, TCC). The
+# identifier defaults to the bundle's CFBundleIdentifier (Contents/Info.plist
+# for an app, Resources/Info.plist for a framework), else the file name
+# without ".dylib".
 #
 # Requires the identity to already be set up on this Mac (dedicated keychain
 # ~/Library/Keychains/whimsy-signing.keychain-db, unlocked and on the user's
@@ -34,7 +45,17 @@ KEYCHAIN="$HOME/Library/Keychains/whimsy-signing.keychain-db"
 KEYCHAIN_PASS_FILE="$HOME/.config/whimsy/signing-keychain-pass"
 IDENTITY_NAME="Whimsy Self-Signed"
 
-app="${1:?usage: sign.sh <app-bundle> | --check}"
+app="${1:?usage: sign.sh <app-bundle> | --check | --code <path> [identifier]}"
+code_path=""
+code_id=""
+if [ "$app" = "--code" ]; then
+  code_path="${2:?usage: sign.sh --code <bundle-or-binary> [identifier]}"
+  code_id="${3:-}"
+  if [ ! -e "$code_path" ] || [ -L "$code_path" ]; then
+    echo "sign.sh: $code_path is missing or a link" >&2
+    exit 1
+  fi
+fi
 
 if [ ! -f "$HASH_FILE" ]; then
   echo "sign.sh: $HASH_FILE is missing -- the '$IDENTITY_NAME' identity hasn't been set up on this Mac. See whimsy/signing/sign.sh's header, or import the backed-up .p12 from ~/.config/whimsy/ on the Mac that created it." >&2
@@ -57,6 +78,29 @@ if ! security find-key -s -l "$IDENTITY_NAME" "$KEYCHAIN" >/dev/null 2>&1; then
 fi
 
 [ "$app" = "--check" ] && exit 0
+
+if [ -n "$code_path" ]; then
+  if [ -z "$code_id" ]; then
+    for plist in "$code_path/Contents/Info.plist" "$code_path/Resources/Info.plist"; do
+      if [ -f "$plist" ]; then
+        code_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist" 2>/dev/null) || true
+        [ -n "$code_id" ] && break
+      fi
+    done
+  fi
+  if [ -z "$code_id" ]; then
+    code_id=$(basename "$code_path" .dylib)
+  fi
+  case "$code_id" in
+    *\"*|*\\*|"")
+      echo "sign.sh: unusable identifier for $code_path" >&2
+      exit 1 ;;
+  esac
+  exec /usr/bin/codesign --force --sign "$hash" --keychain "$KEYCHAIN" \
+    --identifier "$code_id" \
+    -r="designated => identifier \"$code_id\" and certificate leaf = H\"$hash\"" \
+    "$code_path"
+fi
 
 info_plist="$app/Contents/Info.plist"
 bundle_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$info_plist" 2>/dev/null) || true
