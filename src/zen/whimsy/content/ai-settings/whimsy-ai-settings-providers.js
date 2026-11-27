@@ -21,11 +21,18 @@
     WhimsyClaudeCodeInstall: "resource:///modules/whimsy/WhimsyClaudeCodeInstall.sys.mjs",
   });
   const P = () => lazy.WhimsyAIProviders;
-  const ALL = ["apple", "claude", "openai", "gemini", "ollama"];
-  const CLOUD = ["claude", "openai", "gemini"];
-  const KEY_SITES = { claude: "platform.claude.com", openai: "platform.openai.com", gemini: "aistudio.google.com" };
-  const KEY_URLS = { claude: "https://platform.claude.com/settings/keys", openai: "https://platform.openai.com/api-keys", gemini: "https://aistudio.google.com/apikey" };
-  const BILLED_BY = { claude: "Anthropic", openai: "OpenAI", gemini: "Google" };
+  const ALL = ["apple", "claude", "openai", "gemini", "ollama", "lmstudio", "openrouter", "custom"];
+  // Providers billed by usage, each with an API key choice (W32 ask-4 adds
+  // OpenRouter).
+  const CLOUD = ["claude", "openai", "gemini", "openrouter"];
+  const KEY_SITES = { claude: "platform.claude.com", openai: "platform.openai.com", gemini: "aistudio.google.com", openrouter: "openrouter.ai" };
+  const KEY_URLS = {
+    claude: "https://platform.claude.com/settings/keys",
+    openai: "https://platform.openai.com/api-keys",
+    gemini: "https://aistudio.google.com/apikey",
+    openrouter: "https://openrouter.ai/settings/keys",
+  };
+  const BILLED_BY = { claude: "Anthropic", openai: "OpenAI", gemini: "Google", openrouter: "OpenRouter" };
   const CLAUDE_CODE_URL = "https://code.claude.com/docs/en/setup";
   const OLLAMA_URL = "https://ollama.com/download";
   const providerOf = id => P().providerId(id);
@@ -150,6 +157,13 @@
     }
     if (id == "ollama") {
       return set("whimsy-ai-row-ollama", { model: providers.modelOf("ollama") || "" });
+    }
+    // W32 ask-4: a server somewhere else always says where page text goes.
+    if (c?.method == "endpoint") {
+      return set(id == "lmstudio" ? "whimsy-ai-row-lmstudio-remote" : "whimsy-ai-row-custom", { host: c.host || "", model: providers.modelOf(id) || "" });
+    }
+    if (id == "lmstudio") {
+      return set("whimsy-ai-row-lmstudio", { model: providers.modelOf("lmstudio") || "" });
     }
     if (c?.method == "plan") {
       const base = providerOf(id);
@@ -377,6 +391,11 @@
       });
     } else if (c?.method == "key") {
       pair("whimsy-ai-detail-key", dd => document.l10n.setAttributes(dd, data.hint ? "whimsy-ai-detail-key-ending" : "whimsy-ai-detail-key-saved", { hint: data.hint || "" }));
+    } else if (c?.method == "endpoint") {
+      pair("whimsy-ai-detail-sends-to", dd => (dd.textContent = c.host || ""));
+      if (c.key) {
+        pair("whimsy-ai-detail-key", dd => document.l10n.setAttributes(dd, "whimsy-ai-detail-key-saved"));
+      }
     } else {
       pair("whimsy-ai-detail-runs", dd => document.l10n.setAttributes(dd, "whimsy-ai-detail-on-this-mac"));
     }
@@ -1021,6 +1040,8 @@
     S.el("span", "whimsy-ai-chev", key).setAttribute("aria-hidden", "true");
     key.addEventListener("click", () => S.openSheet("api-key", { restoreFocus: opts.restoreFocus }));
     addProviderChoice(choices, "ollama", order, opts);
+    addProviderChoice(choices, "lmstudio", order, opts);
+    addProviderChoice(choices, "custom", order, opts);
     choices.querySelector(".whimsy-ai-choice:not([aria-disabled])")?.focus();
     (async () => {
       let appleOk = true;
@@ -1462,6 +1483,13 @@
     keyPanel(state, "gemini").focus();
   });
 
+  // ---- OpenRouter: an API key, like Gemini (W32 ask-4) ----
+
+  S.registerSheet("openrouter", state => {
+    sheetHead(state, "openrouter");
+    keyPanel(state, "openrouter").focus();
+  });
+
   // ---- Ollama: looks at the default address straight away ----
 
   S.registerSheet("ollama", state => {
@@ -1550,6 +1578,130 @@
     };
     look();
   });
+
+  // ---- LM Studio and a custom OpenAI-compatible server (W32 ask-4) ----
+  // The Ollama sheet's address field, status, and model list. LM Studio
+  // looks at its default address straight away and only takes an address
+  // on this Mac; a custom server starts empty, takes an optional key in the
+  // API key field, and says up front that page text goes to it. Model
+  // names come from the server, so they're only ever set as text.
+
+  const ENDPOINT_PROBLEMS = { invalid: "whimsy-ai-endpoint-invalid", "not-local": "whimsy-ai-lmstudio-not-local", insecure: "whimsy-ai-custom-insecure" };
+
+  function endpointSheet(id) {
+    return state => {
+      sheetHead(state, id);
+      const providers = P();
+      const custom = id == "custom";
+      let address = custom ? providers.customEndpoint : providers.lmstudioEndpoint;
+      let key = "";
+      let chosen = providers.modelOf(id);
+      const look = async () => {
+        clear(state);
+        if (custom) {
+          note(state.body, "whimsy-ai-custom-warn", "warn");
+        }
+        S.el("label", "whimsy-ai-label", state.body, "whimsy-ai-ollama-address").htmlFor = "whimsyAIEndpointAddress";
+        const input = S.el("input", "whimsy-ai-input whimsy-ai-mono", state.body);
+        input.id = "whimsyAIEndpointAddress";
+        input.value = address;
+        input.spellcheck = false;
+        let keyInput = null;
+        if (custom) {
+          S.el("label", "whimsy-ai-label", state.body, "whimsy-ai-custom-key-label").htmlFor = "whimsyAIKeyField";
+          keyInput = S.el("input", "whimsy-ai-input whimsy-ai-mono", state.body);
+          keyInput.type = "password";
+          keyInput.id = "whimsyAIKeyField";
+          keyInput.autocomplete = "off";
+          keyInput.spellcheck = false;
+          keyInput.value = key;
+        }
+        const again = () => {
+          address = input.value.trim();
+          key = keyInput?.value.trim() ?? "";
+          look();
+        };
+        for (const field of [input, keyInput].filter(Boolean)) {
+          field.addEventListener("keydown", event => {
+            if (event.key == "Enter") {
+              again();
+            }
+          });
+        }
+        const result = S.el("div", "", state.body);
+        result.style.cssText = "display:flex;flex-direction:column;gap:10px";
+        cancel(state);
+        if (!address) {
+          const connect = S.button(state.footer, "whimsy-ai-key-connect", { kind: "primary" });
+          connect.id = "whimsyAIEndpointConnect";
+          connect.addEventListener("click", again);
+          input.focus();
+          return;
+        }
+        status(result, id == "lmstudio" ? "whimsy-ai-lmstudio-looking" : "whimsy-ai-custom-looking", { busy: true });
+        let models = [];
+        let problem = null;
+        try {
+          models = await providers.endpointModels(id, address, key);
+        } catch (e) {
+          problem = ENDPOINT_PROBLEMS[e?.problem] ?? (e?.code == "bad-key" ? "whimsy-ai-custom-bad-key" : null);
+        }
+        if (S.sheet != state) {
+          return;
+        }
+        result.replaceChildren();
+        if (!models.length) {
+          (problem == "whimsy-ai-custom-bad-key" ? keyInput : input)?.setAttribute("aria-invalid", "true");
+          const inner = note(result, problem ?? `whimsy-ai-${id}-offline`, "fail");
+          const actions = S.el("span", "whimsy-ai-actions", inner);
+          S.button(actions, "whimsy-ai-try-again", { small: true, onClick: again });
+          return;
+        }
+        status(result, "whimsy-ai-endpoint-found", { tone: "pass", args: { count: models.length } });
+        S.el("span", "whimsy-ai-label", result, "whimsy-ai-ollama-model");
+        const list = S.el("div", "whimsy-ai-choices", result);
+        list.setAttribute("role", "radiogroup");
+        if (!models.includes(chosen)) {
+          chosen = models[0];
+        }
+        for (const model of models) {
+          const choice = S.el("button", "whimsy-ai-choice is-radio", list);
+          choice.type = "button";
+          choice.setAttribute("role", "radio");
+          choice.dataset.model = model;
+          choice.setAttribute("aria-checked", String(model == chosen));
+          const text = S.el("span", "", choice);
+          S.el("span", "whimsy-ai-choice-name whimsy-ai-mono", text).textContent = model;
+          choice.addEventListener("click", () => {
+            chosen = model;
+            for (const c of list.children) {
+              c.setAttribute("aria-checked", String(c == choice));
+            }
+          });
+        }
+        if (!custom) {
+          S.el("p", "", result, "whimsy-ai-lmstudio-local");
+        }
+        const done = S.button(state.footer, "whimsy-ai-ollama-done", { kind: "primary", id: "whimsyAIEndpointDone" });
+        done.addEventListener("click", async () => {
+          done.disabled = true;
+          const wasOn = S.ai.enabled;
+          try {
+            await providers.connectEndpoint(id, { endpoint: address, key, model: chosen });
+            key = "";
+            afterConnect(id, wasOn);
+          } catch {
+            done.disabled = false;
+            look();
+          }
+        });
+      };
+      look();
+    };
+  }
+
+  S.registerSheet("lmstudio", endpointSheet("lmstudio"));
+  S.registerSheet("custom", endpointSheet("custom"));
 
   // ---- Apple Intelligence: builds its helper once ----
 

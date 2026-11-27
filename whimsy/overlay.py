@@ -2155,7 +2155,7 @@ FEATURES = [
 
     # The ordered connections every Whimsy AI feature uses, including
     # account-to-account fallback before an answer starts.
-    {"id": "ai-providers", "title": "Connect Claude and ChatGPT plan accounts, API keys, Apple Intelligence, and Ollama in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
+    {"id": "ai-providers", "title": "Connect Claude and ChatGPT plan accounts, API keys (including OpenRouter), Apple Intelligence, Ollama, LM Studio, and a custom OpenAI-compatible server in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
      "detect": [("src/zen", r"(?i)api\.anthropic\.com|FoundationModels|ollama")]},
     {"id": "ai-plan-accounts", "title": "Multiple Claude and ChatGPT accounts: isolated sign-ins, editable labels, and account-to-account fallback in Settings > AI",
      "help_name": "AI Plans and Accounts", "section": "AI",

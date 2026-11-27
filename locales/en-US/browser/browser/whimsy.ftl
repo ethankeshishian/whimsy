@@ -1839,6 +1839,8 @@ whimsy-ai-confirm-plan-claude = Whimsy stops using Claude Code for AI. Claude Co
 whimsy-ai-confirm-key = Whimsy deletes the key from this Mac. The key still works elsewhere.
 whimsy-ai-confirm-apple = Whimsy removes its Apple Intelligence helper. You can set it up again any time.
 whimsy-ai-confirm-ollama = Whimsy forgets the server address and model.
+whimsy-ai-confirm-lmstudio = Whimsy forgets the server address and model.
+whimsy-ai-confirm-custom = Whimsy forgets the server address, model, and key.
 whimsy-ai-confirm-in-use = AI features stop until you pick another provider.
 whimsy-ai-confirm-cancel =
     .label = Cancel
@@ -1881,6 +1883,9 @@ whimsy-ai-name-claude = Claude
 whimsy-ai-name-openai = ChatGPT
 whimsy-ai-name-gemini = Gemini
 whimsy-ai-name-ollama = Ollama
+whimsy-ai-name-lmstudio = LM Studio
+whimsy-ai-name-openrouter = OpenRouter
+whimsy-ai-name-custom = Custom server
 whimsy-ai-name-other = your AI provider
 whimsy-ai-error-refused = The AI declined this one
 whimsy-ai-error-bad-response = The AI’s answer didn’t make sense. Try again.
@@ -6235,6 +6240,9 @@ whimsy-chat-sees-method-local = Leaves this Mac.
 whimsy-chat-sees-method-local-stays = Stays on this Mac. Nothing leaves it.
 whimsy-chat-sees-method-key-stays = With your { $provider } API key. Stays on this Mac.
 whimsy-chat-sees-method-plan-stays = Through your { $provider } plan. Stays on this Mac.
+# W32 ask-4: a custom OpenAI-compatible server the person added.
+whimsy-chat-sees-method-endpoint = To the server you added in Settings. Leaves this Mac.
+whimsy-chat-sees-method-endpoint-stays = To the server you added in Settings. Stays on this Mac.
 whimsy-chat-sees-from-tab = From this tab
 whimsy-chat-sees-from = From this chat
 whimsy-chat-sees-kinds = { $count ->
@@ -6284,7 +6292,7 @@ whimsy-ai-off-confirm-text = Chat, ⌘K commands, routines, and the agent stop. 
 whimsy-ai-off-confirm-ok = Turn off
 whimsy-ai-confirm-cancel-button = Cancel
 whimsy-ai-off-title = AI is off
-whimsy-ai-off-setup-text = Use AI you already have to sum up pages, fix your writing, and get things done in your tabs. Connect Apple Intelligence, Claude, ChatGPT, Gemini, or Ollama. There’s no Whimsy account and no AI bill from us.
+whimsy-ai-off-setup-text = Use AI you already have to sum up pages, fix your writing, and get things done in your tabs. Connect Apple Intelligence, Claude, ChatGPT, Gemini, Ollama, LM Studio, OpenRouter, or a server of your own. There’s no Whimsy account and no AI bill from us.
 whimsy-ai-off-setup = Set up AI
 whimsy-ai-off-kept-text = Nothing in Whimsy uses AI. Your providers, connectors, and memories are kept on this Mac.
 whimsy-ai-off-turn-on = Turn on AI
@@ -6330,6 +6338,13 @@ whimsy-ai-row-usage = Usage
 whimsy-ai-row-apple = On this Mac · no limit
 # $model (String)
 whimsy-ai-row-ollama = On this Mac · { $model } · no limit
+# W32 ask-4. $model (String)
+whimsy-ai-row-lmstudio = On this Mac · { $model } · no limit
+# $host (String) - the server's address; $model (String). Only shown when
+# LM Studio is allowed off this Mac in about:config.
+whimsy-ai-row-lmstudio-remote = Sends page text to { $host } · { $model }
+# $host (String) - the server's address; $model (String)
+whimsy-ai-row-custom = Sends page text to { $host } · { $model }
 # $label (String) - the account, when known
 whimsy-ai-row-plan-claude = Claude plan through Claude Code
 whimsy-ai-row-plan-openai = ChatGPT plan
@@ -6362,6 +6377,7 @@ whimsy-ai-detail-key = API key
 whimsy-ai-detail-key-ending = Ending { $hint } · in your macOS Keychain
 whimsy-ai-detail-key-saved = In your macOS Keychain
 whimsy-ai-detail-runs = Runs
+whimsy-ai-detail-sends-to = Sends to
 whimsy-ai-detail-on-this-mac = On this Mac. Nothing leaves it.
 whimsy-ai-detail-claude-code = Claude Code
 whimsy-ai-detail-claude-code-whimsy = Installed by Whimsy · updates itself
@@ -6400,6 +6416,8 @@ whimsy-ai-add-claude = Your Pro, Max, or Ultra plan through Claude Code, or an A
 whimsy-ai-add-openai = Your ChatGPT plan (Plus or Pro), or an API key
 whimsy-ai-add-gemini = API key from Google AI Studio, with a free tier
 whimsy-ai-add-ollama = Models running on this Mac
+whimsy-ai-add-lmstudio = Models running in LM Studio on this Mac
+whimsy-ai-add-custom = Any OpenAI-compatible server. Page text goes to the address you enter.
 whimsy-ai-seg-plan-claude = Claude plan
 whimsy-ai-seg-key-claude = API key
 whimsy-ai-seg-plan-openai = ChatGPT plan
@@ -6422,6 +6440,8 @@ whimsy-ai-key-gemini-free = On the free tier, Google may use what you send to im
 whimsy-ai-key-rejected-claude = Anthropic didn’t accept that key. Check it’s a Console key that’s still active.
 whimsy-ai-key-rejected-openai = OpenAI didn’t accept that key. Check it’s a project key that’s still active.
 whimsy-ai-key-rejected-gemini = Google didn’t accept that key. Check it’s an AI Studio key that’s still active.
+whimsy-ai-key-hint-openrouter = Create a key at <a data-l10n-name="site">{ $site }</a>. It’s saved in your macOS Keychain. Page text you use AI on is sent to OpenRouter and the model’s maker.
+whimsy-ai-key-rejected-openrouter = OpenRouter didn’t accept that key. Check it’s a key that’s still active.
 whimsy-ai-claude-checking = Looking for Claude Code…
 whimsy-ai-claude-plan-text = Whimsy runs your own Claude Code and you sign in with Anthropic. Whimsy never sees the sign-in. Every Whimsy feature may use the plan, routines included.
 whimsy-ai-claude-plan-can = Through Claude Code it can do
@@ -6479,6 +6499,26 @@ whimsy-ai-ollama-local = Ollama runs models on this Mac. Nothing leaves it.
 whimsy-ai-ollama-offline = Ollama isn’t running at this address, or has no models yet.
 whimsy-ai-ollama-get = Get Ollama
 whimsy-ai-ollama-done = Done
+
+## W32 ask-4: LM Studio and a custom OpenAI-compatible server. The address
+## field, model list, and Done button reuse the Ollama sheet's strings.
+
+whimsy-ai-lmstudio-looking = Looking for LM Studio…
+whimsy-ai-custom-looking = Looking for models…
+# $count (Number)
+whimsy-ai-endpoint-found = { $count ->
+    [one] Connected. 1 model available.
+   *[other] Connected. { $count } models available.
+}
+whimsy-ai-lmstudio-local = LM Studio runs models on this Mac. Nothing leaves it.
+whimsy-ai-lmstudio-offline = LM Studio’s server isn’t running at this address, or has no models yet.
+whimsy-ai-lmstudio-not-local = LM Studio connects only to an address on this Mac, like http://127.0.0.1:1234/v1.
+whimsy-ai-custom-warn = Page text you use AI on is sent to this server. Use only a server you trust.
+whimsy-ai-custom-key-label = API key (optional)
+whimsy-ai-custom-offline = No server answered at this address with a list of models.
+whimsy-ai-custom-bad-key = The server didn’t accept that key.
+whimsy-ai-custom-insecure = A key is sent only over https, unless the server is on this Mac.
+whimsy-ai-endpoint-invalid = Enter an address that starts with http:// or https://, without a user name or password.
 whimsy-ai-apple-sheet-title = Set up Apple Intelligence
 whimsy-ai-apple-first-time = The first time takes about a minute while Whimsy builds its small helper.
 whimsy-ai-apple-needs-tools = Apple Intelligence needs Apple’s command line tools.
@@ -9178,7 +9218,7 @@ whimsy-ai-add-another-openai = Add another account · signs in with ChatGPT
 whimsy-ai-duplicate-account = This account is already connected. No account was added.
 
 whimsy-ai-add-api-key = API key
-whimsy-ai-add-api-key-detail = Anthropic, OpenAI, or Google
+whimsy-ai-add-api-key-detail = Anthropic, OpenAI, Google, or OpenRouter
 # $provider (String)
 whimsy-ai-add-key-billing = Billed by { $provider }
 # $provider (String), $plan (String), $label (String)

@@ -502,6 +502,29 @@
 - name: whimsy.ai.gemini.model
   value: ""
 
+# W32 ask-4: LM Studio's local server. Only addresses on this Mac are used
+# unless allow-remote is set by hand in about:config.
+- name: whimsy.ai.lmstudio.endpoint
+  value: "http://127.0.0.1:1234/v1"
+
+- name: whimsy.ai.lmstudio.model
+  value: ""
+
+- name: whimsy.ai.lmstudio.allow-remote
+  value: false
+
+# W32 ask-4: picked in Settings from the models OpenRouter lists.
+- name: whimsy.ai.openrouter.model
+  value: ""
+
+# W32 ask-4: a custom OpenAI-compatible server (its key, if any, is in the
+# encrypted key file like the others).
+- name: whimsy.ai.custom.endpoint
+  value: ""
+
+- name: whimsy.ai.custom.model
+  value: ""
+
 # W14 19 (v2): how ChatGPT / Claude are connected: "plan" or "key".
 - name: whimsy.ai.openai.auth
   value: ""
