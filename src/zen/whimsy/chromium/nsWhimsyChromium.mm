@@ -292,6 +292,34 @@ NSString* ImageOf(const void* aPtr) {
   return @"?";
 }
 
+// The zone that really owns aPtr. malloc_zone_from_ptr reports memory of the
+// first registered zone as the virtual "DefaultMallocZone", which hides which
+// allocator answers, so ask each zone directly.
+malloc_zone_t* OwnerZone(const void* aPtr) {
+  vm_address_t* zones = nullptr;
+  unsigned count = 0;
+  if (malloc_get_all_zones(mach_task_self(), nullptr, &zones, &count) !=
+      KERN_SUCCESS) {
+    return nullptr;
+  }
+  for (unsigned i = 0; i < count; i++) {
+    malloc_zone_t* z = reinterpret_cast<malloc_zone_t*>(zones[i]);
+    if (z && z->size && z->size(z, aPtr) > 0) {
+      return z;
+    }
+  }
+  return nullptr;
+}
+
+NSString* OwnerZoneName(const void* aPtr) {
+  malloc_zone_t* z = OwnerZone(aPtr);
+  if (!z) {
+    return @"(none)";
+  }
+  const char* name = malloc_get_zone_name(z);
+  return name ? [NSString stringWithUTF8String:name] : @"(null)";
+}
+
 NSDictionary* ZoneSnapshot() {
   NSMutableDictionary* out = [NSMutableDictionary dictionary];
   malloc_zone_t* def = malloc_default_zone();
@@ -311,6 +339,13 @@ NSDictionary* ZoneSnapshot() {
     }
   }
   out[@"zones"] = names;
+  // zones[0] answers every malloc made through libsystem_malloc (Cocoa,
+  // CoreFoundation, and Objective-C objects); Gecko's own malloc is bound to
+  // mozglue and doesn't go through it.
+  if ([names count]) {
+    out[@"firstZone"] = names[0][@"name"];
+    out[@"firstZoneMalloc"] = names[0][@"malloc"];
+  }
   if (def) {
     const char* name = malloc_get_zone_name(def);
     out[@"defaultZone"] = name ? [NSString stringWithUTF8String:name] : @"";
@@ -324,7 +359,19 @@ NSDictionary* ZoneSnapshot() {
   const char* ownerName = owner ? malloc_get_zone_name(owner) : nullptr;
   out[@"freshMallocZone"] =
       ownerName ? [NSString stringWithUTF8String:ownerName] : @"(none)";
+  out[@"freshMallocOwner"] = OwnerZoneName(probe);
   free(probe);
+  // A malloc made the way system libraries make one.
+  if (def) {
+    void* sys = malloc_zone_malloc(def, 48);
+    if (sys) {
+      // Free it through the zone that owns it: a plain free() here is
+      // mozglue's and must never see another allocator's pointer.
+      malloc_zone_t* sysOwner = OwnerZone(sys);
+      out[@"systemMallocOwner"] = OwnerZoneName(sys);
+      malloc_zone_free(sysOwner ? sysOwner : def, sys);
+    }
+  }
   out[@"mallocSymbol"] =
       ImageOf(reinterpret_cast<const void*>(dlsym(RTLD_DEFAULT, "malloc")));
   return out;
@@ -2458,7 +2505,11 @@ nsWhimsyChromium::HitTestAt(uint32_t aId, double aX, double aY,
              [hit isDescendantOf:entry->mChildView]) {
     aOut.AssignLiteral("gecko");
   } else {
-    aOut.AssignLiteral("other");
+    // Name the view that won, so a test log shows what covered the point.
+    nsAutoString cls;
+    nsCocoaUtils::GetStringForNSString(NSStringFromClass([hit class]), cls);
+    aOut.AssignLiteral("other:");
+    aOut.Append(cls);
   }
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);

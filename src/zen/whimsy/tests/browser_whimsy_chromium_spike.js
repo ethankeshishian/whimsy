@@ -1347,6 +1347,9 @@ spike_task(async function test_gate1_allocator_soak() {
       defaultZone: s.zonesNow.defaultZone,
       defaultMalloc: s.zonesNow.defaultMalloc,
       freshMallocZone: s.zonesNow.freshMallocZone,
+      firstZone: s.zonesNow.firstZone,
+      freshMallocOwner: s.zonesNow.freshMallocOwner,
+      systemMallocOwner: s.zonesNow.systemMallocOwner,
       zones: s.zonesNow.zones.length,
       tabs: s.tabs,
       workCalls: s.pump.workCalls,
@@ -1409,11 +1412,14 @@ spike_task(async function test_gate1_allocator_soak() {
   const zoneKept =
     last.defaultZone == zBefore.defaultZone &&
     last.defaultMalloc == zBefore.defaultMalloc &&
-    last.freshMallocZone == zBefore.freshMallocZone;
+    last.freshMallocZone == zBefore.freshMallocZone &&
+    last.firstZone == zBefore.firstZone &&
+    last.freshMallocOwner == zBefore.freshMallocOwner &&
+    last.systemMallocOwner == zBefore.systemMallocOwner;
   gate(
     1,
     zoneKept && crashes == 0 ? "PASS" : "FAIL",
-    `${SOAK_MIN} min, ${iter} rounds, 10 Chromium + 30 Gecko tabs: default zone "${zBefore.defaultZone}" (${zBefore.defaultMalloc}) before CEF, "${zInit.defaultZone}" (${zInit.defaultMalloc}) after init, "${last.defaultZone}" (${last.defaultMalloc}) at the end; a fresh malloc lands in "${last.freshMallocZone}"; ${crashes} renderer crashes`
+    `${SOAK_MIN} min, ${iter} rounds, 10 Chromium + 30 Gecko tabs: default zone "${zBefore.defaultZone}" (${zBefore.defaultMalloc}) before CEF, "${zInit.defaultZone}" (${zInit.defaultMalloc}) after init, "${last.defaultZone}" (${last.defaultMalloc}) at the end; a fresh malloc lands in "${last.freshMallocZone}"; first zone "${zBefore.firstZone}" -> "${last.firstZone}", Gecko's malloc owned by "${zBefore.freshMallocOwner}" -> "${last.freshMallocOwner}", a system-library malloc owned by "${zBefore.systemMallocOwner}" -> "${last.systemMallocOwner}"; ${crashes} renderer crashes`
   );
   const growthSecondHalf =
     mid && last ? ((last.footprintMB - mid.footprintMB) / Math.max(1, mid.footprintMB)) * 100 : 0;
