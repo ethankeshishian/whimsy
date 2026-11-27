@@ -17,10 +17,12 @@
 #import <Security/Security.h>
 #include <dlfcn.h>
 #include <libproc.h>
+#include <limits.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 #import <objc/runtime.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/proc_info.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -1401,12 +1403,21 @@ NSString* RootCachePath() {
   NSString* base = path.IsEmpty()
                        ? NSTemporaryDirectory()
                        : nsCocoaUtils::ToNSString(path);
-  gRootCachePath =
-      [[base stringByAppendingPathComponent:@"chromium-spike"] retain];
-  [[NSFileManager defaultManager] createDirectoryAtPath:gRootCachePath
+  NSString* spikeDir = [base stringByAppendingPathComponent:@"chromium-spike"];
+  [[NSFileManager defaultManager] createDirectoryAtPath:spikeDir
                             withIntermediateDirectories:YES
                                              attributes:nil
                                                   error:nil];
+  // CEF canonicalizes root_cache_path (/var -> /private/var) but compares
+  // each cache_path against it as given, so a cache_path under the
+  // uncanonical spelling is "not a child" and silently becomes in-memory.
+  // Resolve with realpath(3): -stringByResolvingSymlinksInPath strips
+  // /private again.
+  char real[PATH_MAX];
+  if (realpath([spikeDir fileSystemRepresentation], real)) {
+    spikeDir = [NSString stringWithUTF8String:real];
+  }
+  gRootCachePath = [spikeDir retain];
   return gRootCachePath;
 }
 
@@ -1485,6 +1496,15 @@ bool EnsureCef() {
   SetCefString(&settings.browser_subprocess_path, HelperPath());
   SetCefString(&settings.framework_dir_path, FrameworkDir());
   SetCefString(&settings.root_cache_path, root);
+  // The helpers live outside Whimsy.app, so without this each helper takes
+  // its own bundle ID as the base bundle ID and looks up
+  // "org.whimsy.chromium.helper.MachPortRendezvousServer.<pid>" while the
+  // browser process registered the server under Whimsy's ID: every child
+  // dies at startup ("No rendezvous client"), the network service restarts
+  // forever, and no renderer ever runs. CEF passes this to the children as
+  // --main-bundle-path so both sides use Whimsy's bundle ID.
+  NSString* mainBundle = [[NSBundle mainBundle] bundlePath] ?: @"";
+  SetCefString(&settings.main_bundle_path, mainBundle);
   SetCefString(&settings.cache_path,
                [root stringByAppendingPathComponent:@"global"]);
   SetCefString(&settings.log_file,
@@ -1501,6 +1521,7 @@ bool EnsureCef() {
     @"browser_subprocess_path" : HelperPath(),
     @"framework_dir_path" : FrameworkDir(),
     @"root_cache_path" : root,
+    @"main_bundle_path" : mainBundle,
     @"keychain_service_name" : @"Whimsy Chromium Safe Storage",
     @"keychain_account_name" : @"Whimsy Chromium",
   };
@@ -1516,6 +1537,7 @@ bool EnsureCef() {
   gCef.utf16_clear(&settings.browser_subprocess_path);
   gCef.utf16_clear(&settings.framework_dir_path);
   gCef.utf16_clear(&settings.root_cache_path);
+  gCef.utf16_clear(&settings.main_bundle_path);
   gCef.utf16_clear(&settings.cache_path);
   gCef.utf16_clear(&settings.log_file);
   gCef.utf16_clear(&settings.locale);
