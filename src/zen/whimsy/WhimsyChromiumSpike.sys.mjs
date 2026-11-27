@@ -11,9 +11,15 @@ import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sy
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
 });
+
+// nsWhimsyChromium sends this once a context's OnRequestContextInitialized
+// has run (after its privacy prefs are set).
+const CONTEXT_READY_TOPIC = "whimsy-chromium-context-ready";
 
 // How long a profile's request context may take to initialize.
 const CONTEXT_READY_MS = 15000;
@@ -62,32 +68,82 @@ export const WhimsyChromiumSpike = {
     return lazy.WhimsyWebKit.dataStoreIdForTab(tab);
   },
 
+  // Is the profile's request context ready? Asking creates it (and loads
+  // CEF) if needed. Null when the engine can't start.
+  _contextReady(dataStoreId) {
+    try {
+      return !!this.spike?.contextReady(dataStoreId);
+    } catch (e) {
+      console.error("WhimsyChromium: contextReady failed", e);
+      return null;
+    }
+  },
+
+  // W1: the first time the engine starts, every Whimsy profile's request
+  // context is created at once, so a profile's first Chromium tab doesn't
+  // wait for its Chrome profile to initialize. A profile made later gets its
+  // context as soon as it exists.
+  _contextsPrepared: false,
+
+  prepareContexts() {
+    if (this._contextsPrepared) {
+      return;
+    }
+    this._contextsPrepared = true;
+    let profiles = [];
+    try {
+      profiles = lazy.WhimsyProfiles.list();
+    } catch {
+      profiles = [{ id: 0 }];
+    }
+    for (const { id } of profiles) {
+      this._contextReady(lazy.WhimsyWebKit.dataStoreIdForProfile(id));
+    }
+    const onCreated = subject => {
+      const id = subject?.wrappedJSObject?.userContextId;
+      if (id) {
+        this._contextReady(lazy.WhimsyWebKit.dataStoreIdForProfile(id));
+      }
+    };
+    Services.obs.addObserver(onCreated, "contextual-identity-created");
+    Services.obs.addObserver(function onQuit() {
+      Services.obs.removeObserver(onQuit, "quit-application-granted");
+      Services.obs.removeObserver(onCreated, "contextual-identity-created");
+    }, "quit-application-granted");
+  },
+
   // CEF creates a profile's request context (a Chrome profile) on its own
   // schedule, and CreateBrowserSync returns null until it's initialized, so
-  // createTab refuses it. Resolves true once the context is ready.
-  async whenContextReady(dataStoreId, ms = CONTEXT_READY_MS) {
-    const spike = this.spike;
-    if (!spike) {
-      return false;
+  // createTab refuses it. Resolves true once the context is ready (the
+  // service says so when OnRequestContextInitialized has run).
+  whenContextReady(dataStoreId, ms = CONTEXT_READY_MS) {
+    const ready = this._contextReady(dataStoreId);
+    if (ready !== false) {
+      return Promise.resolve(!!ready);
     }
-    const end = ChromeUtils.now() + ms;
-    for (;;) {
-      try {
-        if (spike.contextReady(dataStoreId)) {
-          return true;
+    return new Promise(resolve => {
+      let timer = null;
+      const done = result => {
+        Services.obs.removeObserver(observer, CONTEXT_READY_TOPIC);
+        lazy.clearTimeout(timer);
+        resolve(result);
+      };
+      const observer = () => {
+        const now = this._contextReady(dataStoreId);
+        if (now !== false) {
+          done(!!now);
         }
-      } catch (e) {
-        console.error("WhimsyChromium: contextReady failed", e);
-        return false;
-      }
-      if (ChromeUtils.now() >= end) {
+      };
+      Services.obs.addObserver(observer, CONTEXT_READY_TOPIC);
+      timer = lazy.setTimeout(() => {
         console.error(
           `WhimsyChromium: the request context for ${dataStoreId} wasn't ready after ${ms} ms`
         );
-        return false;
-      }
-      await new Promise(resolve => lazy.setTimeout(resolve, 20));
-    }
+        done(false);
+      }, ms);
+      // It may have become ready between the first check and the observer.
+      observer();
+    });
   },
 
   async switchTab(tab, engine, { url = null, waitForLoad = true } = {}) {
@@ -107,6 +163,7 @@ export const WhimsyChromiumSpike = {
       }
       if (!state) {
         const dataStoreId = this.dataStoreIdForTab(tab);
+        this.prepareContexts();
         if (!(await this.whenContextReady(dataStoreId))) {
           return false;
         }

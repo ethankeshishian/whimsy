@@ -50,11 +50,13 @@
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_context_handler_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_values_capi.h"
 #include "include/internal/cef_string_list.h"
 
 #include "gfxPlatform.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/RefPtr.h"
+#include "mozilla/Services.h"
 #include "mozilla/SpinEventLoopUntil.h"
 #include "mozilla/StaticPtr.h"
 #include "mozilla/TimeStamp.h"
@@ -65,6 +67,7 @@
 #include "nsDirectoryServiceUtils.h"
 #include "nsIFile.h"
 #include "nsIGlobalObject.h"
+#include "nsIObserverService.h"
 #include "nsITimer.h"
 #include "nsObjCExceptions.h"
 #include "nsString.h"
@@ -126,6 +129,7 @@ struct CefFns {
   decltype(&cef_string_userfree_utf16_free) userfree_free = nullptr;
   decltype(&cef_string_list_size) list_size = nullptr;
   decltype(&cef_string_list_value) list_value = nullptr;
+  decltype(&cef_value_create) value_create = nullptr;
 };
 
 CefFns gCef;
@@ -885,18 +889,36 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
     AppendSwitch(aCmd, @"log-net-log", gNetLogPath);
     AppendSwitch(aCmd, @"net-log-capture-mode", @"Default");
   }
-  if (!getenv("WHIMSY_CHROMIUM_NO_HARDENING")) {
+  // Gate 11 (W2): no Google or other background calls. These stay on even
+  // with WHIMSY_CHROMIUM_NO_HARDENING; the prefs half is in
+  // ApplyPrivacyPrefs. The browser features behind each host:
+  //   www.google.com: SearchEnginePreconnect2, PreconnectToSearch
+  //   clients2.google.com/time: NetworkTimeServiceQuerying
+  //   www.gstatic.com (translate ranker): TranslateRankerQuery
+  //   content-autofill.googleapis.com: AutofillServerCommunication
+  // and --disable-background-networking catches the rest (captive portal
+  // checks, variations, component and extension updates).
+  NSString* googleOff =
+      @"SearchEnginePreconnect2,PreconnectToSearch,NetworkTimeServiceQuerying,"
+      @"TranslateRankerQuery,AutofillServerCommunication";
+  AppendSwitch(aCmd, @"disable-background-networking");
+  AppendSwitch(aCmd, @"disable-domain-reliability");
+  AppendSwitch(aCmd, @"disable-component-update");
+  if (getenv("WHIMSY_CHROMIUM_NO_HARDENING")) {
+    AppendSwitch(aCmd, @"disable-features", googleOff);
+  } else {
     // design.md §1, carried over from Orion.
     NSString* features =
         @"UserMediaElement,UserMediaElementLegacy,FedCm,WebUSB,Serial,WebHID,"
         @"WebBluetooth,Notifications,PushMessaging,Topics,"
         @"AttributionReporting,Fledge,AdInterestGroupAPI,SharedStorage,"
         @"PrivateStateTokens,FencedFrames,WebPayments,PaymentRequest";
-    AppendSwitch(aCmd, @"disable-features", features);
+    // One --disable-features: Chromium reads only the last one given.
+    AppendSwitch(aCmd, @"disable-features",
+                 [NSString stringWithFormat:@"%@,%@", features, googleOff]);
     AppendSwitch(aCmd, @"disable-blink-features", features);
     AppendSwitch(aCmd, @"origin-trial-public-key",
                  @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    AppendSwitch(aCmd, @"disable-component-update");
     AppendSwitch(aCmd, @"disable-chrome-login-prompt");
   }
   Rel(aCmd);
@@ -919,10 +941,78 @@ void CEF_CALLBACK OnScheduleMessagePumpWork(cef_browser_process_handler_t*,
   ScheduleWork(aDelayMs);
 }
 
+// Gate 11 (W2): the per-profile prefs that keep Chromium from calling
+// Google (the switches are in OnBeforeCommandLineProcessing). Set on the UI
+// thread once the context is initialized, before any tab can use it. Each
+// result lands in statsJson's privacyPrefs[<context>].
+//   www.google.com and google.com (DNS probes): default_search_provider,
+//     alternate_error_pages
+//   translate ranker: translate.enabled
+//   content-autofill.googleapis.com: autofill.*
+//   passwordsleakcheck-pa.googleapis.com: leak detection, credentials service
+//   safebrowsing.googleapis.com: safebrowsing.*
+void ApplyPrivacyPrefs(cef_request_context_t* aCtx, NSString* aKey) {
+  static const char* const kOffPrefs[] = {
+      "default_search_provider.enabled",
+      "alternate_error_pages.enabled",
+      "translate.enabled",
+      "autofill.profile_enabled",
+      "autofill.credit_card_enabled",
+      "profile.password_manager_leak_detection",
+      "credentials_enable_service",
+      "safebrowsing.enabled",
+      "safebrowsing.enhanced",
+  };
+  if (!aCtx || !gCef.value_create) {
+    return;
+  }
+  cef_preference_manager_t* prefs = &aCtx->base;
+  NSMutableDictionary* results = [NSMutableDictionary dictionary];
+  for (const char* name : kOffPrefs) {
+    NSString* nsName = [NSString stringWithUTF8String:name];
+    CefStr cefName(nsName);
+    if (!prefs->has_preference(prefs, cefName.get())) {
+      results[nsName] = @"missing";
+      continue;
+    }
+    cef_value_t* value = gCef.value_create();
+    if (!value) {
+      results[nsName] = @"no value";
+      continue;
+    }
+    value->set_bool(value, 0);
+    cef_string_t error = {};
+    // set_preference takes the value's reference.
+    int ok = prefs->set_preference(prefs, cefName.get(), value, &error);
+    results[nsName] =
+        ok ? @"off"
+           : [NSString stringWithFormat:@"failed: %@", FromCef(&error)];
+    gCef.utf16_clear(&error);
+    if (!ok) {
+      NSLog(@"WhimsyChromium: couldn't turn off %@ for %@: %@", nsName, aKey,
+            results[nsName]);
+    }
+  }
+  if (gStats) {
+    NSMutableDictionary* all = gStats[@"privacyPrefs"];
+    if (![all isKindOfClass:[NSMutableDictionary class]]) {
+      all = [NSMutableDictionary dictionary];
+      gStats[@"privacyPrefs"] = all;
+    }
+    all[aKey ?: @""] = results;
+  }
+}
+
 void CEF_CALLBACK OnContextInitialized(cef_browser_process_handler_t*) {
   gContextInitialized = true;
   if (gStats) {
     gStats[@"contextInitializedAtMs"] = @(NowMs());
+  }
+  // The global context (settings.cache_path) is a profile too.
+  if (cef_request_context_t* global =
+          gCef.get_global_context ? gCef.get_global_context() : nullptr) {
+    ApplyPrivacyPrefs(global, @"global");
+    RelContext(global);
   }
 }
 
@@ -1519,7 +1609,8 @@ bool EnsureCef() {
       !Sym(gCef.utf16_clear, "cef_string_utf16_clear") ||
       !Sym(gCef.userfree_free, "cef_string_userfree_utf16_free") ||
       !Sym(gCef.list_size, "cef_string_list_size") ||
-      !Sym(gCef.list_value, "cef_string_list_value")) {
+      !Sym(gCef.list_value, "cef_string_list_value") ||
+      !Sym(gCef.value_create, "cef_value_create")) {
     return false;
   }
   // Must come first: it fixes the API version the framework speaks.
@@ -1663,6 +1754,8 @@ struct ContextHandler {
 void CEF_CALLBACK OnRequestContextInitialized(
     cef_request_context_handler_t* aSelf, cef_request_context_t* aCtx) {
   auto* h = reinterpret_cast<ContextHandler*>(aSelf);
+  // Before the context counts as ready, so no page loads without them.
+  ApplyPrivacyPrefs(aCtx, [NSString stringWithUTF8String:h->key.c_str()]);
   gReadyContexts.insert(h->key);
   if (gStats) {
     NSMutableDictionary* ready = gStats[@"contextReadyMs"];
@@ -1674,6 +1767,16 @@ void CEF_CALLBACK OnRequestContextInitialized(
         @(NowMs() - h->createdMs);
   }
   RelContext(aCtx);
+  // W1: tell WhimsyChromium.whenContextReady, outside CEF's callback.
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::ContextReady", [key = h->key] {
+        nsCOMPtr<nsIObserverService> obs =
+            mozilla::services::GetObserverService();
+        if (obs) {
+          obs->NotifyObservers(nullptr, "whimsy-chromium-context-ready",
+                               NS_ConvertUTF8toUTF16(key.c_str()).get());
+        }
+      }));
 }
 
 // One request context per Whimsy profile (data store), each with its own
