@@ -15,8 +15,15 @@ support-files = ["whimsy_slow_load.sjs"]
 # with both off so other features' provider stubs and command-bar rows only
 # see their own (browser_whimsy_ai_memory.js, _ai_index.js, and the
 # memory-fire screens turn them on).
+# W32: the AI discovery hints are off too. The chat's ⌘E hint comes up on a
+# timer after any page load in the shared window and counts itself in
+# whimsy.ai.hints.today (and .seen), so it could land in whichever file ran
+# after its load, even after that file's cleanup; the files that test hints
+# turn the switch on (browser_whimsy_ai_hints.js, _dictation.js, and the
+# cmdbar, ai-base, and voice-image screens).
 prefs = [
   "whimsy.ai.enabled=true",
+  "whimsy.feature.ai-hints=false",
   "whimsy.ai.memory=false",
   "whimsy.feature.ai-related=false",
   # Adaptive conversion is exercised explicitly by its own file; other
@@ -1603,6 +1610,15 @@ skip-if = ["headless"] # needs a real WKWebView; the runners run whimsy-headed f
 # switches being off don't. The native tab service is stood in for, so it
 # runs headless.
 ["browser_whimsy_webkit_drm.js"]
+
+# W32 webkit-gaps: a WebKit tab in SessionStore and closed tabs, the tab
+# unloader's criteria, Gecko's network error page, the Save dialog for
+# downloads, and saved logins (own origin only, never a cross-origin frame,
+# filled only when picked, and the save doorhanger on submit).
+["browser_whimsy_webkit_gaps.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # needs a real WKWebView; the runners run whimsy-headed files headed
 
 
 # W30 svg-save: Save Image As on SVGs (menu rows, the dialog, PNG/JPG output
