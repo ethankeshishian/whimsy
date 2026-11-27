@@ -671,6 +671,11 @@ struct TabEntry {
   // from the frame's identifier) and its process, once found.
   int mRendererChildId = 0;
   pid_t mRendererPid = 0;
+  // W32 logins: the main frame's document (a new epoch at each main-frame
+  // load) and the secrets its login script was given (kLoginScript).
+  std::string mEpoch;
+  std::string mLoginPost;
+  std::string mLoginAct;
 };
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
@@ -1005,6 +1010,284 @@ NSString* const kFrameScript =
      "  report(true);"
      "})();";
 
+// W32: logins, as in WebKit tabs. Runs in the main frame only (a login
+// field in any subframe never reaches the password manager) and talks to
+// the native side with secrets made for each document: messages name
+// mLoginPost, which only this script has, and loginAction() reaches it
+// through an event named mLoginAct. CEF can't run it in an isolated
+// world, so the page's own (same-origin) scripts share its world; the
+// origin every message and fill is checked against is the main frame's,
+// read natively.
+NSString* const kLoginPrefix = @"\u0001whimsy-login:";
+NSString* const kLoginScript =
+    @"(() => {\n"
+     "  const P = __WHIMSY_POST__;\n"
+     "  const A = __WHIMSY_ACT__;\n"
+     "  const probe = { here: false };\n"
+     "  try {\n"
+     "    window.dispatchEvent(new CustomEvent(A, { detail: { k: \"ping\", probe } }));\n"
+     "  } catch (_) {}\n"
+     "  if (probe.here) {\n"
+     "    return;\n"
+     "  }\n"
+     "  const log = console.debug.bind(console);\n"
+     "  const L = { field: null, open: false, selected: false, lastSubmit: \"\" };\n"
+     "  const post = (k, m) => {\n"
+     "    try {\n"
+     "      log(__WHIMSY_PREFIX__ + P + \":\" + JSON.stringify(Object.assign({ k }, m)));\n"
+     "    } catch (_) {}\n"
+     "  };\n"
+     "  const TEXT = [\"text\", \"email\", \"tel\"];\n"
+     "  const seenPassword = new WeakSet();\n"
+     "  const isInput = el => el instanceof HTMLInputElement;\n"
+     "  const isPassword = el =>\n"
+     "    isInput(el) && (el.type == \"password\" || seenPassword.has(el));\n"
+     "  const usable = el =>\n"
+     "    isInput(el) &&\n"
+     "    el.type != \"hidden\" &&\n"
+     "    !el.disabled &&\n"
+     "    !el.readOnly &&\n"
+     "    el.getClientRects().length > 0;\n"
+     "  const inputsNear = el =>\n"
+     "    Array.from((el.form || el.ownerDocument).querySelectorAll(\"input\"));\n"
+     "  const passwordsNear = el =>\n"
+     "    inputsNear(el).filter(i => isPassword(i) && usable(i));\n"
+     "  const usernameFor = pw => {\n"
+     "    const all = inputsNear(pw);\n"
+     "    for (let j = all.indexOf(pw) - 1; j >= 0; j--) {\n"
+     "      if (TEXT.includes(all[j].type) && usable(all[j])) {\n"
+     "        return all[j];\n"
+     "      }\n"
+     "    }\n"
+     "    return null;\n"
+     "  };\n"
+     "  const roleOf = el => {\n"
+     "    if (!usable(el)) {\n"
+     "      return null;\n"
+     "    }\n"
+     "    if (el.type == \"password\") {\n"
+     "      seenPassword.add(el);\n"
+     "    }\n"
+     "    if (isPassword(el)) {\n"
+     "      return \"password\";\n"
+     "    }\n"
+     "    if (!TEXT.includes(el.type)) {\n"
+     "      return null;\n"
+     "    }\n"
+     "    const pws = passwordsNear(el);\n"
+     "    return pws.length && usernameFor(pws[0]) == el ? \"username\" : null;\n"
+     "  };\n"
+     "  const actionOf = el => {\n"
+     "    try {\n"
+     "      return el.form ? el.form.action || location.href : location.href;\n"
+     "    } catch (_) {\n"
+     "      return location.href;\n"
+     "    }\n"
+     "  };\n"
+     "  const darkBehind = el => {\n"
+     "    for (let n = el; n && n.nodeType == 1; n = n.parentElement) {\n"
+     "      const m = getComputedStyle(n).backgroundColor.match(/[0-9.]+/g);\n"
+     "      if (m && m.length >= 3 && (m.length < 4 || Number(m[3]) > 0)) {\n"
+     "        const [r, g, b] = m.map(Number);\n"
+     "        return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;\n"
+     "      }\n"
+     "    }\n"
+     "    return matchMedia(\"(prefers-color-scheme: dark)\").matches;\n"
+     "  };\n"
+     "  const show = el => {\n"
+     "    const role = roleOf(el);\n"
+     "    if (!role) {\n"
+     "      return;\n"
+     "    }\n"
+     "    L.field = el;\n"
+     "    const r = el.getBoundingClientRect();\n"
+     "    post(\"show\", {\n"
+     "      role,\n"
+     "      value: role == \"username\" ? String(el.value).slice(0, 256) : \"\",\n"
+     "      empty: !el.value,\n"
+     "      rect: { x: r.left, y: r.top, w: r.width, h: r.height },\n"
+     "      dpr: window.devicePixelRatio || 1,\n"
+     "      dir: getComputedStyle(el).direction,\n"
+     "      dark: darkBehind(el),\n"
+     "      action: actionOf(el),\n"
+     "    });\n"
+     "  };\n"
+     "  const submitFrom = el => {\n"
+     "    const pws = passwordsNear(el).filter(i => i.value);\n"
+     "    if (!pws.length) {\n"
+     "      return;\n"
+     "    }\n"
+     "    const user = usernameFor(pws[0]);\n"
+     "    const m = {\n"
+     "      username: user ? String(user.value) : \"\",\n"
+     "      usernameName: user ? user.name || user.id : \"\",\n"
+     "      passwords: pws.slice(0, 3).map(i => ({\n"
+     "        value: String(i.value),\n"
+     "        name: i.name || i.id,\n"
+     "      })),\n"
+     "      action: actionOf(pws[0]),\n"
+     "    };\n"
+     "    const key = JSON.stringify(m);\n"
+     "    if (key == L.lastSubmit) {\n"
+     "      return;\n"
+     "    }\n"
+     "    L.lastSubmit = key;\n"
+     "    setTimeout(() => {\n"
+     "      if (L.lastSubmit == key) {\n"
+     "        L.lastSubmit = \"\";\n"
+     "      }\n"
+     "    }, 2000);\n"
+     "    post(\"submit\", m);\n"
+     "  };\n"
+     "  L.fill = (username, password) => {\n"
+     "    const f = L.field;\n"
+     "    if (!f || !f.isConnected || !usable(f)) {\n"
+     "      return false;\n"
+     "    }\n"
+     "    let user = null;\n"
+     "    let pw = null;\n"
+     "    if (isPassword(f)) {\n"
+     "      pw = f;\n"
+     "      user = usernameFor(f);\n"
+     "    } else {\n"
+     "      user = f;\n"
+     "      pw = passwordsNear(f)[0] || null;\n"
+     "    }\n"
+     "    const set = (el, v) => {\n"
+     "      if (!el || !usable(el)) {\n"
+     "        return;\n"
+     "      }\n"
+     "      el.value = v;\n"
+     "      el.dispatchEvent(new Event(\"input\", { bubbles: true }));\n"
+     "      el.dispatchEvent(new Event(\"change\", { bubbles: true }));\n"
+     "    };\n"
+     "    if (username) {\n"
+     "      set(user, username);\n"
+     "    }\n"
+     "    set(pw, password);\n"
+     "    return true;\n"
+     "  };\n"
+     "  addEventListener(\n"
+     "    \"focusin\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted) {\n"
+     "        show(ev.target);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"mousedown\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted && ev.target == document.activeElement && !L.open) {\n"
+     "        show(ev.target);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"focusout\",\n"
+     "    ev => {\n"
+     "      if (ev.target == L.field) {\n"
+     "        post(\"blur\", {});\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"input\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted && ev.target == L.field && !isPassword(L.field)) {\n"
+     "        post(\"input\", { value: String(L.field.value).slice(0, 256) });\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"keydown\",\n"
+     "    ev => {\n"
+     "      if (!ev.isTrusted || ev.target != L.field) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const key = ev.key;\n"
+     "      if (!L.open) {\n"
+     "        if (key == \"ArrowDown\" && !ev.altKey) {\n"
+     "          show(L.field);\n"
+     "        } else if (key == \"Enter\" && isPassword(L.field)) {\n"
+     "          submitFrom(L.field);\n"
+     "        }\n"
+     "        return;\n"
+     "      }\n"
+     "      if (\n"
+     "        key == \"ArrowDown\" ||\n"
+     "        key == \"ArrowUp\" ||\n"
+     "        key == \"Escape\" ||\n"
+     "        (key == \"Enter\" && L.selected)\n"
+     "      ) {\n"
+     "        ev.preventDefault();\n"
+     "        ev.stopImmediatePropagation();\n"
+     "        post(\"key\", { key });\n"
+     "      } else if (key == \"Tab\" || key == \"Enter\") {\n"
+     "        post(\"key\", { key });\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"submit\",\n"
+     "    ev => {\n"
+     "      if (ev.target instanceof HTMLFormElement) {\n"
+     "        const pw = Array.from(ev.target.querySelectorAll(\"input\")).find(\n"
+     "          i => isPassword(i) || i.type == \"password\"\n"
+     "        );\n"
+     "        if (pw) {\n"
+     "          submitFrom(pw);\n"
+     "        }\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"click\",\n"
+     "    ev => {\n"
+     "      if (!ev.isTrusted) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const b =\n"
+     "        ev.target instanceof Element &&\n"
+     "        ev.target.closest(\"button, input[type=submit], input[type=button]\");\n"
+     "      if (!b || b.form) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const f = L.field;\n"
+     "      const pw =\n"
+     "        f && f.isConnected ? (isPassword(f) ? f : passwordsNear(f)[0]) : null;\n"
+     "      if (pw) {\n"
+     "        submitFrom(pw);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    A,\n"
+     "    ev => {\n"
+     "      const d = ev.detail;\n"
+     "      if (!d || typeof d != \"object\") {\n"
+     "        return;\n"
+     "      }\n"
+     "      if (d.k == \"ping\" && d.probe) {\n"
+     "        d.probe.here = true;\n"
+     "      } else if (d.k == \"fill\") {\n"
+     "        L.fill(String(d.u), String(d.p));\n"
+     "      } else if (d.k == \"popup\") {\n"
+     "        L.open = !!d.open;\n"
+     "        L.selected = !!d.open && !!d.sel;\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "})();\n";
+
 // Handler switches (setHandlerEnabled); all on by default.
 bool gCertHandler = true;
 bool gLoadErrorHandler = true;
@@ -1269,6 +1552,69 @@ void RunFrameScriptInAllFrames(cef_browser_t* aBrowser) {
   gCef.list_free(ids);
 }
 
+// W32 logins: a fresh random token.
+std::string RandomToken() {
+  uint8_t bytes[16];
+  arc4random_buf(bytes, sizeof(bytes));
+  char out[sizeof(bytes) * 2 + 1];
+  for (size_t i = 0; i < sizeof(bytes); i++) {
+    snprintf(out + i * 2, 3, "%02x", bytes[i]);
+  }
+  return std::string(out, sizeof(bytes) * 2);
+}
+
+NSString* JSStringLiteral(NSString* aStr);
+
+// W32 logins: the origin of an http(s) address, as Firefox's logins name
+// it ("" for anything else).
+NSString* WebOriginOf(NSString* aUrl) {
+  NSURL* url = aUrl.length ? [NSURL URLWithString:aUrl] : nil;
+  NSString* scheme = [url.scheme lowercaseString];
+  NSString* host = [url.host lowercaseString];
+  if (!host.length ||
+      !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
+    return @"";
+  }
+  if ([host containsString:@":"]) {
+    host = [NSString stringWithFormat:@"[%@]", host];
+  }
+  NSNumber* port = url.port;
+  bool standard = !port || ([scheme isEqualToString:@"http"] &&
+                            port.intValue == 80) ||
+                  ([scheme isEqualToString:@"https"] && port.intValue == 443);
+  return standard ? [NSString stringWithFormat:@"%@://%@", scheme, host]
+                  : [NSString stringWithFormat:@"%@://%@:%@", scheme, host,
+                                               port];
+}
+
+NSString* MainFrameOriginOf(cef_browser_t* aBrowser) {
+  cef_frame_t* frame =
+      aBrowser ? aBrowser->get_main_frame(aBrowser) : nullptr;
+  if (!frame) {
+    return @"";
+  }
+  NSString* origin = WebOriginOf(FromUserFree(frame->get_url(frame)));
+  Rel(frame);
+  return origin;
+}
+
+void RunLoginScript(TabEntry* aEntry, cef_frame_t* aFrame) {
+  if (aEntry->mLoginPost.empty() || aEntry->mLoginAct.empty()) {
+    return;
+  }
+  NSString* script = [[kLoginScript
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_POST__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mLoginPost.c_str()))]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_ACT__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mLoginAct.c_str()))];
+  script = [script stringByReplacingOccurrencesOfString:@"__WHIMSY_PREFIX__"
+                                             withString:JSStringLiteral(
+                                                            kLoginPrefix)];
+  RunScriptInFrame(aFrame, script);
+}
+
 // Load.
 // W32 gaps: each frame gets Whimsy's frame script as soon as its document
 // commits (before most of the page's own scripts), and again when it has
@@ -1277,11 +1623,15 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
                               cef_frame_t* aFrame, cef_transition_type_t) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry && aFrame) {
+    RunScriptInFrame(aFrame, kFrameScript);
     if (aFrame->is_main(aFrame)) {
       entry->mAudioFrames.clear();
       entry->mAudio = false;
+      entry->mEpoch = RandomToken();
+      entry->mLoginPost = RandomToken();
+      entry->mLoginAct = RandomToken();
+      RunLoginScript(entry, aFrame);
     }
-    RunScriptInFrame(aFrame, kFrameScript);
   }
   Rel(aFrame);
   Rel(aBrowser);
@@ -1289,8 +1639,12 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
 
 void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
                             cef_frame_t* aFrame, int) {
-  if (EntryForBrowser(aBrowser) && aFrame) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame) {
     RunScriptInFrame(aFrame, kFrameScript);
+    if (aFrame->is_main(aFrame)) {
+      RunLoginScript(entry, aFrame);
+    }
   }
   Rel(aFrame);
   Rel(aBrowser);
@@ -1391,6 +1745,34 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
         entry->mAudioFrames.erase(key);
       }
       entry->mAudio = !entry->mAudioFrames.empty();
+    }
+    Rel(aBrowser);
+    return 1;
+  }
+  if ([msg hasPrefix:kLoginPrefix]) {
+    // "<mLoginPost>:<json>", from the main frame's login script only.
+    NSString* rest = [msg substringFromIndex:[kLoginPrefix length]];
+    NSRange colon = [rest rangeOfString:@":"];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    NSString* origin = entry ? MainFrameOriginOf(aBrowser) : @"";
+    if (entry && colon.location != NSNotFound && !entry->mLoginPost.empty() &&
+        [[rest substringToIndex:colon.location]
+            isEqualToString:@(entry->mLoginPost.c_str())] &&
+        origin.length) {
+      NSData* data = [[rest substringFromIndex:colon.location + 1]
+          dataUsingEncoding:NSUTF8StringEncoding];
+      id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                      options:0
+                                                        error:nil]
+                    : nil;
+      if ([obj isKindOfClass:[NSDictionary class]] &&
+          [((NSDictionary*)obj)[@"k"] isKindOfClass:[NSString class]]) {
+        NSMutableDictionary* payload = [[obj mutableCopy] autorelease];
+        [payload removeObjectForKey:@"t"];
+        payload[@"e"] = @(entry->mEpoch.c_str());
+        payload[@"origin"] = origin;
+        NotifyListener(entry->mId, @"login", ToJSON(payload));
+      }
     }
     Rel(aBrowser);
     return 1;
@@ -3456,16 +3838,83 @@ nsWhimsyChromium::CancelDownload(uint32_t aDownloadId) {
 }
 
 NS_IMETHODIMP
-nsWhimsyChromium::CurrentEpoch(uint32_t, nsAString& aOut) {
+nsWhimsyChromium::CurrentEpoch(uint32_t aId, nsAString& aOut) {
   aOut.Truncate();
+  TabEntry* entry = FindEntry(aId);
+  if (entry && entry->mBrowser) {
+    AppendUTF8toUTF16(entry->mEpoch, aOut);
+  }
   return NS_OK;
 }
 
 NS_IMETHODIMP
-nsWhimsyChromium::EvaluateGuarded(uint32_t aId, const nsAString&,
+nsWhimsyChromium::EvaluateGuarded(uint32_t aId, const nsAString& aEpoch,
                                   const nsAString& aScript, JSContext* aCx,
                                   Promise** aOutPromise) {
+  TabEntry* entry = FindEntry(aId);
+  if (entry && !aEpoch.IsEmpty() &&
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch))) {
+    return NS_ERROR_INVALID_ARG;
+  }
   return Evaluate(aId, aScript, aCx, aOutPromise);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::LoginAction(uint32_t aId, const nsAString& aEpoch,
+                              const nsAString& aOrigin,
+                              const nsAString& aActionJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSDictionary* action = DictFromJSON(aActionJson);
+  NSString* kind = action[@"k"];
+  // The page must still be the document and origin the login message came
+  // from: checked here, and again in the page before it is touched (a new
+  // document has a new mLoginAct, so nothing there answers this one).
+  if (aEpoch.IsEmpty() || entry->mLoginAct.empty() ||
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch)) ||
+      !origin.length ||
+      ![origin isEqualToString:MainFrameOriginOf(entry->mBrowser)] ||
+      ![kind isKindOfClass:[NSString class]]) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSDictionary* detail;
+  if ([kind isEqualToString:@"fill"]) {
+    NSString* username = action[@"username"];
+    NSString* password = action[@"password"];
+    if (![username isKindOfClass:[NSString class]] ||
+        ![password isKindOfClass:[NSString class]]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : @"fill", @"u" : username, @"p" : password};
+  } else if ([kind isEqualToString:@"popup"]) {
+    detail = @{
+      @"k" : @"popup",
+      @"open" : @([action[@"open"] boolValue]),
+      @"sel" : @([action[@"selected"] boolValue]),
+    };
+  } else {
+    return NS_ERROR_INVALID_ARG;
+  }
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  RunScriptInFrame(
+      frame,
+      [NSString
+          stringWithFormat:@"(() => { if (location.origin !== %@) { return; }"
+                            " window.dispatchEvent(new CustomEvent(%@,"
+                            " { detail: %@ })); })();",
+                           JSStringLiteral(origin),
+                           JSStringLiteral(@(entry->mLoginAct.c_str())),
+                           ToJSON(detail)]);
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 NS_IMETHODIMP

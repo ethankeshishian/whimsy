@@ -11,13 +11,17 @@
 // and Copy Image rows use Chromium's cookies, its frame, canvas, and
 // password rows act in the right-clicked frame, its languages are
 // Chromium's, sound in frames and from Web Audio counts, and the tab names
-// its renderer process.
+// its renderer process. W32 logins: Firefox's saved logins fill and save
+// in Chromium tabs, for the main frame's own origin only.
 
 const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
 );
 const { WhimsyChromiumSpike } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs"
+);
+const { WhimsyEngineLogins } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyEngineLogins.sys.mjs"
 );
 const { TabUnloader } = ChromeUtils.importESModule(
   "moz-src:///browser/components/tabbrowser/TabUnloader.sys.mjs"
@@ -91,6 +95,30 @@ const RED_PNG_BYTES = atob(RED_PNG.split(",")[1]);
 let gInnerLoads = 0;
 
 function gapsResponse(path, request, wav) {
+  const port = /^Host:\s*[^:\r\n]+:(\d+)/im.exec(request)?.[1] || "";
+  if (path.startsWith("/login-frame")) {
+    return {
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>Login Frame</title></head><body>` +
+        `<form><input type="text" id="fu" name="user"><input type="password" id="fp" name="pass"></form>` +
+        `<script>addEventListener("message", e => { if (e.data == "focus") {` +
+        `document.getElementById("fu").focus(); parent.postMessage("frame-focused", "*"); } });</script>` +
+        `</body></html>`,
+    };
+  }
+  if (path.startsWith("/login")) {
+    return {
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>Login Page</title></head><body>` +
+        `<form id="form" action="/two" onsubmit="window.__submitted = true; return false;">` +
+        `<input type="text" id="u" name="user"><input type="password" id="p" name="pass">` +
+        `<button id="go">Sign in</button></form>` +
+        `<iframe id="frame" src="http://localhost:${port}/login-frame" style="width:400px;height:200px"></iframe>` +
+        `<script>addEventListener("message", e => {` +
+        `if (e.data == "frame-focused") { window.__frameFocused = true; } });</script>` +
+        `</body></html>`,
+    };
+  }
   if (path.startsWith("/frames")) {
     return {
       body:
@@ -217,6 +245,8 @@ function startLocalServer() {
   });
   return {
     url: (path = "/one") => `http://127.0.0.1:${port}${path}`,
+    origin: `http://127.0.0.1:${port}`,
+    otherOrigin: `http://localhost:${port}`,
     close() {
       for (const t of connections) {
         try {
@@ -967,4 +997,229 @@ add_task(async function test_activity_names_the_renderer_process() {
     `The process is a Chromium renderer helper (${out.trim().slice(0, 80)})`
   );
   BrowserTestUtils.removeTab(tab);
+});
+
+// W32: Firefox's saved logins in Chromium tabs, as in WebKit tabs
+// (browser_whimsy_webkit_gaps.js).
+function addLogin(origin, username, password) {
+  const info = Cc["@mozilla.org/login-manager/loginInfo;1"].createInstance(
+    Ci.nsILoginInfo
+  );
+  info.init(origin, origin, null, username, password, "user", "pass");
+  return Services.logins.addLoginAsync(info);
+}
+
+// Records the login events the page sends (after the native checks).
+function spyLoginEvents() {
+  const events = [];
+  const orig = WhimsyEngineLogins.onEvent;
+  WhimsyEngineLogins.onEvent = function (engineTabs, tab, state, service, data) {
+    events.push(data);
+    return orig.call(this, engineTabs, tab, state, service, data);
+  };
+  events.restore = () => (WhimsyEngineLogins.onEvent = orig);
+  return events;
+}
+
+// The unit-test profile turns password saving off (signon.rememberSignons);
+// Firefox's default, and what a user has, is on.
+const enableLogins = () =>
+  SpecialPowers.pushPrefEnv({ set: [["signon.rememberSignons", true]] });
+
+const fieldValues = tab =>
+  evalIn(
+    tab,
+    "JSON.stringify([document.getElementById('u').value, document.getElementById('p').value])"
+  ).then(JSON.parse);
+
+add_task(async function test_login_fill_uses_saved_logins_on_its_origin_only() {
+  if (!requireChromium()) {
+    return;
+  }
+  await enableLogins();
+  await Services.logins.removeAllUserFacingLoginsAsync();
+  await addLogin(gServer.origin, "alice", "alice-secret");
+  const other = await addLogin(gServer.otherOrigin, "mallory", "other-secret");
+  const events = spyLoginEvents();
+  try {
+    const tab = await openChromiumTab("/login", "Login Page");
+    const state = WhimsyEngineTabs.stateOf(tab);
+    await TestUtils.waitForCondition(
+      async () =>
+        (await evalIn(tab, "JSON.stringify(document.getElementById('frame').contentWindow != null)")) ==
+        "true",
+      "The frame is there"
+    );
+    await timeout(300);
+    Assert.deepEqual(
+      await fieldValues(tab),
+      ["", ""],
+      "Nothing is filled on load: only a login the user picks"
+    );
+    Assert.equal(
+      await evalIn(
+        tab,
+        "JSON.stringify(typeof globalThis.__whimsyLogin == 'undefined' && !Object.getOwnPropertyNames(window).some(n => /login/i.test(n) && /whimsy/i.test(n)))"
+      ),
+      "true",
+      "The page's scripts can't see the login bridge"
+    );
+    Assert.ok(svc().currentEpoch(state.id), "The page's document has an epoch");
+
+    // A cross-origin frame's login field never reaches the browser.
+    WhimsyEngineTabs.focusTab(tab);
+    await evalIn(tab, "document.getElementById('frame').contentWindow.postMessage('focus', '*'), true");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "JSON.stringify(!!window.__frameFocused)")) == "true",
+      "The frame's login field took focus"
+    );
+    await timeout(500);
+    Assert.equal(events.length, 0, "A login field in a cross-origin frame sends nothing");
+
+    // A focus event the page makes up is ignored, and so is a login message
+    // the page writes itself (it doesn't know the document's secret).
+    await evalIn(
+      tab,
+      "document.getElementById('u').dispatchEvent(new FocusEvent('focusin', { bubbles: true })), true"
+    );
+    await evalIn(
+      tab,
+      `console.debug("\\u0001whimsy-login:guess:" + JSON.stringify({ k: "show", role: "username", rect: { x: 0, y: 0, w: 10, h: 10 } })), true`
+    );
+    await timeout(300);
+    Assert.equal(events.length, 0, "A page-made focus event or message opens nothing");
+
+    // Focusing the username field opens Firefox's login popup with the
+    // page's own saved login only.
+    WhimsyEngineTabs.focusTab(tab);
+    await evalIn(tab, "document.getElementById('u').focus(), true");
+    await TestUtils.waitForCondition(
+      () => events.some(e => e.k == "show"),
+      "Focusing the username field asks for the popup"
+    );
+    const show = events.find(e => e.k == "show");
+    Assert.equal(show.origin, gServer.origin, "The origin was set natively from the page");
+    Assert.equal(show.e, svc().currentEpoch(state.id), "The event names the page's document");
+    Assert.equal(show.role, "username", "The field is the username field");
+    const session = WhimsyEngineLogins._sessions.get(tab);
+    Assert.ok(session, "The tab has a login session");
+    await TestUtils.waitForCondition(
+      () => session.popupActor.openedPopup?.state == "open",
+      "Firefox's login popup opens"
+    );
+    Assert.deepEqual(
+      session.results.filter(r => r.style == "loginWithOrigin" || r.style == "login").map(r => r.value),
+      ["alice"],
+      "The popup lists the page's own login, not another origin's"
+    );
+    Assert.ok(
+      !session.results.some(r => JSON.stringify(r).includes("mallory")),
+      "Another origin's login is never offered"
+    );
+    Assert.deepEqual(await fieldValues(tab), ["", ""], "Opening the popup fills nothing");
+
+    // A login of another origin, asked for by guid, is refused.
+    Assert.equal(await session.findLogin(other.guid), null, "Another origin's login is refused by guid");
+    await session.fill(other.guid);
+    await timeout(300);
+    Assert.deepEqual(await fieldValues(tab), ["", ""], "Another origin's login is never filled");
+
+    // The native bridge refuses a fill for a different origin or document.
+    // (NS_ERROR_INVALID_ARG and NS_ERROR_ILLEGAL_VALUE are one code, which
+    // XPConnect names NS_ERROR_ILLEGAL_VALUE.)
+    const fill = JSON.stringify({ k: "fill", username: "x", password: "y" });
+    Assert.throws(
+      () => svc().loginAction(state.id, session.epoch, gServer.otherOrigin, fill),
+      /NS_ERROR_ILLEGAL_VALUE/,
+      "A fill for another origin is refused natively"
+    );
+    Assert.throws(
+      () => svc().loginAction(state.id, "not-the-epoch", gServer.origin, fill),
+      /NS_ERROR_ILLEGAL_VALUE/,
+      "A fill for another document is refused natively"
+    );
+    Assert.throws(
+      () => svc().loginAction(state.id, session.epoch, gServer.origin, JSON.stringify({ k: "read" })),
+      /NS_ERROR_ILLEGAL_VALUE/,
+      "The bridge only fills and tracks the popup"
+    );
+    await timeout(300);
+    Assert.deepEqual(await fieldValues(tab), ["", ""], "Refused fills change nothing");
+
+    // Picking the login in the popup fills it.
+    session.onKey("ArrowDown");
+    Assert.equal(session.popupActor.openedPopup.selectedIndex, 0, "The arrow key selects the login");
+    session.onKey("Enter");
+    await TestUtils.waitForCondition(
+      async () => (await fieldValues(tab))[1] == "alice-secret",
+      "Choosing the login fills the page"
+    );
+    Assert.deepEqual(await fieldValues(tab), ["alice", "alice-secret"], "Both fields are filled");
+    await TestUtils.waitForCondition(
+      () => !session.popupActor.openedPopup,
+      "The popup closes after a choice"
+    );
+
+    // A session from the previous page can't fill the next one.
+    svc().loadURL(state.id, gServer.url("/login"));
+    await TestUtils.waitForCondition(
+      () => WhimsyEngineTabs.currentEpochOf(tab) && WhimsyEngineTabs.currentEpochOf(tab) != session.epoch,
+      "The reloaded page has its own document"
+    );
+    Assert.ok(!session.isCurrent(), "The old session is stale");
+    Assert.ok(!session.act({ k: "fill", username: "a", password: "b" }), "A stale session can't fill");
+    await TestUtils.waitForCondition(
+      () => !WhimsyEngineLogins._sessions.has(tab),
+      "Navigating ends the tab's login session"
+    );
+    BrowserTestUtils.removeTab(tab);
+  } finally {
+    events.restore();
+    await Services.logins.removeAllUserFacingLoginsAsync();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_login_submit_offers_to_save() {
+  if (!requireChromium()) {
+    return;
+  }
+  await enableLogins();
+  await Services.logins.removeAllUserFacingLoginsAsync();
+  try {
+    const tab = await openChromiumTab("/login", "Login Page");
+    await evalIn(
+      tab,
+      `document.getElementById('u').value = 'bob';
+       document.getElementById('p').value = 'bob-secret';
+       document.getElementById('form').requestSubmit(); true`
+    );
+    await TestUtils.waitForCondition(
+      () => PopupNotifications.getNotification("password", tab.linkedBrowser),
+      "Submitting a login offers to save it in Firefox's doorhanger"
+    );
+    const notification = PopupNotifications.getNotification("password", tab.linkedBrowser);
+    Assert.equal(notification.options.passwordNotificationType, "password-save", "It is the save doorhanger");
+    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
+    notification.reshow();
+    await shown;
+    Assert.equal(
+      document.getElementById("password-notification-username").value,
+      "bob",
+      "The doorhanger shows the submitted username"
+    );
+    const hidden = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popuphidden");
+    const doorhanger = document.getElementById("password-notification");
+    Assert.ok(doorhanger?.button, "The doorhanger has its Save button");
+    doorhanger.button.click();
+    await hidden;
+    await TestUtils.waitForCondition(async () => {
+      const logins = await Services.logins.searchLoginsAsync({ origin: gServer.origin });
+      return logins.some(l => l.username == "bob" && l.password == "bob-secret");
+    }, "Saving stores the login for the page's origin");
+    BrowserTestUtils.removeTab(tab);
+  } finally {
+    await Services.logins.removeAllUserFacingLoginsAsync();
+    await SpecialPowers.popPrefEnv();
+  }
 });
