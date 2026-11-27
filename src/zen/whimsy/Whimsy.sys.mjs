@@ -494,6 +494,9 @@ const INIT_TIERS = {
   "field-editor-command": "idle",
   "open-in-browser-commands": "idle",
   "teach-hints": "idle",
+  // W32 haptics: only listens for drags, drops and space switches; nothing
+  // to feel in a window's first moments.
+  haptics: "idle",
 };
 
 function initTier(name) {

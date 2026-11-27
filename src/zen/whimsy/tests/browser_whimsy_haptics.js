@@ -76,7 +76,14 @@ add_task(async function test_pref_and_bridge() {
       const start = native.performedCount;
       native.perform(Ci.nsIWhimsyHaptics.PATTERN_LEVEL_CHANGE);
       is(native.performedCount, start + 1, "The bridge counts what it hands to macOS");
-      Assert.throws(() => native.perform(99), /NS_ERROR_INVALID_ARG/, "An unknown pattern is refused");
+      // NS_ERROR_INVALID_ARG and NS_ERROR_ILLEGAL_VALUE are the same code
+      // (0x80070057) and XPConnect names it ILLEGAL_VALUE in the message, so
+      // match the result, not the text.
+      Assert.throws(
+        () => native.perform(99),
+        e => e.result == Cr.NS_ERROR_INVALID_ARG,
+        "An unknown pattern is refused"
+      );
       is(native.performedCount, start + 1, "A refused pattern isn't counted");
     }
   } else {
