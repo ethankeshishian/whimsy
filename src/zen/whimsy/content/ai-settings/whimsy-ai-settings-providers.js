@@ -35,6 +35,7 @@
   const BILLED_BY = { claude: "Anthropic", openai: "OpenAI", gemini: "Google", openrouter: "OpenRouter" };
   const CLAUDE_CODE_URL = "https://code.claude.com/docs/en/setup";
   const OLLAMA_URL = "https://ollama.com/download";
+  const LMSTUDIO_URL = "https://lmstudio.ai";
   const providerOf = id => P().providerId(id);
   const nameOf = id => P().providerName(id);
   const openTab = url => {
@@ -1654,6 +1655,10 @@
           (problem == "whimsy-ai-custom-bad-key" ? keyInput : input)?.setAttribute("aria-invalid", "true");
           const inner = note(result, problem ?? `whimsy-ai-${id}-offline`, "fail");
           const actions = S.el("span", "whimsy-ai-actions", inner);
+          // Like Get Ollama, when LM Studio isn't answering at all.
+          if (id == "lmstudio" && !problem) {
+            S.button(actions, "whimsy-ai-lmstudio-get", { small: true, onClick: () => openTab(LMSTUDIO_URL) }).classList.add("whimsy-ai-ext");
+          }
           S.button(actions, "whimsy-ai-try-again", { small: true, onClick: again });
           return;
         }

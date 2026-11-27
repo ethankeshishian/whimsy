@@ -7,7 +7,9 @@
 // all against a local stand-in (never the real network). LM Studio only
 // talks to this Mac, model lists are untrusted, keys stay out of prefs,
 // requests carry no cookies, and a custom server's key never goes over
-// plain http to another computer.
+// plain http to another computer. In Settings, each row has its own logo
+// and LM Studio's sheet offers Get LM Studio just as Ollama's offers Get
+// Ollama.
 
 const { WhimsyAIProviders, ENDPOINTS, CLOUD_PROVIDERS, isLoopback } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyAIProviders.sys.mjs"
@@ -29,6 +31,7 @@ const PREFS = [
   "whimsy.ai.openrouter.model",
   "whimsy.ai.custom.endpoint",
   "whimsy.ai.custom.model",
+  "whimsy.ai.ollama.endpoint",
 ];
 const USAGE_PREF = "whimsy.ai.usage";
 const usageValue = Services.prefs.prefHasUserValue(USAGE_PREF) ? Services.prefs.getStringPref(USAGE_PREF) : null;
@@ -379,4 +382,79 @@ add_task(async function test_tool_call_pieces() {
     { id: "call_a", name: "search", arguments: '{"q":"x"}' },
     { id: "call_1", name: "other", arguments: "" },
   ], "Calls are pieced together");
+});
+
+add_task(async function test_settings_logos_and_get_lmstudio() {
+  // Nothing answers at these addresses (the stand-in has no /none/ path).
+  Services.prefs.setStringPref("whimsy.ai.lmstudio.endpoint", `${BASE}/none/v1`);
+  Services.prefs.setStringPref("whimsy.ai.ollama.endpoint", `${BASE}/none`);
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:preferences#whimsyAI");
+  const win = tab.linkedBrowser.contentWindow;
+  const doc = win.document;
+  await TestUtils.waitForCondition(() => win.WhimsyAISettings?.root, "Settings › AI is built");
+  const S = win.WhimsyAISettings;
+  const opened = [];
+  const realOpen = window.openTrustedLinkIn;
+  window.openTrustedLinkIn = (url, where) => opened.push([url, where]);
+  try {
+    is(S.logo("lmstudio"), "chrome://browser/content/whimsy/ai/lmstudio.svg", "LM Studio has its own logo");
+    is(S.logo("openrouter"), "chrome://browser/content/whimsy/ai/openrouter.svg", "OpenRouter has its own logo");
+    is(S.logo("custom"), "chrome://browser/content/whimsy/ai/custom-server.svg", "A custom server has a server glyph");
+    ok(!["lmstudio", "openrouter", "custom"].some(id => S.logo(id).includes("sparkles")), "None of them falls back to sparkles");
+
+    // The failure note's buttons on a sheet, once its look has finished.
+    const failActions = async id => {
+      S.openSheet(id);
+      return TestUtils.waitForCondition(() => {
+        const sheet = doc.getElementById("whimsyAISheet");
+        return sheet?.dataset.sheet == id && sheet.querySelector('.whimsy-ai-note[data-tone="fail"] .whimsy-ai-actions');
+      }, `${id}: nothing answers`);
+    };
+    const describe = actions => [...actions.children].map(b => [b.dataset.l10nId ?? b.getAttribute("data-l10n-id"), b.className]);
+
+    const ollama = describe(await failActions("ollama"));
+    S.closeSheet({ restore: false });
+    const actions = await failActions("lmstudio");
+    const sheet = doc.getElementById("whimsyAISheet");
+    const img = sheet.querySelector(".whimsy-ai-sheet-head .whimsy-ai-tile.is-logo img");
+    is(img?.getAttribute("src"), "chrome://browser/content/whimsy/ai/lmstudio.svg", "The sheet shows LM Studio's logo");
+    await TestUtils.waitForCondition(() => img.complete && img.naturalWidth > 0, "and it loads");
+    const lmstudio = describe(actions);
+    is(lmstudio.length, ollama.length, "As many buttons as Ollama's");
+    Assert.deepEqual(
+      lmstudio.map(([id, cls]) => [id.replace("lmstudio", "ollama"), cls]),
+      ollama,
+      "Get LM Studio sits where Get Ollama does, styled the same"
+    );
+    const get = actions.firstElementChild;
+    is(get.getAttribute("data-l10n-id"), "whimsy-ai-lmstudio-get", "Get LM Studio comes first");
+    await doc.l10n.translateFragment(get);
+    is(get.textContent.trim(), "Get LM Studio", "with its label");
+    get.click();
+    Assert.deepEqual(opened.at(-1), ["https://lmstudio.ai", "tab"], "It opens lmstudio.ai in a tab");
+    S.closeSheet({ restore: false });
+
+    // An address off this Mac is a different problem; getting LM Studio
+    // wouldn't fix it.
+    Services.prefs.setStringPref("whimsy.ai.lmstudio.endpoint", "http://10.0.0.2:1234/v1");
+    const offMac = await failActions("lmstudio");
+    ok(!offMac.querySelector('[data-l10n-id="whimsy-ai-lmstudio-get"]'), "No Get LM Studio for an address off this Mac");
+    S.closeSheet({ restore: false });
+
+    S.openSheet("custom");
+    const custom = await TestUtils.waitForCondition(() => {
+      const node = doc.getElementById("whimsyAISheet");
+      return node?.dataset.sheet == "custom" && node;
+    }, "The custom server sheet opens");
+    const glyph = custom.querySelector(".whimsy-ai-sheet-head .whimsy-ai-tile.is-logo img");
+    is(glyph?.getAttribute("src"), "chrome://browser/content/whimsy/ai/custom-server.svg", "The custom server sheet shows the server glyph");
+    await TestUtils.waitForCondition(() => glyph.complete && glyph.naturalWidth > 0, "and it loads");
+    ok(!custom.querySelector('[data-l10n-id="whimsy-ai-lmstudio-get"]'), "No Get LM Studio on a custom server's sheet");
+    S.closeSheet({ restore: false });
+  } finally {
+    window.openTrustedLinkIn = realOpen;
+    BrowserTestUtils.removeTab(tab);
+    Services.prefs.clearUserPref("whimsy.ai.lmstudio.endpoint");
+    Services.prefs.clearUserPref("whimsy.ai.ollama.endpoint");
+  }
 });

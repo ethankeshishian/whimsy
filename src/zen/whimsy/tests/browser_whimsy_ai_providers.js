@@ -547,6 +547,8 @@ add_task(async function test_settings_card() {
     for (const [provider, file] of [
       ["apple", "whimsy/ai/apple-intelligence.svg"],
       ["ollama", "whimsy/ai/ollama.svg"],
+      ["lmstudio", "whimsy/ai/lmstudio.svg"],
+      ["custom", "whimsy/ai/custom-server.svg"],
     ]) {
       const img = add.querySelector(`.whimsy-ai-choice[data-provider="${provider}"] .whimsy-ai-tile img`);
       is(img?.getAttribute("src"), `chrome://browser/content/${file}`, `${provider}: its logo`);
@@ -566,6 +568,9 @@ add_task(async function test_settings_card() {
       is(img.getAttribute("src"), `chrome://browser/content/whimsy/icons/${provider}.svg`, `${provider}: its logo`);
       await TestUtils.waitForCondition(() => img.complete && img.naturalWidth > 0, `${provider}: the logo loads`);
     }
+    const routerLogo = keys.querySelector('[data-provider="openrouter"] img');
+    is(routerLogo.getAttribute("src"), "chrome://browser/content/whimsy/ai/openrouter.svg", "openrouter: its logo");
+    await TestUtils.waitForCondition(() => routerLogo.complete && routerLogo.naturalWidth > 0, "openrouter: the logo loads");
     click(keys.querySelector('.whimsy-ai-choice[data-provider="gemini"]'));
     const gemini = await sheetFor("gemini");
     await TestUtils.waitForCondition(() => $("whimsyAIKeyField")?.checkVisibility(), "The connect sheet opens");

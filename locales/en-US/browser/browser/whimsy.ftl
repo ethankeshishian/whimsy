@@ -6417,7 +6417,7 @@ whimsy-ai-add-openai = Your ChatGPT plan (Plus or Pro), or an API key
 whimsy-ai-add-gemini = API key from Google AI Studio, with a free tier
 whimsy-ai-add-ollama = Models running on this Mac
 whimsy-ai-add-lmstudio = Models running in LM Studio on this Mac
-whimsy-ai-add-custom = Any OpenAI-compatible server. Page text goes to the address you enter.
+whimsy-ai-add-custom = Any server that speaks the OpenAI API, like vLLM, llama.cpp, or a company gateway. Page text goes to the address you enter.
 whimsy-ai-seg-plan-claude = Claude plan
 whimsy-ai-seg-key-claude = API key
 whimsy-ai-seg-plan-openai = ChatGPT plan
@@ -6512,6 +6512,7 @@ whimsy-ai-endpoint-found = { $count ->
 }
 whimsy-ai-lmstudio-local = LM Studio runs models on this Mac. Nothing leaves it.
 whimsy-ai-lmstudio-offline = LM Studio’s server isn’t running at this address, or has no models yet.
+whimsy-ai-lmstudio-get = Get LM Studio
 whimsy-ai-lmstudio-not-local = LM Studio connects only to an address on this Mac, like http://127.0.0.1:1234/v1.
 whimsy-ai-custom-warn = Page text you use AI on is sent to this server. Use only a server you trust.
 whimsy-ai-custom-key-label = API key (optional)
