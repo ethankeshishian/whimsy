@@ -19,22 +19,107 @@ const TEST_PREF = "whimsy.test.tab-events-gate";
 const TEST_EVENT = "WhimsyTestTabEvent";
 const COUNTER_PREF = "whimsy.stats.tabs-opened";
 
-function whimsyProgressListeners(win) {
-  const listeners = win.gBrowser.mTabsProgressListeners;
-  if (!Array.isArray(listeners)) {
-    ok(false, "gBrowser.mTabsProgressListeners is a list");
-    return [];
+// Closing a second window can leave a stray about:blank tab in this window
+// (Zen's tab sync hits "Error swapping browsers ... during close" in
+// Tabbrowser.sys.mjs); close any tab the test didn't start with.
+async function removeTabsNotIn(win, keep) {
+  for (const tab of [...win.gBrowser.tabs]) {
+    if (!keep.has(tab) && !tab.closing) {
+      await BrowserTestUtils.removeTab(tab);
+    }
   }
-  return listeners.filter(listener => listener._whimsyTabEvents);
+}
+
+const startingTabs = new Set(gBrowser.tabs);
+registerCleanupFunction(() => removeTabsNotIn(window, startingTabs));
+
+// Tabbrowser keeps its tabs progress listeners in a private field, so count
+// what reaches it: wrap add/removeTabsProgressListener on `win.gBrowser`.
+function watchProgressListenerCalls(win) {
+  const { gBrowser: browser } = win;
+  const calls = { added: 0, removed: 0 };
+  const hadOwn = Object.hasOwn(browser, "addTabsProgressListener") ||
+    Object.hasOwn(browser, "removeTabsProgressListener");
+  const add = browser.addTabsProgressListener;
+  const remove = browser.removeTabsProgressListener;
+  browser.addTabsProgressListener = function (...args) {
+    calls.added++;
+    return add.apply(this, args);
+  };
+  browser.removeTabsProgressListener = function (...args) {
+    calls.removed++;
+    return remove.apply(this, args);
+  };
+  calls.restore = () => {
+    if (hadOwn) {
+      browser.addTabsProgressListener = add;
+      browser.removeTabsProgressListener = remove;
+    } else {
+      delete browser.addTabsProgressListener;
+      delete browser.removeTabsProgressListener;
+    }
+  };
+  return calls;
+}
+
+// Loads `url` in a new background tab of `win` and returns how many times a
+// LocationChange subscriber heard its top-level page.
+async function locationChangesFor(win, url) {
+  let heard = 0;
+  const off = WhimsyTabEvents.on(win, {
+    events: ["LocationChange"],
+    topLevel: true,
+    newDocument: true,
+    handler: info => {
+      if (info.location?.spec == url) {
+        heard++;
+      }
+    },
+  });
+  const tab = BrowserTestUtils.addTab(win.gBrowser, url);
+  await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+  off();
+  BrowserTestUtils.removeTab(tab);
+  return heard;
+}
+
+async function checkOneListener(win, label) {
+  await TestUtils.waitForCondition(() => WhimsyTabEvents._countsForTesting(win).hasProgressListener,
+    `Whimsy has a tabs progress listener in ${label}`);
+  is(WhimsyTabEvents._countsForTesting(win).progressListeners, 1,
+    `${label} has one Whimsy tabs progress listener registered with tabbrowser`);
+
+  // More progress subscribers share it: tabbrowser sees no new listener.
+  const calls = watchProgressListenerCalls(win);
+  const offs = [];
+  try {
+    for (const events of [["LocationChange"], ["StateChange"], ["LocationChange", "StateChange"]]) {
+      offs.push(WhimsyTabEvents.on(win, { events, handler: () => {} }));
+    }
+    is(calls.added, 0, `New progress subscribers in ${label} add no tabs progress listener`);
+    for (const off of offs.splice(0)) {
+      off();
+    }
+    is(calls.removed, 0, `...and removing them keeps the shared one while others still use it`);
+  } finally {
+    for (const off of offs) {
+      off();
+    }
+    calls.restore();
+  }
+  is(WhimsyTabEvents._countsForTesting(win).progressListeners, 1, `${label} still has one`);
 }
 
 add_task(async function one_progress_listener_per_window() {
-  is(whimsyProgressListeners(window).length, 1, "The main window has one Whimsy tabs progress listener");
+  await checkOneListener(window, "the main window");
+  // Registered once, so a page's location change reaches a subscriber once.
+  // (Checked before a second window opens, so Zen's window sync adds no twin.)
+  is(await locationChangesFor(window, "https://example.com/?whimsy-tab-events-once"), 1,
+    "A page load reaches a subscriber once");
   const win = await BrowserTestUtils.openNewBrowserWindow();
-  await TestUtils.waitForCondition(() => WhimsyTabEvents._countsForTesting(win).hasProgressListener,
-    "Whimsy starts in the new window");
-  is(whimsyProgressListeners(win).length, 1, "A new window has one Whimsy tabs progress listener");
+  await checkOneListener(win, "a new window");
   await BrowserTestUtils.closeWindow(win);
+  await removeTabsNotIn(window, startingTabs);
 });
 
 add_task(async function selected_only_skips_background_tabs() {

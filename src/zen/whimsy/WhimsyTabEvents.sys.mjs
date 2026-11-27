@@ -62,6 +62,8 @@ function stateFor(win) {
     tabListeners: new Map(),
     progress: { LocationChange: [], StateChange: [] },
     listener: null,
+    // Live addTabsProgressListener registrations (for tests: always 0 or 1).
+    registrations: 0,
   };
   windows.set(win, state);
   win.addEventListener("unload", () => teardown(win), { once: true });
@@ -84,6 +86,7 @@ function teardown(win) {
       win.gBrowser?.removeTabsProgressListener(state.listener);
     } catch (e) {}
     state.listener = null;
+    state.registrations--;
   }
 }
 
@@ -112,8 +115,6 @@ function progressListener(win, state) {
   const LOCATION_CHANGE_SAME_DOCUMENT = Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT;
   const LOCATION_CHANGE_ERROR_PAGE = Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE;
   return {
-    // Marks Whimsy's one listener for browser_whimsy_tab_events.js.
-    _whimsyTabEvents: true,
     QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
     onLocationChange(browser, webProgress, request, location, flags) {
       const subs = state.progress.LocationChange;
@@ -245,6 +246,7 @@ export const WhimsyTabEvents = {
     if (!state.listener) {
       state.listener = progressListener(win, state);
       win.gBrowser.addTabsProgressListener(state.listener);
+      state.registrations++;
     }
     const list = state.progress[type];
     list.push(sub);
@@ -265,6 +267,7 @@ export const WhimsyTabEvents = {
           win.gBrowser?.removeTabsProgressListener(state.listener);
         } catch (e) {}
         state.listener = null;
+        state.registrations--;
       }
     };
   },
@@ -273,7 +276,7 @@ export const WhimsyTabEvents = {
   _countsForTesting(win) {
     const state = windows.get(win);
     if (!state) {
-      return { tabListeners: 0, subscribers: 0, progress: 0, hasProgressListener: false };
+      return { tabListeners: 0, subscribers: 0, progress: 0, hasProgressListener: false, progressListeners: 0 };
     }
     let subscribers = 0;
     for (const entry of state.tabListeners.values()) {
@@ -284,6 +287,7 @@ export const WhimsyTabEvents = {
       subscribers,
       progress: state.progress.LocationChange.length + state.progress.StateChange.length,
       hasProgressListener: !!state.listener,
+      progressListeners: state.registrations,
     };
   },
 };
