@@ -425,8 +425,19 @@ async function openChromiumTab(path = "/page1", title = "Spike Page One") {
   );
   const url = path.includes("://") ? path : gServer.url(path);
   const ok = await WhimsyChromiumSpike.switchTab(tab, "chromium", { url });
-  Assert.ok(ok, `The tab switched to Chromium for ${url}`);
+  let why = "";
+  if (!ok) {
+    const s = stats();
+    why = ` (${JSON.stringify({
+      lastCreateTabError: s.lastCreateTabError || "",
+      contextReadyMs: s.contextReadyMs || {},
+    })})`;
+  }
+  Assert.ok(ok, `The tab switched to Chromium for ${url}${why}`);
   const state = WhimsyEngineTabs.stateOf(tab);
+  if (!state) {
+    throw new Error(`no Chromium tab state for ${url}${why}`);
+  }
   if (title) {
     await TestUtils.waitForCondition(
       () => state.title == title && !state.loading,
@@ -577,8 +588,15 @@ spike_task(async function test_gate_init() {
     return;
   }
 
-  // Gate 8 (part): the runtime style a tab really gets.
+  // Gate 8 (part): the runtime style a tab really gets. The first tab also
+  // waits for the profile's request context, which CEF creates
+  // asynchronously.
   const tab = await openChromiumTab();
+  measure(
+    0,
+    "request contexts ready (ms after creation)",
+    stats().contextReadyMs
+  );
   const state = WhimsyEngineTabs.stateOf(tab);
   const style = JSON.parse(spike().runtimeStyleInfo(state.id));
   gate(

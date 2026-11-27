@@ -11,8 +11,12 @@ import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sy
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
 });
+
+// How long a profile's request context may take to initialize.
+const CONTEXT_READY_MS = 15000;
 
 const CONTRACT = "@mozilla.org/whimsy/engine-tab;1?engine=chromium";
 
@@ -58,6 +62,34 @@ export const WhimsyChromiumSpike = {
     return lazy.WhimsyWebKit.dataStoreIdForTab(tab);
   },
 
+  // CEF creates a profile's request context (a Chrome profile) on its own
+  // schedule, and CreateBrowserSync returns null until it's initialized, so
+  // createTab refuses it. Resolves true once the context is ready.
+  async whenContextReady(dataStoreId, ms = CONTEXT_READY_MS) {
+    const spike = this.spike;
+    if (!spike) {
+      return false;
+    }
+    const end = ChromeUtils.now() + ms;
+    for (;;) {
+      try {
+        if (spike.contextReady(dataStoreId)) {
+          return true;
+        }
+      } catch (e) {
+        console.error("WhimsyChromium: contextReady failed", e);
+        return false;
+      }
+      if (ChromeUtils.now() >= end) {
+        console.error(
+          `WhimsyChromium: the request context for ${dataStoreId} wasn't ready after ${ms} ms`
+        );
+        return false;
+      }
+      await new Promise(resolve => lazy.setTimeout(resolve, 20));
+    }
+  },
+
   async switchTab(tab, engine, { url = null, waitForLoad = true } = {}) {
     const win = tab?.ownerDocument?.defaultView;
     if (!win || win.closed) {
@@ -74,12 +106,19 @@ export const WhimsyChromiumSpike = {
         return false;
       }
       if (!state) {
-        state = WhimsyEngineTabs._openTab(
-          tab,
-          "chromium",
-          uri,
-          this.dataStoreIdForTab(tab)
-        );
+        const dataStoreId = this.dataStoreIdForTab(tab);
+        if (!(await this.whenContextReady(dataStoreId))) {
+          return false;
+        }
+        // The tab may have closed or switched while the context started.
+        if (win.closed || !tab.isConnected) {
+          return false;
+        }
+        state = WhimsyEngineTabs.stateOf(tab);
+        if (state && state.engine != "chromium") {
+          return false;
+        }
+        state ||= WhimsyEngineTabs._openTab(tab, "chromium", uri, dataStoreId);
         if (!state) {
           return false;
         }

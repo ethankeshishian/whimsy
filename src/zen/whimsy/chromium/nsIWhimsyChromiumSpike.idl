@@ -41,6 +41,11 @@ interface nsIWhimsyChromiumSpike : nsISupports
   // JSON for the request context of a data store: {cachePath, isGlobal,
   // sameAsGlobal, rootCachePath}.
   AString contextInfo(in AString aDataStoreId);
+  // Creates the data store's request context if needed; true once CEF has
+  // initialized it (OnRequestContextInitialized). CEF creates a profile's
+  // context asynchronously and createTab refuses a context that isn't
+  // ready yet, so callers wait for this first.
+  boolean contextReady(in AString aDataStoreId);
 
   // JSON list of NSApp's windows: class, title, visible, level, sheet, and
   // the text of any NSAlert.

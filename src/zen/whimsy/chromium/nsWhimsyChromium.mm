@@ -48,6 +48,7 @@
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_permission_handler_capi.h"
 #include "include/capi/cef_request_context_capi.h"
+#include "include/capi/cef_request_context_handler_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
 #include "include/internal/cef_string_list.h"
 
@@ -1583,13 +1584,53 @@ std::string SanitizeStore(NSString* aStore) {
   return out;
 }
 
-// One request context per Whimsy profile (data store), each with its own
-// cache_path under root_cache_path. An empty store is in memory.
-cef_request_context_t* ContextFor(NSString* aStore) {
+// The gContexts key for a data store: its id with only [A-Za-z0-9_-].
+std::string ContextKey(NSString* aStore) {
   std::string key = SanitizeStore(aStore ?: @"");
   if (key.empty() && [aStore length]) {
     key = "store";
   }
+  return key;
+}
+
+// A request context is a Chrome profile, and CEF (Chrome bootstrap, the only
+// one since CEF 128) creates it asynchronously: until the context's
+// OnRequestContextInitialized has run, CreateBrowserSync with it returns
+// null ("Uninitialized context"). gReadyContexts holds the keys whose
+// callback has run; createTab refuses the others and the caller waits
+// (contextReady) instead of spinning a nested event loop here.
+std::set<std::string> gReadyContexts;
+
+// One handler per context, so the callback knows its key without comparing
+// contexts. CEF keeps a handler until everything using its context is gone,
+// so these live for the process (a few bytes per profile) and their
+// reference counts are no-ops.
+struct ContextHandler {
+  cef_request_context_handler_t handler;  // first: CEF only sees this part
+  std::string key;
+  double createdMs = 0;
+};
+
+void CEF_CALLBACK OnRequestContextInitialized(
+    cef_request_context_handler_t* aSelf, cef_request_context_t* aCtx) {
+  auto* h = reinterpret_cast<ContextHandler*>(aSelf);
+  gReadyContexts.insert(h->key);
+  if (gStats) {
+    NSMutableDictionary* ready = gStats[@"contextReadyMs"];
+    if (![ready isKindOfClass:[NSMutableDictionary class]]) {
+      ready = [NSMutableDictionary dictionary];
+      gStats[@"contextReadyMs"] = ready;
+    }
+    ready[[NSString stringWithUTF8String:h->key.c_str()]] =
+        @(NowMs() - h->createdMs);
+  }
+  RelContext(aCtx);
+}
+
+// One request context per Whimsy profile (data store), each with its own
+// cache_path under root_cache_path. An empty store is in memory.
+cef_request_context_t* ContextFor(NSString* aStore) {
+  std::string key = ContextKey(aStore);
   auto it = gContexts.find(key);
   if (it != gContexts.end()) {
     return it->second;
@@ -1603,12 +1644,28 @@ cef_request_context_t* ContextFor(NSString* aStore) {
                      stringByAppendingPathComponent:
                          [NSString stringWithUTF8String:key.c_str()]]);
   }
-  cef_request_context_t* ctx = gCef.create_context(&settings, nullptr);
+  auto* handler = new ContextHandler();
+  InitStatic(handler->handler);
+  handler->handler.on_request_context_initialized =
+      OnRequestContextInitialized;
+  handler->key = key;
+  handler->createdMs = NowMs();
+  cef_request_context_t* ctx =
+      gCef.create_context(&settings, &handler->handler);
   gCef.utf16_clear(&settings.cache_path);
   if (ctx) {
     gContexts[key] = ctx;
   }
   return ctx;
+}
+
+// Creates the store's context if needed; true once CEF finished
+// initializing it.
+bool IsContextReady(NSString* aStore) {
+  if (!ContextFor(aStore)) {
+    return false;
+  }
+  return gReadyContexts.count(ContextKey(aStore)) > 0;
 }
 
 NSArray* CefContextsJson() {
@@ -1760,6 +1817,7 @@ NSDictionary* DoShutdown(NSString* aReason) {
     RelContext(ctx);
   }
   gContexts.clear();
+  gReadyContexts.clear();
   for (int i = 0; i < 10; i++) {
     gInWork = true;
     gCef.do_message_loop_work();
@@ -2076,6 +2134,12 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
 
   NSString* store = nsCocoaUtils::ToNSString(aDataStoreId);
   cef_request_context_t* ctx = ContextFor(store);
+  if (ctx && !gReadyContexts.count(ContextKey(store))) {
+    // CreateBrowserSync would return null: the caller waits for
+    // contextReady(store) first.
+    gStats[@"lastCreateTabError"] = @"request context not initialized yet";
+    return NS_ERROR_NOT_AVAILABLE;
+  }
   bool below = aLayerMode.EqualsLiteral("below");
   WhimsyChromiumHost* host =
       [[WhimsyChromiumHost alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
@@ -2692,6 +2756,20 @@ nsWhimsyChromium::ContextInfo(const nsAString& aDataStoreId, nsAString& aOut) {
              @"rootCachePath" : RootCachePath(),
              @"contexts" : @(gContexts.size()),
            }));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ContextReady(const nsAString& aDataStoreId, bool* aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NS_ENSURE_ARG_POINTER(aOut);
+  *aOut = false;
+  // As createTab: loads CEF on demand.
+  if (!XRE_IsParentProcess() || gfxPlatform::IsHeadless() || !EnsureCef()) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  *aOut = IsContextReady(nsCocoaUtils::ToNSString(aDataStoreId));
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
