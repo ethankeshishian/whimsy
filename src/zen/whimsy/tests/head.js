@@ -205,6 +205,11 @@ add_setup(function whimsySnapshotLeakedPrefs() {
   });
 
   registerCleanupFunction(() => registerCleanupFunction(function whimsyRestoreLeakedPrefs() {
+    // W32: browser.toml keeps the AI hints off; a file that turned them on
+    // for its own tests has them off again from here, so no hint can come up
+    // (and count itself in hints.today) between the clearing below and the
+    // harness's pref check. Its popPrefEnv puts back the same false.
+    Services.prefs.setBoolPref("whimsy.feature.ai-hints", false);
     ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIHints.sys.mjs").WhimsyAIHints._settleForTesting();
     // W23: the chat's ⌘E hint (watchForHint) runs off a timer on the shared
     // window, not torn down per file, so it can fire between a file's true

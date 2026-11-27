@@ -95,8 +95,16 @@ async function closePanel() {
   await hidden;
 }
 
-function pickStyle(value) {
-  styleButton(value).click();
+// The style row shows with the switch, but it has no box until the next
+// layout; a person picks a segment once it's on screen, so wait for that
+// (without forcing a flush) before clicking it.
+async function pickStyle(value) {
+  const button = styleButton(value);
+  await TestUtils.waitForCondition(() => {
+    const { width, height } = window.windowUtils.getBoundsWithoutFlushing(button);
+    return width > 0 && height > 0;
+  }, `The ${value} segment is on screen`);
+  button.click();
 }
 
 // A space switch's own side effects (ZenSpaceManager's #performWorkspaceChange)
@@ -233,16 +241,16 @@ add_task(async function test_switching_restores_exactly_and_dims_under_replace_o
     ok(!panel().hasAttribute("whimsy-match-page-dim"), "Gradient: the pad and swatches aren't dimmed");
     await waitForSwatchesOpacity("1", "...still at full strength");
 
-    pickStyle("blend");
+    await pickStyle("blend");
     await TestUtils.waitForCondition(() => workspace.theme?.matchPageStyle == "blend");
     ok(!panel().hasAttribute("whimsy-match-page-dim"), "Blend: still not dimmed");
 
-    pickStyle("replace");
+    await pickStyle("replace");
     await TestUtils.waitForCondition(() => workspace.theme?.matchPageStyle == "replace");
     ok(panel().hasAttribute("whimsy-match-page-dim"), "Replace: the panel is marked to dim the pad and swatches");
     await waitForSwatchesOpacity("0.4", "The swatches dim to 40%");
 
-    pickStyle("gradient");
+    await pickStyle("gradient");
     await TestUtils.waitForCondition(() => workspace.theme?.matchPageStyle == "gradient");
     ok(!panel().hasAttribute("whimsy-match-page-dim"), "Back to Gradient: the dim clears");
 
@@ -317,7 +325,7 @@ add_task(async function test_replace_paint_output() {
 
     // Blend mixes the same site colour toward the space's own colours, so
     // for a site this far from the space the two styles paint differently.
-    pickStyle("blend");
+    await pickStyle("blend");
     await TestUtils.waitForCondition(() => workspace.theme?.matchPageStyle == "blend");
     await TestUtils.waitForCondition(() => background() != replaced);
     isnot(background(), replaced, "Blend paints a different colour than Replace, for the same site and space");
@@ -334,7 +342,7 @@ add_task(async function test_style_persists_per_space() {
   try {
     toggle().click();
     await TestUtils.waitForCondition(() => home.theme?.matchPage);
-    pickStyle("replace");
+    await pickStyle("replace");
     await TestUtils.waitForCondition(() => home.theme?.matchPageStyle == "replace");
 
     // The picker's own sync happens on popupshowing, so close and reopen
@@ -347,7 +355,7 @@ add_task(async function test_style_persists_per_space() {
 
     toggle().click();
     await TestUtils.waitForCondition(() => other.theme?.matchPage);
-    pickStyle("blend");
+    await pickStyle("blend");
     await TestUtils.waitForCondition(() => other.theme?.matchPageStyle == "blend");
 
     await closePanel();
@@ -440,7 +448,7 @@ add_task(async function test_motion_crossfades_by_default() {
 
     // Switching style while it's on crossfades the same way, including
     // into a linear-gradient (Gradient), which a CSS transition can't.
-    pickStyle("gradient");
+    await pickStyle("gradient");
     await TestUtils.waitForCondition(() => bg.hasAttribute("animating-background"), "Gradient also crossfades in");
     await TestUtils.waitForCondition(() => !bg.hasAttribute("animating-background"));
 
