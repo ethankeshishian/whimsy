@@ -265,6 +265,48 @@ add_setup(function whimsySnapshotWindowHooks() {
   }));
 });
 
+// W32 popup flake: an arrow panel follows its anchor, and Gecko hides it at
+// once when the anchor has no box (nsMenuPopupFrame::CheckForAnchorChange).
+// A file that switches spaces and comes back after the home space's last
+// selected tab closed leaves Zen's hidden empty tab selected
+// (ZenSpaceManager._handleTabSelection picks _emptyTab, display: none,
+// although the harness's own tab is still there). Every later file that
+// anchors a panel or card on gBrowser.selectedTab (the tab volume panel,
+// the history and people cards) then saw it never open. This selects a tab
+// that is really shown, and says when it had to, so a log names the state.
+// Every file starts from it (the setup below); tasks that anchor on the
+// selected tab call it again, after their own earlier tasks.
+async function whimsyShowSelectedTab(win = window, { required = true } = {}) {
+  const gBrowser = win.gBrowser;
+  const shown = tab =>
+    tab && !tab.closing && tab.isConnected && !tab.hasAttribute("zen-empty-tab") && tab.checkVisibility();
+  if (!shown(gBrowser.selectedTab)) {
+    const tab = gBrowser.visibleTabs.find(t => shown(t) && !t.pinned) ?? gBrowser.visibleTabs.find(shown);
+    if (!tab) {
+      if (required) {
+        throw new Error("No shown tab to select: the window has only hidden tabs");
+      }
+      info("No shown tab to select: the window has only hidden tabs");
+      return gBrowser.selectedTab;
+    }
+    info(`The selected tab was hidden (${gBrowser.selectedTab.hasAttribute("zen-empty-tab") ? "Zen's empty tab" : gBrowser.selectedTab.label}); selecting "${tab.label}"`);
+    gBrowser.selectedTab = tab;
+    await TestUtils.waitForCondition(() => gBrowser.selectedTab == tab && shown(tab), "A shown tab is selected");
+  }
+  return gBrowser.selectedTab;
+}
+
+// Panels and cards anchored on the selected tab: a focused window and a
+// selected tab with a box. Returns the tab.
+async function whimsyReadyForTabPopup(win = window) {
+  await SimpleTest.promiseFocus(win);
+  return whimsyShowSelectedTab(win);
+}
+
+add_setup(async function whimsyStartOnAShownTab() {
+  await whimsyShowSelectedTab(window, { required: false });
+});
+
 // Check the actual Gecko context before a privacy assertion can accidentally
 // exercise a normal document. Own the tab even if this check or the task fails.
 function openWhimsyPrivateTab(win = window, options = {}) {

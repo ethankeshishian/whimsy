@@ -688,7 +688,8 @@ add_task(async function fix7_email_alias_button() {
 // fix7/tabs: the People card, loaded (initials, name, handle, bio, stats,
 // actions) and while loading, in light and dark.
 add_task(async function fix7_people_card() {
-  await SimpleTest.promiseFocus(window);
+  // A focused window, and a selected tab with a box to anchor on.
+  const tab = await whimsyReadyForTabPopup();
   const { WhimsyHoverCard } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyHoverCard.sys.mjs");
   const { WhimsyPeople } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyPeople.sys.mjs");
   const card = WhimsyHoverCard.forWindow(window);
@@ -702,7 +703,7 @@ add_task(async function fix7_people_card() {
       await setScheme(dark);
       for (const [name, person] of [["loaded", loaded], ["loading", WhimsyPeople.card(null, url, { loading: true })]]) {
         card.hide();
-        card.show(gBrowser.selectedTab, { person });
+        card.show(tab, { person });
         await TestUtils.waitForCondition(() => card.panel.state == "open");
         await document.l10n.translateFragment(card.panel);
         await settled();
