@@ -30,10 +30,14 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   AsyncShutdown: "resource://gre/modules/AsyncShutdown.sys.mjs",
   DeferredTask: "resource://gre/modules/DeferredTask.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
 });
 
 const DIR_NAME = "whimsy-store";
 const DELAY_MS = 5000;
+// The maintenance tier's flush: a backstop for a write the DeferredTask is
+// still holding when the Mac sleeps or the app is killed.
+const MAINTENANCE_FLUSH_MS = 10 * 60 * 1000;
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 // name → Store
@@ -48,6 +52,11 @@ function start() {
   started = true;
   Services.obs.addObserver(WhimsyStore, "quit-application-granted", true);
   Services.obs.addObserver(WhimsyStore, "idle-daily", true);
+  lazy.WhimsyScheduler.schedule("store-flush", {
+    every: MAINTENANCE_FLUSH_MS,
+    priority: "maintenance",
+    run: () => WhimsyStore.flushAll(),
+  });
   try {
     lazy.AsyncShutdown.profileBeforeChange.addBlocker(
       "WhimsyStore: write every dirty store",

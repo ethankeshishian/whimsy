@@ -102,3 +102,23 @@ add_task(async function shared_data_flushes_coalesce() {
   isnot(third, first, "A later ask is a new flush");
   await third;
 });
+
+add_task(async function maintenance_tier_flushes() {
+  const { WhimsyScheduler } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyScheduler.sys.mjs");
+  const store = open("test-maintenance");
+  await store.load();
+  const job = WhimsyScheduler.stats().jobs.find(j => j.id == "store-flush");
+  ok(job, "Opening a store schedules one flush job");
+  is(job.priority, "maintenance", "in the maintenance tier");
+
+  // Plugged in for the test: maintenance skips in Low Power Mode.
+  const lowPower = WhimsyScheduler._lowPowerTest;
+  WhimsyScheduler._lowPowerTest = false;
+  registerCleanupFunction(() => (WhimsyScheduler._lowPowerTest = lowPower));
+
+  const before = store.writeCount;
+  store.set("at", "maintenance tier");
+  WhimsyScheduler.wake("store-flush");
+  await TestUtils.waitForCondition(() => store.writeCount == before + 1 && !store.dirty, "The job writes the dirty store");
+  Assert.deepEqual(await IOUtils.readJSON(store.path), { at: "maintenance tier" }, "with the change");
+});
