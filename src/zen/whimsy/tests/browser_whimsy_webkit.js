@@ -1890,40 +1890,7 @@ add_webkit_task(async function test_w32_epoch_guard_drops_stale_scripts() {
 // (nsContextMenu), the same rows as a Firefox tab, instead of WebKit's.
 
 async function webkitRightClick(tab, selector) {
-  const r = JSON.parse(
-    await WhimsyWebKit.evaluateInTab(
-      tab,
-      `JSON.stringify((r => ({x: r.left + r.width / 2, y: r.top + r.height / 2}))(document.querySelector(${JSON.stringify(
-        selector
-      )}).getBoundingClientRect()))`
-    )
-  );
-  const b = tab.linkedBrowser.getBoundingClientRect();
-  const x = window.mozInnerScreenX + b.left + r.x;
-  const y = window.mozInnerScreenY + b.top + r.y;
-  const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  for (const [type, button] of [
-    ["mousemove", 0],
-    ["mousedown", 2],
-    ["mouseup", 2],
-  ]) {
-    await new Promise(resolve =>
-      EventUtils.synthesizeNativeMouseEvent(
-        {
-          type,
-          screenX: x,
-          screenY: y,
-          button,
-          win: window,
-          elementOnWidget: document.documentElement,
-        },
-        resolve
-      )
-    );
-  }
-  await shown;
-  return popup;
+  return webkitRightClickAt(tab, `fr.querySelector(${JSON.stringify(selector)})`);
 }
 
 add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() {
@@ -1966,13 +1933,17 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
   try {
     let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
     popup.activateItem(document.getElementById("context-selectall"));
-    await hidden;
+    await within(hidden, 10000, "The menu closed after Select All");
     try {
       await TestUtils.waitForCondition(async () => {
         selection = String(
-          await WhimsyWebKit.evaluateInTab(
-            tab,
-            "JSON.stringify({ s: String(getSelection()).slice(0, 40), a: document.activeElement?.localName || '' })"
+          await within(
+            WhimsyWebKit.evaluateInTab(
+              tab,
+              "JSON.stringify({ s: String(getSelection()).slice(0, 40), a: document.activeElement?.localName || '' })"
+            ),
+            10000,
+            "WebKit reported its selection"
           )
         );
         try {
@@ -1995,7 +1966,7 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
   Assert.equal(gContextMenu.linkURL, gServer.url("/page2"), "The menu has the link's address");
   let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
   popup.hidePopup();
-  await hidden;
+  await within(hidden, 10000, "The link menu closed");
 });
 
 // ---------------------------------------------------------------------------
@@ -2056,7 +2027,9 @@ async function webkitRightClickAt(tab, expr) {
       )
     );
   }
-  await within(shown, 10000, `The menu opened on ${expr}`);
+  await within(shown, 10000, `The menu opened on ${expr}`).catch(e => {
+    throw new Error(`${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"})`);
+  });
   return popup;
 }
 

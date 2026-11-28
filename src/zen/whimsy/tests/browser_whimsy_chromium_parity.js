@@ -802,9 +802,15 @@ async function saveThroughMenu(popup, rowId, leaf) {
   try {
     await activate(popup, rowId);
     try {
+      // Chromium, like Firefox, finishes a download only after macOS has
+      // recorded where the file came from, through Spotlight's server,
+      // which can take seconds to answer. The bytes are already in place,
+      // so the wait covers that, not the transfer.
       await TestUtils.waitForCondition(
         () => added.some(d => d.target.path == target && d.stopped),
-        `${rowId} saved through the engine`
+        `${rowId} saved through the engine`,
+        250,
+        240
       );
     } catch (e) {
       // Where it stopped, in the failure itself (the harness prints only
