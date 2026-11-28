@@ -770,10 +770,27 @@ async function saveThroughMenu(popup, rowId, leaf) {
   await list.addView(view);
   try {
     await activate(popup, rowId);
-    await TestUtils.waitForCondition(
-      () => added.some(d => d.target.path == target && d.stopped),
-      `${rowId} saved through the engine`
-    );
+    try {
+      await TestUtils.waitForCondition(
+        () => added.some(d => d.target.path == target && d.stopped),
+        `${rowId} saved through the engine`
+      );
+    } catch (e) {
+      // Where it stopped: Firefox's downloads, and what Chromium said.
+      info(
+        `Downloads: ${JSON.stringify(
+          added.map(d => ({
+            path: d.target.path,
+            stopped: d.stopped,
+            succeeded: d.succeeded,
+            error: d.error?.message,
+            bytes: d.currentBytes,
+          }))
+        )}; wanted ${target}`
+      );
+      info(`Chromium's download log: ${JSON.stringify(stats().downloadLog)}`);
+      throw e;
+    }
     const download = added.find(d => d.target.path == target);
     Assert.ok(download.succeeded, `${rowId}'s download succeeded`);
     Assert.equal(picked, 1, `${rowId} asked where to save`);
