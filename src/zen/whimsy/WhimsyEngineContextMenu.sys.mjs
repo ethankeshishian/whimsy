@@ -364,6 +364,11 @@ export const WhimsyEngineContextMenu = {
       onPiPVideo: false,
       mediaURL: onImage || onVideo || onAudio ? srcURL : "",
       originalMediaURL: onImage || onVideo || onAudio ? srcURL : "",
+      // nsContextMenu reads `mediaURL || bgImageURL` and then calls string
+      // methods on it, so both must be strings, as ContextMenuChild sends.
+      bgImageURL: "",
+      imageDescURL: "",
+      imageInfo: null,
       onEditable: editable,
       onTextInput: editable,
       onNumeric: false,
@@ -377,6 +382,10 @@ export const WhimsyEngineContextMenu = {
       hasMultipleBGImages: false,
       isDesignMode: false,
       inFrame,
+      inTabBrowser: true,
+      inWebExtBrowser: false,
+      inAboutDevtoolsToolbox: false,
+      isSponsoredLink: false,
       inPDFViewer: false,
       inSrcdocFrame: false,
       inSyntheticDoc: false,

@@ -146,6 +146,13 @@ function gapsResponse(path, request, wav) {
         `o.connect(g).connect(ac.destination); o.start(); };</script></body></html>`,
     };
   }
+  // Before /gate, which is a prefix of it.
+  if (path.startsWith("/gated.png")) {
+    if (/\r\ncookie:[^\r]*gate=1/i.test(request)) {
+      return { type: "image/png", binary: RED_PNG_BYTES };
+    }
+    return { status: "403 Forbidden", type: "text/plain", body: "no cookie" };
+  }
   if (path.startsWith("/gate")) {
     return {
       headers: "Set-Cookie: gate=1; Path=/\r\n",
@@ -153,12 +160,6 @@ function gapsResponse(path, request, wav) {
         `<!doctype html><html><head><meta charset="utf-8"><title>Parity Gate</title></head>` +
         `<body style="margin:0;padding:24px"><img id="gimg" src="/gated.png" width="80" height="80"></body></html>`,
     };
-  }
-  if (path.startsWith("/gated.png")) {
-    if (/\r\ncookie:[^\r]*gate=1/i.test(request)) {
-      return { type: "image/png", binary: RED_PNG_BYTES };
-    }
-    return { status: "403 Forbidden", type: "text/plain", body: "no cookie" };
   }
   return null;
 }
