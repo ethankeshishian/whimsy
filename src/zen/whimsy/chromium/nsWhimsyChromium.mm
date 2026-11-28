@@ -821,8 +821,27 @@ struct ChromiumDownload {
   cef_download_item_callback_t* mCallback = nullptr;  // one reference
   bool mStarted = false;  // the destination is chosen
   bool mCancelled = false;
+  // Cancelled or interrupted before Firefox chose where it goes: told to
+  // Firefox once it answers, so its download doesn't wait forever.
+  NSString* mEndedEarly = nil;  // "cancelled" or "failed"
 };
 std::map<uint32_t, ChromiumDownload> gChromiumDownloads;
+
+// What Chromium said about each download, in order, for stats() and the
+// shutdown report: a stalled Save … As shows where it stopped.
+NSMutableArray* gDownloadLog = nil;
+
+void LogDownload(NSDictionary* aEntry) {
+  if (!gDownloadLog) {
+    gDownloadLog = [[NSMutableArray alloc] init];
+  }
+  NSMutableDictionary* e = [[aEntry mutableCopy] autorelease];
+  e[@"t"] = @(NowMs());
+  [gDownloadLog addObject:e];
+  if ([gDownloadLog count] > 120) {
+    [gDownloadLog removeObjectsInRange:NSMakeRange(0, 40)];
+  }
+}
 
 // Downloads startDownload() asked for, until Chromium names them: the
 // browser, the address, and the tag the destination request carries.
@@ -947,8 +966,28 @@ void AnswerPending(uint32_t aReq, NSDictionary* aAnswer) {
       auto* cb = static_cast<cef_before_download_callback_t*>(p.mCallback);
       NSString* path = aAnswer[@"path"];
       auto it = gChromiumDownloads.find(p.mRequested);
-      if ([path isKindOfClass:[NSString class]] && path.length &&
-          it != gChromiumDownloads.end()) {
+      bool hasPath = [path isKindOfClass:[NSString class]] && path.length;
+      bool hasRecord = it != gChromiumDownloads.end();
+      LogDownload(@{
+        @"dl" : @(p.mRequested),
+        @"event" : @"answer",
+        @"path" : hasPath ? path : @"",
+        @"record" : @(hasRecord),
+        @"endedEarly" : hasRecord && it->second.mEndedEarly
+            ? it->second.mEndedEarly
+            : @"",
+      });
+      if (hasPath && hasRecord && it->second.mEndedEarly) {
+        // Chromium dropped it while Firefox chose: Firefox's download ends
+        // the same way rather than waiting on a callback that won't come.
+        NotifyDownload(it->second.mListener, "download", @{
+          @"dl" : @(p.mRequested),
+          @"state" : it->second.mEndedEarly,
+          @"current" : @0,
+          @"total" : @(-1),
+        });
+        ReleaseDownload(p.mRequested);
+      } else if (hasPath && hasRecord) {
         it->second.mStarted = true;
         CefStr target(path);
         cb->cont(cb, target.get(), 0);
@@ -3016,6 +3055,13 @@ int CEF_CALLBACK OnBeforeDownload(cef_download_handler_t*,
   record.mListener = entry->mListener;
   int64_t total = aItem->get_total_bytes(aItem);
   uint32_t req = AddPending(PendingKind::Download, 0, aCallback, dl);
+  LogDownload(@{
+    @"dl" : @(dl),
+    @"event" : @"destination",
+    @"req" : @(req),
+    @"tag" : tag,
+    @"total" : @(total),
+  });
   NotifyDownload(record.mListener, "download-destination", @{
     @"req" : @(req),
     @"dl" : @(dl),
@@ -3036,18 +3082,43 @@ void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
                                     cef_download_item_callback_t* aCallback) {
   uint32_t dl = aItem ? aItem->get_id(aItem) : 0;
   auto it = gChromiumDownloads.find(dl);
+  if (aItem) {
+    LogDownload(@{
+      @"dl" : @(dl),
+      @"event" : @"updated",
+      @"record" : @(it != gChromiumDownloads.end()),
+      @"started" : @(it != gChromiumDownloads.end() && it->second.mStarted),
+      @"inProgress" : @(aItem->is_in_progress(aItem) != 0),
+      @"complete" : @(aItem->is_complete(aItem) != 0),
+      @"canceled" : @(aItem->is_canceled(aItem) != 0),
+      @"interrupted" : @(aItem->is_interrupted(aItem) != 0),
+      @"interruptReason" :
+          @(static_cast<int>(aItem->get_interrupt_reason(aItem))),
+      @"received" : @(aItem->get_received_bytes(aItem)),
+      @"total" : @(aItem->get_total_bytes(aItem)),
+      @"fullPath" : FromUserFree(aItem->get_full_path(aItem)),
+    });
+  }
   if (!aItem || it == gChromiumDownloads.end()) {
     Rel(aCallback);
     Rel(aItem);
     Rel(aBrowser);
     return;
   }
-  ChromiumDownload& record = it->second;
-  Rel(record.mCallback);
-  record.mCallback = aCallback;
-  if (record.mCancelled && aCallback && !aItem->is_canceled(aItem)) {
+  Rel(it->second.mCallback);
+  it->second.mCallback = aCallback;
+  if (it->second.mCancelled && aCallback && !aItem->is_canceled(aItem)) {
     aCallback->cancel(aCallback);
+    // cancel() can report the cancel through this handler at once, which
+    // releases the record.
+    it = gChromiumDownloads.find(dl);
+    if (it == gChromiumDownloads.end()) {
+      Rel(aItem);
+      Rel(aBrowser);
+      return;
+    }
   }
+  ChromiumDownload& record = it->second;
   if (record.mStarted) {
     NSString* state = nil;
     if (aItem->is_complete(aItem)) {
@@ -3068,7 +3139,11 @@ void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
       ReleaseDownload(dl);
     }
   } else if (aItem->is_canceled(aItem) || aItem->is_interrupted(aItem)) {
-    ReleaseDownload(dl);
+    // Not answered yet: AnswerPending tells Firefox once it has a download
+    // to end. The callback can't cancel anything any more.
+    record.mEndedEarly = aItem->is_canceled(aItem) ? @"cancelled" : @"failed";
+    Rel(record.mCallback);
+    record.mCallback = nullptr;
   }
   Rel(aItem);
   Rel(aBrowser);
@@ -3709,6 +3784,10 @@ NSDictionary* DoShutdown(NSString* aReason) {
   r[@"helpersBefore"] = HelperProcesses();
   r[@"openBrowsersBefore"] = @(gOpenBrowsers);
   r[@"tabsBefore"] = @(gTabs ? gTabs->Length() : 0);
+  // Why a close might not finish: CEF is only pumped below when DoShutdown
+  // isn't running inside a CEF callback.
+  r[@"inWorkAtStart"] = @(gInWork);
+  r[@"inNestAtStart"] = @(gInNest);
   gShuttingDown = true;
   double t0 = NowMs();
   NSInteger doCloseBefore = [gHandlerCalls[@"DoClose"] integerValue];
@@ -3745,11 +3824,46 @@ NSDictionary* DoShutdown(NSString* aReason) {
   // outlive the wait below. DestroyTab doesn't see this because the run
   // loop drains its pool right after it returns. Focus moves off the page
   // first, as DestroyTab does, so the view isn't first responder at all.
+  // Weak references to the views each close waits on: whether they really
+  // deallocate says whether the wait below can end at all.
+  NSHashTable* hostViews = [NSHashTable weakObjectsHashTable];
+  NSHashTable* cefViews = [NSHashTable weakObjectsHashTable];
+  // allObjects retains what it returns, so it is read in its own pool, or
+  // counting would keep the views alive.
+  auto alive = [](NSHashTable* aTable) {
+    NSUInteger n = 0;
+    @autoreleasepool {
+      n = [[aTable allObjects] count];
+    }
+    return @(n);
+  };
+  NSMutableArray* tabViews = [NSMutableArray array];
   @autoreleasepool {
     if (gTabs) {
       for (auto& entry : *gTabs) {
         CancelPendingForTab(entry.mId);
         NSView* child = entry.mChildView;
+        if (entry.mHost) {
+          [hostViews addObject:entry.mHost];
+          NSWindow* window = [entry.mHost window];
+          NSMutableArray* subs = [NSMutableArray array];
+          for (NSView* sub in [entry.mHost subviews]) {
+            [cefViews addObject:sub];
+            [subs addObject:@{
+              @"class" : NSStringFromClass([sub class]),
+              @"retainCount" : @([sub retainCount]),
+            }];
+          }
+          [tabViews addObject:@{
+            @"id" : @(entry.mId),
+            @"hasSuperview" : @([entry.mHost superview] != nil),
+            @"hasWindow" : @(window != nil),
+            @"windowVisible" : @([window isVisible]),
+            @"focused" : @(IsEntryFocused(entry)),
+            @"hostRetainCount" : @([entry.mHost retainCount]),
+            @"subviews" : subs,
+          }];
+        }
         if (child && IsEntryFocused(entry)) {
           [[child window] makeFirstResponder:child];
         }
@@ -3788,9 +3902,17 @@ NSDictionary* DoShutdown(NSString* aReason) {
   // Pump CEF at every turn of the spin, not only when its own timer fires,
   // so the closes finish as soon as Chromium can finish them. Not while
   // DoShutdown runs inside a CEF callback: CEF's pump isn't reentrant.
+  r[@"tabViews"] = tabViews;
+  r[@"hostViewsAliveAfterTeardown"] = alive(hostViews);
+  r[@"cefViewsAliveAfterTeardown"] = alive(cefViews);
   double end = NowMs() + 2000;
-  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns, [end] {
+  int spinPumps = 0;
+  int spinTurns = 0;
+  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns,
+                     [end, &spinPumps, &spinTurns] {
+    spinTurns++;
     if (gOpenBrowsers > 0 && !gInWork && gCef.do_message_loop_work) {
+      spinPumps++;
       gInWork = true;
       gCef.do_message_loop_work();
       gInWork = false;
@@ -3799,6 +3921,15 @@ NSDictionary* DoShutdown(NSString* aReason) {
   });
   r[@"closeBrowsersMs"] = @(NowMs() - t0);
   r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
+  r[@"spinTurns"] = @(spinTurns);
+  r[@"spinPumps"] = @(spinPumps);
+  r[@"hostViewsAliveAfterSpin"] = alive(hostViews);
+  r[@"cefViewsAliveAfterSpin"] = alive(cefViews);
+  if (gDownloadLog.count) {
+    NSUInteger n = std::min<NSUInteger>(gDownloadLog.count, 20);
+    r[@"downloadLog"] = [gDownloadLog
+        subarrayWithRange:NSMakeRange(gDownloadLog.count - n, n)];
+  }
   r[@"doCloseCalls"] =
       @([gHandlerCalls[@"DoClose"] integerValue] - doCloseBefore);
   for (auto& [bid, browser] : gLiveBrowsers) {
@@ -5314,6 +5445,7 @@ nsWhimsyChromium::StatsJson(nsAString& aOut) {
   d[@"helpersSeen"] = HelpersSeenStatus();
   d[@"openBrowsers"] = @(gOpenBrowsers);
   d[@"closedBrowsers"] = @(gClosedBrowsers);
+  d[@"downloadLog"] = gDownloadLog ?: @[];
   d[@"tabs"] = @(gTabs ? gTabs->Length() : 0);
   d[@"pending"] = @(gPending.size());
   d[@"rootCachePath"] = gRootCachePath ?: @"";

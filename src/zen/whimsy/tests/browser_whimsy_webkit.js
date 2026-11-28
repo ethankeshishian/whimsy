@@ -2012,9 +2012,38 @@ function menuRowVisible(id) {
   return !!item && !item.hidden && !item.collapsed;
 }
 
+// A row inside a closed submenu (This Frame's rows, say) has no frame, and
+// activateItem refuses it ("Menu item is hidden"), so the submenus on the
+// way open first, as they would for a person. A failure still closes the
+// menu, so the next test's right-click isn't swallowed by it.
 async function activateMenuRow(popup, id) {
-  const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
-  popup.activateItem(document.getElementById(id));
+  const item = document.getElementById(id);
+  const hidden = BrowserTestUtils.waitForEvent(
+    popup,
+    "popuphidden",
+    false,
+    e => e.target == popup
+  );
+  try {
+    const closed = [];
+    for (let p = item.parentNode; p && p != popup; p = p.parentNode) {
+      if (p.localName == "menupopup" && p.state != "open") {
+        closed.unshift(p);
+      }
+    }
+    for (const sub of closed) {
+      const shown = BrowserTestUtils.waitForEvent(sub, "popupshown");
+      sub.parentNode.openMenu(true);
+      await shown;
+    }
+    popup.activateItem(item);
+  } catch (e) {
+    if (popup.state == "open" || popup.state == "showing") {
+      popup.hidePopup();
+      await hidden;
+    }
+    throw e;
+  }
   await hidden;
 }
 
