@@ -56,3 +56,48 @@ add_task(async function glance_ignores_a_content_supplied_principal() {
   await gZenGlanceManager.closeGlance({ onTabClose: true });
   BrowserTestUtils.removeTab(tab);
 });
+
+// W32 perf (P4): the page hub creates feature actors with getActor(), so
+// each feature's own registration still decides where it may exist. The
+// adult history reader is top-document only: a labelled page framed by
+// another site gets the hub (which runs in every frame) but never the
+// reader, and asking for one there still throws.
+add_task(async function page_hub_keeps_top_only_actors_out_of_frames() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["whimsy.feature.adult-history", true], ["whimsy.adult-history.enabled", true]],
+  });
+  const dir = getRootDirectory(gTestPath).replace("chrome://mochitests/content", "");
+  const host = `https://example.com${dir}whimsy_page_hub_frame.html`;
+  const framed = `https://example.org${dir}whimsy_adult_labelled.html`;
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, host);
+  const browser = tab.linkedBrowser;
+  await SpecialPowers.spawn(browser, [framed], async src => {
+    const frame = content.document.getElementById("frame");
+    const loaded = ContentTaskUtils.waitForEvent(frame, "load");
+    frame.src = src;
+    await loaded;
+  });
+  const frameContext = browser.browsingContext.children[0];
+  ok(frameContext, "The labelled page loaded in a frame");
+  const result = await SpecialPowers.spawn(frameContext, [], () => {
+    const child = content.windowGlobalChild;
+    let threw = false;
+    try {
+      child.getActor("WhimsyAdultHistory");
+    } catch {
+      threw = true;
+    }
+    return {
+      labelled: !!content.document.querySelector('meta[name="rating"]'),
+      hub: !!child.getExistingActor("WhimsyPageHub"),
+      reader: !!child.getExistingActor("WhimsyAdultHistory"),
+      threw,
+    };
+  });
+  ok(result.labelled, "The framed page carries the rating label");
+  ok(result.hub, "The page hub runs in the frame");
+  ok(!result.reader, "The hub created no adult history reader in the frame");
+  ok(result.threw, "and the frame still can't get one");
+  BrowserTestUtils.removeTab(tab);
+  await SpecialPowers.popPrefEnv();
+});

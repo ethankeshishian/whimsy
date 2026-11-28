@@ -412,9 +412,10 @@ add_task(async function settings_look() {
 });
 
 add_task(async function tab_volume_panel() {
-  await SimpleTest.promiseFocus(window); // Panels open only in a focused window.
+  // A focused window, and a selected tab with a box to anchor on.
+  const tab = await whimsyReadyForTabPopup();
   const { WhimsyMedia } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyMedia.sys.mjs");
-  const panel = WhimsyMedia.openVolumePanel(window, gBrowser.selectedTab);
+  const panel = WhimsyMedia.openVolumePanel(window, tab);
   try {
     await TestUtils.waitForCondition(() => panel.state == "open");
     await document.l10n.translateFragment(panel);
@@ -794,12 +795,13 @@ add_task(async function full_shortcut_catalogue() {
 
 // batch hover: the History hover card's text fallback (no saved thumbnail).
 add_task(async function hover_card_history() {
-  await SimpleTest.promiseFocus(window); // Panels open only in a focused window.
+  // A focused window, and a selected tab with a box to anchor on.
+  const tab = await whimsyReadyForTabPopup();
   const { WhimsyHoverCard } = ChromeUtils.importESModule(
     "resource:///modules/whimsy/WhimsyHoverCard.sys.mjs"
   );
   const card = WhimsyHoverCard.forWindow(window);
-  card.show(gBrowser.selectedTab, {
+  card.show(tab, {
     title: "A page you visited last week",
     url: "https://example.com/history",
     emptyImageL10nId: "whimsy-hover-no-preview",

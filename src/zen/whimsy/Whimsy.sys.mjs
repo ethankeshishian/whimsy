@@ -517,6 +517,11 @@ export const Whimsy = {
     }
     this._actorsRegistered = true;
     lazy.WhimsyDarkPages.registerActor();
+    // W32 perf (P4): one page hub hears the load, pointer, focus, and
+    // right-click events of the actors in WhimsyPageHub's ROUTES and creates
+    // each only when it could act; those actors list here only the events
+    // they need once they exist (createActor: false).
+    ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyPageHub.sys.mjs").WhimsyPageHub.register();
     ChromeUtils.registerWindowActor("WhimsyPage", {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyPageParent.sys.mjs" },
       child: {
@@ -586,7 +591,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyPeopleParent.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyPeopleChild.sys.mjs",
-        events: { mouseover: {}, mouseout: {} },
+        // mouseover comes through WhimsyPageHub.
+        events: { mouseout: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*", "file:///*"],
       allFrames: true,
@@ -598,7 +604,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyEmailAliasesParent.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyEmailAliasesChild.sys.mjs",
-        events: { focusin: { capture: true }, pagehide: {} },
+        // focusin comes through WhimsyPageHub.
+        events: { pagehide: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*"],
       allFrames: true,
@@ -610,7 +617,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyTOTPParent.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyTOTPChild.sys.mjs",
-        events: { focusin: { capture: true }, contextmenu: { capture: true }, pagehide: {} },
+        // focusin and contextmenu come through WhimsyPageHub.
+        events: { pagehide: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*"],
       allFrames: true,
@@ -644,7 +652,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyAIPreviewParent.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyAIPreviewChild.sys.mjs",
-        events: { mouseover: {}, mouseout: {}, pagehide: {} },
+        // mouseover comes through WhimsyPageHub.
+        events: { mouseout: { createActor: false }, pagehide: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*"],
       allFrames: true,
@@ -686,7 +695,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyScamCheck.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyScamCheckChild.sys.mjs",
-        events: { pageshow: {}, pagehide: {} },
+        // pageshow comes through WhimsyPageHub.
+        events: { pagehide: { createActor: false } },
       },
       // W23 secfix M7: a login form in a frame (same site or not) is checked too.
       allFrames: true,
@@ -699,10 +709,8 @@ export const Whimsy = {
     // back out of history (WhimsyAdultHistory). Only the fact crosses over.
     ChromeUtils.registerWindowActor("WhimsyAdultHistory", {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyAdultHistory.sys.mjs" },
-      child: {
-        esModuleURI: "resource:///modules/whimsy/WhimsyAdultHistoryChild.sys.mjs",
-        events: { DOMContentLoaded: {}, pageshow: {} },
-      },
+      // DOMContentLoaded and pageshow come through WhimsyPageHub.
+      child: { esModuleURI: "resource:///modules/whimsy/WhimsyAdultHistoryChild.sys.mjs" },
       matches: ["https://*/*", "http://*/*"],
       messageManagerGroups: ["browsers"],
       safeForUntrustedWebProcess: true,
@@ -726,7 +734,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyImageText.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyImageTextChild.sys.mjs",
-        events: { DOMContentLoaded: {}, pageshow: {}, pagehide: {} },
+        // DOMContentLoaded and pageshow come through WhimsyPageHub.
+        events: { pagehide: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*", "file:///*"],
       allFrames: true,
@@ -756,10 +765,8 @@ export const Whimsy = {
     // and draws it on Save.
     ChromeUtils.registerWindowActor("WhimsySvgSave", {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsySvgSave.sys.mjs" },
-      child: {
-        esModuleURI: "resource:///modules/whimsy/WhimsySvgSaveChild.sys.mjs",
-        events: { contextmenu: { capture: true } },
-      },
+      // contextmenu comes through WhimsyPageHub.
+      child: { esModuleURI: "resource:///modules/whimsy/WhimsySvgSaveChild.sys.mjs" },
       matches: ["https://*/*", "http://*/*", "file:///*"],
       allFrames: true,
       messageManagerGroups: ["browsers"],
@@ -837,7 +844,8 @@ export const Whimsy = {
       parent: { esModuleURI: "resource:///modules/whimsy/WhimsyFieldEditor.sys.mjs" },
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyFieldEditorChild.sys.mjs",
-        events: { focusin: { capture: true }, focusout: { capture: true }, pagehide: {} },
+        // focusin and focusout come through WhimsyPageHub.
+        events: { pagehide: { createActor: false } },
       },
       matches: ["https://*/*", "http://*/*"],
       allFrames: true,
