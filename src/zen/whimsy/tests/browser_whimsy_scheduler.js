@@ -26,6 +26,10 @@ const { TabUnloader } = ChromeUtils.importESModule(
   "moz-src:///browser/components/tabbrowser/TabUnloader.sys.mjs"
 );
 
+// Two tasks load nine pages in fresh content processes, which take
+// seconds each to start on a busy machine.
+requestLongerTimeout(2);
+
 const MINUTE = 60 * 1000;
 
 // A scheduler on a fake clock and a fake timer; idle callbacks run at once.
@@ -291,11 +295,14 @@ add_task(async function test_tab_unloader_and_scheduler_agree() {
     if (essential.isConnected && essential.hasAttribute("zen-essential")) {
       gZenPinnedTabManager.removeEssentials(essential);
     }
-    for (const tab of [plain, pinned, essential, typing, front]) {
-      if (tab.isConnected) {
-        BrowserTestUtils.removeTab(tab);
+    for (const tab of [pinned, essential]) {
+      if (tab.isConnected && tab.pinned) {
+        gBrowser.unpinTab(tab);
       }
     }
+    // Every tab the task opened, and any Zen opened for it when the
+    // Essential or the selected tab went away.
+    return whimsyCloseExtraTabs();
   });
   ok(essential.hasAttribute("zen-essential"), "The Essential is an Essential");
 
@@ -373,11 +380,10 @@ add_task(async function test_memory_pressure_discards_lru() {
   const pinned = await open("https://example.net/");
   gBrowser.pinTab(pinned);
   registerCleanupFunction(() => {
-    for (const tab of [oldest, older, pinned]) {
-      if (tab.isConnected) {
-        BrowserTestUtils.removeTab(tab);
-      }
+    if (pinned.isConnected && pinned.pinned) {
+      gBrowser.unpinTab(pinned);
     }
+    return whimsyCloseExtraTabs();
   });
   const now = Date.now();
   pinned.updateLastAccessed(now - 3 * 60 * MINUTE);
