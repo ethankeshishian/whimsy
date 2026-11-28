@@ -1423,7 +1423,11 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
                           userInfo:(id)aUserInfo
                  completionHandler:(void (^)(NSMenu*))aCompletion {
   if (aCompletion) {
-    aCompletion([[[NSMenu alloc] initWithTitle:@""] autorelease]);
+    // No menu at all, rather than an empty one: WebKit then runs no menu
+    // tracking of its own, which a right-click right after Gecko's menu
+    // closed could leave running with nothing to end it (no more right-clicks
+    // reached the page).
+    aCompletion(nil);
   }
   if (!_observing || !aWebView) {
     return;
