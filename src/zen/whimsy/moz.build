@@ -466,6 +466,12 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsySvgSaveChild.sys.mjs",
 ]
 
+# W32 haptics (Elaris item 5): trackpad feedback at stops and landings
+# (haptics/ is the native side).
+EXTRA_JS_MODULES.whimsy += [
+    "WhimsyHaptics.sys.mjs",
+]
+
 XPCOM_MANIFESTS += [
     "components.conf",
 ]
@@ -490,6 +496,7 @@ BROWSER_CHROME_MANIFESTS += [
 # emoji/ (W30) tells dark pages and Boosts which pictures are emoji, so their
 # colours are left alone. engine/ (W32) is the engine tab interface and the
 # window helpers WebKit tabs (webkit/) share with the engines after it.
+# haptics/ (W32) is Force Touch trackpad feedback (NSHapticFeedbackManager).
 DIRS += ["audiotap", "emoji", "equalizer"]
 
 if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
@@ -500,6 +507,7 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
         "calendar",
         "embedding",
         "engine",
+        "haptics",
         "hotkey",
         "passkeys",
         "share",

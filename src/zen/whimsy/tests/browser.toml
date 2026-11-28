@@ -1646,3 +1646,6 @@ support-files = ["head_aievals.js", "aievals/cases.json", "aievals/article_fr.ht
 # W32 P2: panel sheets load on first open (ambient, emoji, find card, minimap, read aloud, dictation, trail, Cook mode), each applied before its panel shows; a new window has none; the mic's rules apply at rest.
 ["browser_whimsy_lazy_sheets.js"]
 support-files = ["whimsy_minimap_long.html"]
+
+# W32 haptics (Elaris item 5): one trackpad tap when a split divider or the sidebar's edge reaches its stop, a dropped tab lands in a folder, or a space switch lands; silent mid-drag and when whimsy.haptics.enabled is off.
+["browser_whimsy_haptics.js"]
