@@ -249,6 +249,7 @@ export const WhimsyEngineContextMenu = {
       editable: !!data?.isEditable,
       misspelled: str(data?.misspelledWord),
       spellLookup: data?.spellLookup,
+      spellLanguage: data?.spellLanguage,
       x: data?.x,
       y: data?.y,
       seq: data?.seq,

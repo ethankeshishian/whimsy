@@ -2015,19 +2015,35 @@ async function webkitRightClickAt(tab, expr) {
   const y = window.mozInnerScreenY + b.top + r.y;
   const popup = document.getElementById("contentAreaContextMenu");
   const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  const { WhimsyEngineContextMenu: menus } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+  );
   const sent = [];
-  for (const [type, button] of [
-    ["mousemove", 0],
-    ["mousedown", 2],
-    ["mouseup", 2],
-  ]) {
-    sent.push([type, Date.now()]);
-    await new Promise(resolve =>
-      EventUtils.synthesizeNativeMouseEvent(
-        { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
-        resolve
-      )
-    );
+  const rightClick = async () => {
+    for (const [type, button] of [
+      ["mousemove", 0],
+      ["mousedown", 2],
+      ["mouseup", 2],
+    ]) {
+      sent.push([type, Date.now()]);
+      await new Promise(resolve =>
+        EventUtils.synthesizeNativeMouseEvent(
+          { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
+          resolve
+        )
+      );
+    }
+  };
+  let since = Date.now();
+  await rightClick();
+  // macOS can swallow a right-click that comes within a few milliseconds of
+  // the last menu closing (no person clicks that fast): WebKit then never
+  // asks for a menu, so click again once.
+  const askedSince = () => menus.lastSteps.some(s => s.step == "asked" && s.at >= since);
+  if (!(await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => true, () => false))) {
+    info(`WebKit didn't ask for a menu at ${expr}; right-clicking again`);
+    since = Date.now();
+    await rightClick();
   }
   const asked = Date.now();
   await within(shown, 10000, `The menu opened on ${expr}`).catch(e => {

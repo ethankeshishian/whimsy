@@ -1523,9 +1523,18 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
           return;
         }
         NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+        // The system's spelling language, not the shared checker's current
+        // one, which a Chromium tab's Languages choice changes for the
+        // whole process.
+        NSString* language = [[checker userPreferredLanguages] firstObject];
+        aInfo[@"spellLanguage"] = @{
+          @"used" : language ?: @"",
+          @"current" : [checker language] ?: @"",
+          @"auto" : @([checker automaticallyIdentifiesLanguages])
+        };
         NSRange bad = [checker checkSpellingOfString:aWord
                                           startingAt:0
-                                            language:nil
+                                            language:language
                                                 wrap:NO
                               inSpellDocumentWithTag:spellTag
                                            wordCount:nullptr];
@@ -1534,7 +1543,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
           aInfo[@"suggestions"] =
               [checker guessesForWordRange:NSMakeRange(0, aWord.length)
                                   inString:aWord
-                                  language:nil
+                                  language:language
                     inSpellDocumentWithTag:spellTag]
                   ?: @[];
         }
