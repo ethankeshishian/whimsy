@@ -74,7 +74,7 @@ const LOW_POWER_CACHE_MS = 5 * 60 * 1000;
 const MAINTENANCE_IDLE_TIMEOUT_MS = 60 * 1000;
 // The sleep module (W32 Elaris E2), used only once something has loaded it
 // (Cu.isESModuleLoaded), so a build without it never imports it.
-const TAB_SLEEP_URL = "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs"; // precheck: ignore-url
+const TAB_SLEEP_URL = "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs";
 
 /** pmset -g output -> whether Low Power Mode is on. */
 export function parsePmset(text) {
