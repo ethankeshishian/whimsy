@@ -147,6 +147,8 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyPageDev.sys.mjs",
     "WhimsyPageDevChild.sys.mjs",
     "WhimsyPageDevParent.sys.mjs",
+    "WhimsyPageHub.sys.mjs",
+    "WhimsyPageHubChild.sys.mjs",
     "WhimsyPageMarkdown.sys.mjs",
     "WhimsyPageParent.sys.mjs",
     "WhimsyPageTint.sys.mjs",
