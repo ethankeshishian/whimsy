@@ -1360,9 +1360,27 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
   //   content-autofill.googleapis.com: AutofillServerCommunication
   // and --disable-background-networking catches the rest (captive portal
   // checks, variations, component and extension updates).
+  //   www.gstatic.com (translate ranker, again): TranslateRankerEnforcement
+  //     loads the same model as TranslateRankerQuery, so both must be off
+  //   www.google.com (search warm-ups): Prewarm (/search/warmup.html in a
+  //     hidden page), HttpDiskCachePrewarming (Google's page and its
+  //     www.gstatic.com subresources into the cache),
+  //     PrewarmServiceWorkerRegistrationForDSE, DeviceBoundSessionsDsePrewarmer
+  //   www.google.com/async/folae (AI Mode eligibility, at every profile's
+  //     start): AimEnabled, AimServerEligibilityEnabled,
+  //     AimServerRequestOnStartupEnabled, AimServerRequestOnIdentityChangeEnabled
+  // Chromium's default search engine is always Google for a user profile
+  // (default_search_provider.enabled only counts as a policy), so each
+  // feature that talks to the default search engine is turned off here, and
+  // the prefs those features also read are seeded before each profile loads
+  // (SeedPrivacyPrefs) as well as set once it has (ApplyPrivacyPrefs).
   NSString* googleOff =
       @"SearchEnginePreconnect2,PreconnectToSearch,NetworkTimeServiceQuerying,"
-      @"TranslateRankerQuery,AutofillServerCommunication";
+      @"TranslateRankerQuery,TranslateRankerEnforcement,"
+      @"AutofillServerCommunication,Prewarm,HttpDiskCachePrewarming,"
+      @"PrewarmServiceWorkerRegistrationForDSE,DeviceBoundSessionsDsePrewarmer,"
+      @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
+      @"AimServerRequestOnIdentityChangeEnabled";
   AppendSwitch(aCmd, @"disable-background-networking");
   AppendSwitch(aCmd, @"disable-domain-reliability");
   AppendSwitch(aCmd, @"disable-component-update");
@@ -1407,34 +1425,107 @@ void CEF_CALLBACK OnScheduleMessagePumpWork(cef_browser_process_handler_t*,
 // Google (the switches are in OnBeforeCommandLineProcessing). Set on the UI
 // thread once the context is initialized, before any tab can use it. Each
 // result lands in statsJson's privacyPrefs[<context>].
-//   www.google.com and google.com (DNS probes): default_search_provider,
-//     alternate_error_pages
-//   translate ranker: translate.enabled
+//   google.com (DNS probes) and gstatic.com (captive portal checks after a
+//     certificate error): alternate_error_pages
+//   translate: translate.enabled
 //   content-autofill.googleapis.com: autofill.*
 //   passwordsleakcheck-pa.googleapis.com: leak detection, credentials service
 //   safebrowsing.googleapis.com: safebrowsing.*
+//   www.google.com (search engine preconnects and search prefetch):
+//     search.suggest_enabled, as the SearchSuggestEnabled policy sets it
+//   www.google.com/async/folae (AI Mode eligibility):
+//     omnibox.ai_mode_settings = 1, as the AIModeSettings policy sets it
+// default_search_provider.enabled stays for a future Chromium that reads it
+// outside policy; today the features in --disable-features do that job.
+// The ints are the values the matching Chrome policies set. An optional
+// pref that this Chromium doesn't register isn't reported (its features are
+// also in --disable-features).
+struct PrivacyPref {
+  const char* name;
+  bool isInt;
+  int intValue;
+  bool optional;
+};
+const PrivacyPref kPrivacyPrefs[] = {
+    {"default_search_provider.enabled", false, 0, false},
+    {"alternate_error_pages.enabled", false, 0, false},
+    {"translate.enabled", false, 0, false},
+    {"autofill.profile_enabled", false, 0, false},
+    {"autofill.credit_card_enabled", false, 0, false},
+    {"profile.password_manager_leak_detection", false, 0, false},
+    {"credentials_enable_service", false, 0, false},
+    {"safebrowsing.enabled", false, 0, false},
+    {"safebrowsing.enhanced", false, 0, false},
+    {"search.suggest_enabled", false, 0, false},
+    {"omnibox.ai_mode_settings", true, 1, true},
+};
+
+// Writes kPrivacyPrefs into the profile's Preferences file before CEF loads
+// the profile, so services that start with the profile (AI Mode eligibility,
+// translate, captive portal checks) already see them; ApplyPrivacyPrefs
+// can only set them once the profile is up. Keeps every other pref in the
+// file.
+void SeedPrivacyPrefs(NSString* aProfileDir) {
+  if (![aProfileDir length]) {
+    return;
+  }
+  NSFileManager* fm = [NSFileManager defaultManager];
+  [fm createDirectoryAtPath:aProfileDir
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:nil];
+  NSString* path = [aProfileDir stringByAppendingPathComponent:@"Preferences"];
+  NSMutableDictionary* root = nil;
+  if (NSData* data = [NSData dataWithContentsOfFile:path]) {
+    id parsed = [NSJSONSerialization
+        JSONObjectWithData:data
+                   options:NSJSONReadingMutableContainers
+                     error:nil];
+    if (![parsed isKindOfClass:[NSMutableDictionary class]]) {
+      // Not ours to rewrite: Chromium resets a broken file itself.
+      return;
+    }
+    root = parsed;
+  } else {
+    root = [NSMutableDictionary dictionary];
+  }
+  for (const PrivacyPref& pref : kPrivacyPrefs) {
+    NSArray* parts =
+        [[NSString stringWithUTF8String:pref.name] componentsSeparatedByString:@"."];
+    NSMutableDictionary* dict = root;
+    for (NSUInteger i = 0; i + 1 < parts.count; i++) {
+      id next = dict[parts[i]];
+      if (![next isKindOfClass:[NSMutableDictionary class]]) {
+        next = [NSMutableDictionary dictionary];
+        dict[parts[i]] = next;
+      }
+      dict = next;
+    }
+    dict[parts.lastObject] =
+        pref.isInt ? (id)@(pref.intValue) : (id)@(pref.intValue != 0);
+  }
+  NSData* out = [NSJSONSerialization dataWithJSONObject:root
+                                                options:0
+                                                  error:nil];
+  if (out) {
+    [out writeToFile:path atomically:YES];
+  }
+}
+
 void ApplyPrivacyPrefs(cef_request_context_t* aCtx, NSString* aKey) {
-  static const char* const kOffPrefs[] = {
-      "default_search_provider.enabled",
-      "alternate_error_pages.enabled",
-      "translate.enabled",
-      "autofill.profile_enabled",
-      "autofill.credit_card_enabled",
-      "profile.password_manager_leak_detection",
-      "credentials_enable_service",
-      "safebrowsing.enabled",
-      "safebrowsing.enhanced",
-  };
   if (!aCtx || !gCef.value_create) {
     return;
   }
   cef_preference_manager_t* prefs = &aCtx->base;
   NSMutableDictionary* results = [NSMutableDictionary dictionary];
-  for (const char* name : kOffPrefs) {
+  for (const PrivacyPref& pref : kPrivacyPrefs) {
+    const char* name = pref.name;
     NSString* nsName = [NSString stringWithUTF8String:name];
     CefStr cefName(nsName);
     if (!prefs->has_preference(prefs, cefName.get())) {
-      results[nsName] = @"missing";
+      if (!pref.optional) {
+        results[nsName] = @"missing";
+      }
       continue;
     }
     cef_value_t* value = gCef.value_create();
@@ -1442,7 +1533,11 @@ void ApplyPrivacyPrefs(cef_request_context_t* aCtx, NSString* aKey) {
       results[nsName] = @"no value";
       continue;
     }
-    value->set_bool(value, 0);
+    if (pref.isInt) {
+      value->set_int(value, pref.intValue);
+    } else {
+      value->set_bool(value, pref.intValue != 0);
+    }
     cef_string_t error = {};
     // set_preference takes the value's reference.
     int ok = prefs->set_preference(prefs, cefName.get(), value, &error);
@@ -2527,6 +2622,7 @@ bool EnsureCef() {
   // --main-bundle-path so both sides use Whimsy's bundle ID.
   NSString* mainBundle = [[NSBundle mainBundle] bundlePath] ?: @"";
   SetCefString(&settings.main_bundle_path, mainBundle);
+  SeedPrivacyPrefs([root stringByAppendingPathComponent:@"global"]);
   SetCefString(&settings.cache_path,
                [root stringByAppendingPathComponent:@"global"]);
   SetCefString(&settings.log_file,
@@ -2672,10 +2768,11 @@ cef_request_context_t* ContextFor(NSString* aStore) {
   settings.size = sizeof(settings);
   settings.persist_session_cookies = 0;
   if (!key.empty() && key != "ephemeral") {
-    SetCefString(&settings.cache_path,
-                 [RootCachePath()
-                     stringByAppendingPathComponent:
-                         [NSString stringWithUTF8String:key.c_str()]]);
+    NSString* dir = [RootCachePath()
+        stringByAppendingPathComponent:[NSString
+                                           stringWithUTF8String:key.c_str()]];
+    SeedPrivacyPrefs(dir);
+    SetCefString(&settings.cache_path, dir);
   }
   auto* handler = new ContextHandler();
   InitStatic(handler->handler);
