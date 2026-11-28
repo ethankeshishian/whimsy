@@ -45,7 +45,9 @@ const BASE = `http://localhost:${server.identity.primaryPort}`;
 const seen = [];
 const reply = { status: 200, models: { data: [] }, chat: null, key: 200 };
 
-function record(request) {
+// Not "record": a top-level function of that name replaces the test
+// harness's own record(), which ok() and is() call.
+function noteRequest(request) {
   let body = null;
   try {
     const stream = request.bodyInputStream;
@@ -61,6 +63,12 @@ function record(request) {
   });
 }
 
+// httpd writes a string's low bytes only, so "\u202e" would arrive as ".".
+// Escaping non-ASCII keeps the characters intact on the wire.
+function asciiJSON(value) {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 function sse(response, chunks) {
   response.setHeader("content-type", "text/event-stream");
   response.write(chunks.map(chunk => `data: ${typeof chunk == "string" ? chunk : JSON.stringify(chunk)}\n\n`).join(""));
@@ -68,7 +76,7 @@ function sse(response, chunks) {
 
 for (const prefix of ["/v1/", "/router/"]) {
   server.registerPrefixHandler(prefix, (request, response) => {
-    record(request);
+    noteRequest(request);
     const path = request.path.slice(prefix.length - 1);
     if (path == "/key") {
       response.setStatusLine(request.httpVersion, reply.key, "x");
@@ -79,7 +87,7 @@ for (const prefix of ["/v1/", "/router/"]) {
     response.setStatusLine(request.httpVersion, reply.status, "x");
     if (path == "/models") {
       response.setHeader("content-type", "application/json");
-      response.write(typeof reply.models == "string" ? reply.models : JSON.stringify(reply.models));
+      response.write(typeof reply.models == "string" ? reply.models : asciiJSON(reply.models));
       return;
     }
     if (path == "/chat/completions") {
@@ -97,7 +105,7 @@ for (const prefix of ["/v1/", "/router/"]) {
 }
 // A redirect that would take a request off this Mac.
 server.registerPathHandler("/moved/v1/models", (request, response) => {
-  record(request);
+  noteRequest(request);
   response.setStatusLine(request.httpVersion, 302, "Found");
   response.setHeader("location", "http://example.invalid/v1/models");
 });
