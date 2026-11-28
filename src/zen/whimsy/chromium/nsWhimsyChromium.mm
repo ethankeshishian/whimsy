@@ -3358,7 +3358,8 @@ cef_frame_t* MainFrameOf(TabEntry* aEntry) {
 // tab unloader. CEF names no process for a browser, and its frame
 // identifiers are only documented as unique, so a match is accepted only
 // when two independent sources agree:
-//  - the main frame's identifier reads "<child id>-<token>" and exactly one
+//  - the main frame's identifier reads "<child id>-<token>", the child id
+//    in uppercase hex (CEF's frame_util prints it with %X), and exactly one
 //    renderer helper was launched with that --renderer-client-id, or
 //  - Chromium's task manager reports the tab's memory, and exactly one
 //    renderer helper's footprint is that close to it.
@@ -3370,12 +3371,18 @@ int ChildIdFromFrameIdentifier(NSString* aIdentifier) {
     return 0;
   }
   NSString* head = [aIdentifier substringToIndex:dash.location];
-  NSCharacterSet* nonDigits =
-      [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-  if ([head rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+  NSCharacterSet* nonHex =
+      [[NSCharacterSet characterSetWithCharactersInString:@"0123456789ABCDEFabcdef"]
+          invertedSet];
+  if (head.length > 7 ||
+      [head rangeOfCharacterFromSet:nonHex].location != NSNotFound) {
     return 0;
   }
-  return [head intValue];
+  unsigned int childId = 0;
+  if (![[NSScanner scannerWithString:head] scanHexInt:&childId]) {
+    return 0;
+  }
+  return int(childId);
 }
 
 struct RendererHelper {
