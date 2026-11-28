@@ -626,7 +626,9 @@ add_task(async function test_vpn_page_navigation_asks() {
 
 // A held form submission goes again as it was (method, body, and type):
 // in Chromium on Continue, in Firefox on Open in Firefox. One Chromium
-// can't send again (to another origin) isn't held; the next GET asks.
+// can't send again (to another origin) still asks: Continue saves the
+// answer and leaves the form where it is, and Open in Firefox opens the
+// form's page in Firefox.
 add_task(async function test_vpn_held_form_keeps_its_body() {
   if (!requireChromium()) {
     return;
@@ -635,7 +637,7 @@ add_task(async function test_vpn_held_form_keeps_its_body() {
   const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
   const other = startLocalServer();
   const posted = "POST a=x+y%26z";
-  let tab, second, third;
+  let tab, second, third, fourth;
   try {
     // Continue: Chromium posts it, with its body.
     tab = await openChromiumTab("/form", "UI Form");
@@ -668,17 +670,41 @@ add_task(async function test_vpn_held_form_keeps_its_body() {
     );
     closeToasts();
 
-    // To another origin: LoadRequest can't send it again, so it isn't held.
+    // To another origin: LoadRequest can't send it again, so it's stopped
+    // and asked about. Continue saves the answer and stays on the form.
+    const otherForm = `/form?to=${encodeURIComponent(other.url("/submit"))}`;
     Services.prefs.setStringPref(VPN_PREF, "continue");
-    third = await openChromiumTab(`/form?to=${encodeURIComponent(other.url("/submit"))}`, "UI Form");
+    third = await openChromiumTab(otherForm, "UI Form");
     const thirdState = WhimsyEngineTabs.stateOf(third);
     Services.prefs.setStringPref(VPN_PREF, "ask");
     await evalIn(third, "document.getElementById('f').submit(); 'sent'");
-    await TestUtils.waitForCondition(() => thirdState.title == "UI Posted" && !thirdState.loading, "it goes through");
+    await TestUtils.waitForCondition(() => vpnCard(third), "the submission to another origin asks");
+    Assert.equal(thirdState.title, "UI Form", "and waits on the form");
+    vpnCard(third).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => !vpnCard(third), "the card goes");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "continue", "the answer is saved");
+    await new Promise(r => setTimeout(r, 500));
+    Assert.equal(thirdState.title, "UI Form", "and the page stays on the form");
+    // With the gate open, submitting again goes through as it was.
+    await evalIn(third, "document.getElementById('f').submit(); 'sent'");
+    await TestUtils.waitForCondition(() => thirdState.title == "UI Posted" && !thirdState.loading, "submitting again sends it");
     Assert.ok(!vpnCard(third), "without a question");
-    Assert.equal(await evalIn(third, "document.getElementById('got').textContent"), posted, "as it was");
-    await evalIn(third, `location.href = ${JSON.stringify(gServer.url("/one"))}; 'went'`);
-    await TestUtils.waitForCondition(() => vpnCard(third), "and the next GET asks");
+    Assert.equal(await evalIn(third, "document.getElementById('got').textContent"), posted, "as a POST");
+
+    // Open in Firefox opens the form's page in Firefox, with the toast.
+    Services.prefs.setStringPref(VPN_PREF, "continue");
+    fourth = await openChromiumTab(otherForm, "UI Form");
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    const formURL = gServer.url(otherForm);
+    const opened = BrowserTestUtils.browserLoaded(fourth.linkedBrowser, false, formURL);
+    await evalIn(fourth, "document.getElementById('f').submit(); 'sent'");
+    await TestUtils.waitForCondition(() => vpnCard(fourth), "it asks again");
+    vpnCard(fourth).querySelector("#whimsy-chromium-vpn-firefox").click();
+    await opened;
+    Assert.ok(!WhimsyEngineTabs.stateOf(fourth), "the tab went to Firefox");
+    Assert.equal(fourth.linkedBrowser.currentURI.spec, formURL, "on the form's page");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "firefox", "the answer is saved");
+    await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length == 1, "with the toast");
   } finally {
     restore();
     closeToasts();
@@ -687,6 +713,7 @@ add_task(async function test_vpn_held_form_keeps_its_body() {
     await removeTab(tab);
     await removeTab(second);
     await removeTab(third);
+    await removeTab(fourth);
   }
 });
 
@@ -721,7 +748,8 @@ add_task(async function test_vpn_held_history_step() {
     await TestUtils.waitForCondition(() => state.title == "UI Two" && !state.loading, "Continue goes forward");
     Assert.equal(await evalIn(tab, "history.length"), 2, "with no new entry");
 
-    // Two steps back: not one Chromium can replay, so it isn't held.
+    // Two steps back: its direction can't be told from one step, so it's
+    // stopped and asked about; Continue saves the answer and stays.
     await WhimsyEngineTabs.loadURLInTab(tab, gServer.url("/one?again"));
     await TestUtils.waitForCondition(
       async () => (await evalIn(tab, "location.search")) == "?again" && !state.loading,
@@ -729,9 +757,15 @@ add_task(async function test_vpn_held_history_step() {
     );
     Services.prefs.setStringPref(VPN_PREF, "ask");
     await evalIn(tab, "history.go(-2); 'went'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "two steps back ask");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => !vpnCard(tab), "the card goes");
+    await new Promise(r => setTimeout(r, 500));
+    Assert.equal(await evalIn(tab, "location.search"), "?again", "the page stays where it is");
+    await evalIn(tab, "history.go(-2); 'went'");
     await TestUtils.waitForCondition(
       async () => (await evalIn(tab, "location.pathname + location.search")) == "/one" && !state.loading,
-      "two steps back go through"
+      "with the gate open, two steps back go through"
     );
     Assert.ok(!vpnCard(tab), "without a question");
     Assert.equal(await evalIn(tab, "history.length"), 3, "in the same history");

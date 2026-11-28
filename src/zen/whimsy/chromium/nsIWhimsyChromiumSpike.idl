@@ -81,8 +81,9 @@ interface nsIWhimsyChromiumSpike : nsISupports
   // ({url, kind, gesture, token?}) so Gecko can ask before it skips the
   // VPN. kind "load" is a GET Gecko loads again by URL; "post" (with
   // method, body as base64, and contentType), "back", and "forward" are
-  // held with their token for replayNavigation. One that can't be replayed
-  // as it was isn't held.
+  // held with their token for replayNavigation. "stay" is one that can't
+  // be replayed as it was: it's stopped and asked about, and the page stays
+  // where it is.
   void setNavigationGate(in uint32_t aId, in boolean aGate);
 
   // Sends the held navigation aToken in tab aId as it was: the form

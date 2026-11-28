@@ -381,6 +381,11 @@ export const WhimsyChromiumPrompts = {
         await lazy.WhimsyEngineTabs.loadURLInTab(tab, uri.spec, { waitForLoad: false });
         return;
       }
+      if (kind == "stay") {
+        // Not one Chromium can send again as it was. The saved answer opens
+        // the gate; the page stays where it is for the person to try again.
+        return;
+      }
       // A form submission goes again with its method, body, and headers; a
       // step back or forward goes back or forward in the tab's history.
       lazy.WhimsyChromiumNotifications.seed(tab, uri);
@@ -390,8 +395,9 @@ export const WhimsyChromiumPrompts = {
         console.error("WhimsyChromiumPrompts: replay", e);
       }
     } else if (vpn == "firefox") {
+      // "stay" opens the page the tab is on, since its step can't be redone.
       await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", {
-        url: uri.spec,
+        url: kind == "stay" ? state.url || uri.spec : uri.spec,
         postData: kind == "post" ? this._postStream(info) : null,
       });
     }

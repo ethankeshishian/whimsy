@@ -2527,17 +2527,23 @@ int CEF_CALLBACK OnBeforeBrowse(cef_request_handler_t*,
             FromUserFree(aRequest->get_method(aRequest)).uppercaseString;
         const int transition = int(aRequest->get_transition_type(aRequest));
         HeldNav held;
-        bool hold = true;
         if (transition & TT_FORWARD_BACK_FLAG) {
           held.mKind = HistoryStep(aBrowser, url);
           held.mURL = UTF8Of(url);
-          hold = !held.mKind.empty();
         } else if (method.length && ![method isEqualToString:@"GET"]) {
-          hold = HoldPost(aFrame, aRequest, url, method, held);
+          if (!HoldPost(aFrame, aRequest, url, method, held)) {
+            held = HeldNav();
+          }
         } else {
           held.mKind = "load";
         }
-        if (hold) {
+        // One that can't be sent again as it was (a step whose direction
+        // can't be told, or a form submission LoadRequest can't repeat) is
+        // still stopped and asked about: "stay" leaves the page where it is.
+        if (held.mKind.empty()) {
+          held.mKind = "stay";
+        }
+        {
           cancel = 1;
           NSMutableDictionary* detail = [NSMutableDictionary
               dictionaryWithDictionary:@{
@@ -2545,7 +2551,7 @@ int CEF_CALLBACK OnBeforeBrowse(cef_request_handler_t*,
                 @"kind" : @(held.mKind.c_str()),
                 @"gesture" : @(aUserGesture != 0)
               }];
-          if (held.mKind == "load") {
+          if (held.mKind == "load" || held.mKind == "stay") {
             HeldNavs().erase(entry->mId);
           } else {
             held.mToken = gNextHeldToken++;
