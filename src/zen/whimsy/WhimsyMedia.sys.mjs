@@ -25,6 +25,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyVideoSpeed: "resource:///modules/whimsy/WhimsyVideoSpeed.sys.mjs",
   WhimsySurface: "resource:///modules/whimsy/WhimsySurface.sys.mjs",
   WhimsyPanels: "resource:///modules/whimsy/WhimsyPanels.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 const MUTE_FEATURE_PREF = "whimsy.feature.background-mute";
@@ -41,6 +42,7 @@ const USER_UNMUTED = Symbol("whimsyUserUnmuted");
 // permission on the site (its base domain, all spaces and containers;
 // private windows keep their own, forgotten when they close).
 const SITE_FEATURE_PREF = "whimsy.feature.mute-site";
+const AUDIO_ICON_PREF = "whimsy.feature.arc-audio-icon";
 const SITE_PERMISSION = "whimsy-muted";
 const SITE_REASON = "whimsy-site";
 const SITE_MENU_ID = "context_whimsyMuteSite";
@@ -174,12 +176,15 @@ export const WhimsyMedia = {
     this.initTabVolume(win);
     this.initPlaybackSpeed(win);
     this.initSpeakerNames(win);
-    win.gBrowser.tabContainer.addEventListener("TabSelect", event => {
-      try {
-        this.snapBackPip(event.target);
-      } catch (e) {
-        console.error("Whimsy: PiP snap back", e);
-      }
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["TabSelect"],
+      handler: event => {
+        try {
+          this.snapBackPip(event.target);
+        } catch (e) {
+          console.error("Whimsy: PiP snap back", e);
+        }
+      },
     });
   },
 
@@ -189,9 +194,26 @@ export const WhimsyMedia = {
   // all the time ("Mute tab" / "Unmute tab"), not only in the hover
   // tooltip Firefox fills in.
   initSpeakerNames(win) {
+    // W32 perf (F3): the two names are formatted once per window (again
+    // after a language change), not on every sound change.
+    const labels = new Map();
+    const label = id => {
+      let promise = labels.get(id);
+      if (!promise) {
+        promise = win.document.l10n.formatValue(id);
+        labels.set(id, promise);
+        promise.catch(() => labels.delete(id));
+      }
+      return promise;
+    };
+    const localesChanged = () => labels.clear();
+    Services.obs.addObserver(localesChanged, "intl:app-locales-changed");
+    win.addEventListener("unload", () => Services.obs.removeObserver(localesChanged, "intl:app-locales-changed"), {
+      once: true,
+    });
     const name = tab => {
       const button = tab.audioButton;
-      if (!button || !Services.prefs.getBoolPref("whimsy.feature.arc-audio-icon", true)) {
+      if (!button || !Services.prefs.getBoolPref(AUDIO_ICON_PREF, true)) {
         return;
       }
       // On moz-button's inner <button>: setting the host's mapped aria-label
@@ -207,25 +229,26 @@ export const WhimsyMedia = {
         return;
       }
       const id = tab.hasAttribute("muted") ? "whimsy-tab-audio-unmute" : "whimsy-tab-audio-mute";
-      win.document.l10n
-        .formatValue(id)
-        .then(label => label && inner.setAttribute("aria-label", label))
+      label(id)
+        .then(text => text && inner.setAttribute("aria-label", text))
         .catch(e => console.error("Whimsy: speaker name", e));
     };
-    win.gBrowser.tabContainer.addEventListener("TabAttrModified", event => {
-      if (event.detail?.changed?.some(attr => attr == "soundplaying" || attr == "muted")) {
-        // After moz-button's own update for this change has rendered.
-        const tab = event.target;
-        Promise.resolve(tab.audioButton?.updateComplete)
-          .then(() => name(tab))
-          .catch(e => console.error("Whimsy: speaker name", e));
-      }
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["TabAttrModified"],
+      pref: AUDIO_ICON_PREF,
+      handler: event => {
+        if (event.detail?.changed?.some(attr => attr == "soundplaying" || attr == "muted")) {
+          // After moz-button's own update for this change has rendered.
+          const tab = event.target;
+          Promise.resolve(tab.audioButton?.updateComplete)
+            .then(() => name(tab))
+            .catch(e => console.error("Whimsy: speaker name", e));
+        }
+      },
     });
   },
 
   initBackgroundMute(win) {
-    const { gBrowser } = win;
-    const container = gBrowser.tabContainer;
     const update = () => {
       try {
         this.applyBackgroundMute(win);
@@ -234,7 +257,7 @@ export const WhimsyMedia = {
       }
     };
     let recheck = null;
-    container.addEventListener("TabSelect", event => {
+    lazy.WhimsyTabEvents.on(win, { events: ["TabSelect"], handler: event => {
       const browser = event.target.linkedBrowser;
       this.cancelAutoPip(browser);
       if (this._autoPipSkipped.has(browser)) {
@@ -250,8 +273,8 @@ export const WhimsyMedia = {
       update();
       win.clearTimeout(recheck);
       recheck = win.setTimeout(update, RECHECK_MS);
-    });
-    container.addEventListener("TabAttrModified", event => {
+    } });
+    lazy.WhimsyTabEvents.on(win, { events: ["TabAttrModified"], handler: event => {
       const changed = event.detail?.changed ?? [];
       if (changed.includes("muted") && !this._muting) {
         const tab = event.target;
@@ -266,7 +289,7 @@ export const WhimsyMedia = {
       ) {
         update();
       }
-    });
+    } });
     const observer = () => update();
     Services.prefs.addObserver(MUTE_PREF, observer);
     Services.prefs.addObserver(MUTE_FEATURE_PREF, observer);
@@ -498,13 +521,14 @@ export const WhimsyMedia = {
         { l10nId: "whimsy-action-unmute-site", isAvailable: w => this.muteSiteEnabled && siteMuted(w) === true },
       ],
     });
-    const { gBrowser, document } = win;
-    gBrowser.addTabsProgressListener({
-      onLocationChange: (browser, webProgress, request, location, flags) => {
-        if (!webProgress.isTopLevel || flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) {
-          return;
-        }
-        const tab = gBrowser.getTabForBrowser(browser);
+    const { document } = win;
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      newDocument: true,
+      pref: SITE_FEATURE_PREF,
+      handler: info => {
+        const tab = info.tab;
         if (tab) {
           this.applySiteMute(tab);
         }

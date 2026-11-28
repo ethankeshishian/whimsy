@@ -16,6 +16,7 @@
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.site-user-agent";
@@ -61,6 +62,9 @@ function writeSites(sites) {
 // when the last private tab closes.
 const privateSites = new Map();
 let watchingPrivate = false;
+// Browsing contexts whose user agent Whimsy set, so a navigation clears only
+// Whimsy's own choice (Responsive Design Mode sets one too).
+const applied = new WeakSet();
 
 function watchPrivateEnd() {
   if (watchingPrivate) {
@@ -90,6 +94,15 @@ function entryFor(host, opts = {}) {
   }
   const sites = readSites();
   return sites[profileKey]?.[host] ?? null;
+}
+
+// Whether any profile (or, for a private tab, the private session) has a
+// choice for `host`.
+function hasAnyRule(host, isPrivate) {
+  if (isPrivate && privateSites.has(host)) {
+    return privateSites.get(host) != null;
+  }
+  return Object.values(readSites()).some(sites => sites?.[host]);
 }
 
 export const WhimsyUserAgent = {
@@ -166,23 +179,49 @@ export const WhimsyUserAgent = {
     }
   },
 
+  // Each new top-level page in a tab gets its site's user agent. W32 perf:
+  // through the window's one tab progress listener (WhimsyTabEvents), new
+  // documents only (a same-document change keeps its host). The listener
+  // this replaced took the tabs listener's first argument (the <browser>)
+  // for the web progress, so it never applied anything; it does now.
   initWindow(win) {
-    const listener = {
-      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
-      onLocationChange: (progress, request, location, flags) => {
-        if (!this.enabled || !progress.isTopLevel) {
-          return;
-        }
-        const bc = progress.browsingContext;
-        const attrs = bc?.top?.originAttributes ?? {};
-        const isPrivate = (attrs.privateBrowsingId || 0) > 0;
-        const userContextId = attrs.userContextId || 0;
-        const profileKey = lazy.WhimsyProfiles.keyFor(userContextId);
-        this.applyTo(bc, location?.asciiHost, { isPrivate, profileKey });
-      },
-    };
-    win.gBrowser.addTabsProgressListener?.(listener) ?? win.gBrowser.addProgressListener(listener);
-    win._whimsyUserAgentListener = listener;
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      newDocument: true,
+      pref: FEATURE_PREF,
+      handler: ({ webProgress, location }) => this.onNewPage(webProgress?.browsingContext, location),
+    });
+  },
+
+  onNewPage(bc, location) {
+    if (!bc) {
+      return;
+    }
+    let host = "";
+    try {
+      host = location?.asciiHost ?? "";
+    } catch (e) {
+      // No host (about:, data:, file:).
+    }
+    const attrs = bc.top?.originAttributes ?? {};
+    const isPrivate = (attrs.privateBrowsingId || 0) > 0;
+    const popover = !!bc.top?.embedderElement?._whimsySidePanelUA;
+    // Every page load in every tab comes through here: a host no profile has
+    // a rule for, in a tab Whimsy never set, is done before the profile key
+    // is looked up (that lookup can create a sync id for the container).
+    if (!popover && !applied.has(bc) && !(host && hasAnyRule(host, isPrivate))) {
+      return;
+    }
+    const profileKey = lazy.WhimsyProfiles.keyFor(attrs.userContextId || 0);
+    const options = { isPrivate, profileKey };
+    const ours = popover || (!!host && !!this.uaFor(host, options));
+    // Nothing to set and nothing of Whimsy's to clear: someone else's user
+    // agent (Responsive Design Mode) stays.
+    if (!ours && !applied.has(bc)) {
+      return;
+    }
+    this.applyTo(bc, host, options);
   },
 
   applyTo(browsingContext, host, options = null) {
@@ -203,6 +242,11 @@ export const WhimsyUserAgent = {
     const current = browsingContext.customUserAgent || "";
     if ((ua || "") != current) {
       browsingContext.customUserAgent = ua || "";
+    }
+    if (ua) {
+      applied.add(browsingContext);
+    } else {
+      applied.delete(browsingContext);
     }
   },
 

@@ -23,6 +23,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyMedia: "resource:///modules/whimsy/WhimsyMedia.sys.mjs",
   WhimsyCaptureCard: "resource:///modules/whimsy/WhimsyCaptureCard.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
+  WhimsyNetObserver: "resource:///modules/whimsy/WhimsyNetObserver.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
   saveCapture: "resource:///modules/whimsy/WhimsyFilesSection.sys.mjs",
   WhimsyRedact: "resource:///modules/whimsy/WhimsyRedactParent.sys.mjs",
 });
@@ -423,14 +425,17 @@ export const WhimsyPage = {
         this.updateEditMenu(win);
       }
     });
-    gBrowser.tabContainer.addEventListener("TabSelect", () => this.updateEditBar(win));
-    gBrowser.tabContainer.addEventListener("TabClose", event => {
-      const browser = event.target.linkedBrowser;
-      if (browser?.whimsyEditing) {
-        this.actorFor(browser)?.sendQuery("Whimsy:SetEditable", { on: false }).catch(() => {});
-        browser.whimsyEditing = false;
-        this.updateEditBar(win);
-      }
+    lazy.WhimsyTabEvents.on(win, { events: ["TabSelect"], handler: () => this.updateEditBar(win) });
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["TabClose"],
+      handler: event => {
+        const browser = event.target.linkedBrowser;
+        if (browser?.whimsyEditing) {
+          this.actorFor(browser)?.sendQuery("Whimsy:SetEditable", { on: false }).catch(() => {});
+          browser.whimsyEditing = false;
+          this.updateEditBar(win);
+        }
+      },
     });
     win.addEventListener("keydown", event => {
       if (!gBrowser.selectedBrowser?.whimsyEditing || event.isComposing) {
@@ -443,9 +448,12 @@ export const WhimsyPage = {
         this.toggleEditing(win, false, save);
       }
     }, true);
-    gBrowser.addTabsProgressListener({
-      onLocationChange: (browser, webProgress, request, location, flags) => {
-        if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) && browser.whimsyEditing) {
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      newDocument: true,
+      handler: ({ browser }) => {
+        if (browser.whimsyEditing) {
           browser.whimsyEditing = false;
           this.updateEditBar(win);
         }
@@ -597,14 +605,13 @@ export const WhimsyPage = {
         { l10nId: "whimsy-action-disallow-copy", isAvailable: w => available(w, true) },
       ],
     });
-    win.gBrowser.addTabsProgressListener({
-      onLocationChange: (browser, webProgress, request, location, flags) => {
-        if (
-          webProgress.isTopLevel &&
-          !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) &&
-          this.allowCopyEnabled &&
-          this.copyAllowed(browser)
-        ) {
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      newDocument: true,
+      pref: COPY_FEATURE_PREF,
+      handler: ({ browser }) => {
+        if (this.copyAllowed(browser)) {
           lazy.WhimsyMedia.sendToFrames(browser, "Whimsy:AllowCopy", { on: true });
         }
       },
@@ -697,28 +704,33 @@ export const WhimsyPage = {
     return uri.spec;
   },
 
-  // Remembers each top-level page's HTTP status on its <browser>.
+  // Remembers each top-level page's HTTP status on its <browser>, while
+  // the archive offer is on (W32 perf G3: through Whimsy's one HTTP
+  // observer, top-level documents only).
   observeHttpStatus() {
     if (this._httpObserver) {
       return;
     }
-    this._httpObserver = subject => {
-      try {
-        const channel = subject.QueryInterface(Ci.nsIHttpChannel);
-        if (!channel.isMainDocumentChannel) {
-          return;
+    this._httpObserver = lazy.WhimsyNetObserver.on({
+      topics: ["http-on-examine-response", "http-on-examine-cached-response"],
+      documentOnly: true,
+      prefs: [ARCHIVE_FEATURE_PREF],
+      active: () => this.archiveEnabled,
+      handler: ({ channel }) => {
+        try {
+          if (!channel.isMainDocumentChannel) {
+            return;
+          }
+          const context = channel.loadInfo?.browsingContext;
+          const browser = context && !context.parent ? context.embedderElement : null;
+          if (browser) {
+            browser.whimsyHttpStatus = { spec: channel.URI.spec, status: channel.responseStatus };
+          }
+        } catch (e) {
+          // Not an HTTP channel with a response.
         }
-        const context = channel.loadInfo?.browsingContext;
-        const browser = context && !context.parent ? context.embedderElement : null;
-        if (browser) {
-          browser.whimsyHttpStatus = { spec: channel.URI.spec, status: channel.responseStatus };
-        }
-      } catch (e) {
-        // Not an HTTP channel with a response.
-      }
-    };
-    Services.obs.addObserver(this._httpObserver, "http-on-examine-response");
-    Services.obs.addObserver(this._httpObserver, "http-on-examine-cached-response");
+      },
+    });
   },
 
   initArchive(win) {
@@ -734,10 +746,12 @@ export const WhimsyPage = {
       return;
     }
     this.observeHttpStatus();
-    win.gBrowser.addTabsProgressListener({
-      onStateChange: (browser, webProgress, request, flags) => {
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["StateChange"],
+      topLevel: true,
+      handler: ({ browser, stateFlags }) => {
         const done = Ci.nsIWebProgressListener.STATE_STOP | Ci.nsIWebProgressListener.STATE_IS_WINDOW;
-        if ((flags & done) != done || !webProgress.isTopLevel) {
+        if ((stateFlags & done) != done) {
           return;
         }
         // In the parent the request is a stand-in; the status comes from
@@ -747,11 +761,12 @@ export const WhimsyPage = {
           this.offerArchive(win, browser, browser.currentURI);
         }
       },
-      onLocationChange: (browser, webProgress, request, location, flags) => {
-        if (!webProgress.isTopLevel) {
-          return;
-        }
-        if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+    });
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      handler: ({ browser, location, sameDocument, isErrorPage }) => {
+        if (!sameDocument) {
           // The offer toast goes by itself (it belongs to the tab); a new
           // address may be offered again.
           archivePending.delete(browser);
@@ -759,7 +774,7 @@ export const WhimsyPage = {
             archiveOffered.delete(browser);
           }
         }
-        if (flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE) {
+        if (isErrorPage) {
           const error = /[?&]e=([^&]+)/.exec(browser.documentURI?.spec ?? "")?.[1];
           if (ARCHIVE_ERRORS.has(error)) {
             this.offerArchive(win, browser, location);
@@ -768,13 +783,16 @@ export const WhimsyPage = {
       },
     });
     // A tab that died in the background offers when you go to it.
-    win.gBrowser.tabContainer.addEventListener("TabSelect", () => {
-      const browser = win.gBrowser.selectedBrowser;
-      const uri = archivePending.get(browser);
-      if (uri) {
-        archivePending.delete(browser);
-        this.offerArchive(win, browser, uri);
-      }
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["TabSelect"],
+      handler: () => {
+        const browser = win.gBrowser.selectedBrowser;
+        const uri = archivePending.get(browser);
+        if (uri) {
+          archivePending.delete(browser);
+          this.offerArchive(win, browser, uri);
+        }
+      },
     });
   },
 
@@ -1097,7 +1115,7 @@ export const WhimsyPage = {
     }
     const update = () => this.updateReadingTime(win).catch(e => console.error("Whimsy: reading time", e));
     new win.MutationObserver(update).observe(button, { attributes: true, attributeFilter: ["hidden", "readeractive"] });
-    win.gBrowser.tabContainer.addEventListener("TabSelect", update);
+    lazy.WhimsyTabEvents.on(win, { events: ["TabSelect"], handler: update });
     const observer = () => update();
     Services.prefs.addObserver(TIME_PREF, observer);
     win.addEventListener("unload", () => Services.prefs.removeObserver(TIME_PREF, observer), { once: true });

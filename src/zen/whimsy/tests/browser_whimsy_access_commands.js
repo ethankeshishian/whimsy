@@ -80,7 +80,21 @@ add_task(async function test_a_shortcut_can_be_assigned() {
     // can hold the OS focus; the key then did nothing).
     await SimpleTest.promiseFocus(window);
     EventUtils.synthesizeKey("y", { accelKey: true, altKey: true, shiftKey: true });
-    await TestUtils.waitForCondition(() => Services.prefs.getIntPref("whimsy.ui-zoom") == 110, "The shortcut zooms the interface");
+    const zoomed = () => Services.prefs.getIntPref("whimsy.ui-zoom") == 110;
+    try {
+      await TestUtils.waitForCondition(zoomed, "The shortcut zooms the interface");
+    } catch {
+      // Once, while the file's first content process was starting, the key
+      // was lost before reaching the window: say where focus was, then the
+      // press goes again (a zoom of 120 would mean both arrived).
+      info(
+        `The shortcut did nothing; focus was on ${Services.focus.focusedWindow?.location?.href} ` +
+          `(${document.activeElement?.localName}#${document.activeElement?.id})`
+      );
+      await SimpleTest.promiseFocus(window);
+      EventUtils.synthesizeKey("y", { accelKey: true, altKey: true, shiftKey: true });
+      await TestUtils.waitForCondition(zoomed, "The shortcut zooms the interface");
+    }
     await SpecialPowers.popPrefEnv();
   } finally {
     // Released even if the check failed, so the next test can take it.
