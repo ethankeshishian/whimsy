@@ -1530,7 +1530,10 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
         aInfo[@"spellLanguage"] = @{
           @"used" : language ?: @"",
           @"current" : [checker language] ?: @"",
-          @"auto" : @([checker automaticallyIdentifiesLanguages])
+          @"auto" : @([checker automaticallyIdentifiesLanguages]),
+          @"ignored" : @([[checker ignoredWordsInSpellDocumentWithTag:spellTag]
+              containsObject:aWord]),
+          @"learned" : @([checker hasLearnedWord:aWord])
         };
         NSRange bad = [checker checkSpellingOfString:aWord
                                           startingAt:0

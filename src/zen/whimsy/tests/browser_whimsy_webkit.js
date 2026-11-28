@@ -2046,14 +2046,43 @@ async function webkitRightClickAt(tab, expr) {
     await rightClick();
   }
   const asked = Date.now();
-  await within(shown, 10000, `The menu opened on ${expr}`).catch(e => {
+  await within(shown, 10000, `The menu opened on ${expr}`).catch(async e => {
     const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
       "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
     );
     const steps = WhimsyEngineContextMenu.lastSteps.map(s => ({ ...s, at: s.at - asked }));
+    // What is under the point, and whether WebKit still asks for a menu
+    // anywhere (its page's top corner), for the message.
+    let hit = "";
+    let under = "";
+    try {
+      hit = WhimsyWebKit.hitTestAtTab(tab, b.left + r.x, b.top + r.y);
+      under = String(await within(WhimsyWebKit.evaluateInTab(
+        tab,
+        `(() => { const f = document.getElementById("fr"); const o = f ? f.getBoundingClientRect() : { left: 0, top: 0 };` +
+          ` const d = f ? f.contentDocument : document; const el = d.elementFromPoint(${r.x} - o.left, ${r.y} - o.top);` +
+          ` return el ? el.localName + "#" + el.id : "none"; })()`
+      ), 5000, "WebKit named the element"));
+    } catch (err) {
+      under = `failed: ${err?.message ?? err}`;
+    }
+    since = Date.now();
+    for (const [type, button] of [["mousemove", 0], ["mousedown", 2], ["mouseup", 2]]) {
+      await new Promise(resolve =>
+        EventUtils.synthesizeNativeMouseEvent(
+          { type, screenX: window.mozInnerScreenX + b.left + 20, screenY: window.mozInnerScreenY + b.top + 20, button, win: window, elementOnWidget: document.documentElement },
+          resolve
+        )
+      );
+    }
+    const elsewhere = await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => true, () => false);
+    if (popup.state != "closed") {
+      popup.hidePopup();
+    }
     throw new Error(
       `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
-        `selected ${gBrowser.selectedTab == tab}; at ${Math.round(r.x)},${Math.round(r.y)}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
+        `selected ${gBrowser.selectedTab == tab}; at ${Math.round(r.x)},${Math.round(r.y)} (hit ${hit}, under ${under}); ` +
+        `a right-click elsewhere asked ${elsewhere}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
         `steps since the click, ms: ${JSON.stringify(steps)})`
     );
   });
