@@ -20,6 +20,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   FirefoxRelay: "resource://gre/modules/FirefoxRelay.sys.mjs",
   NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
 });
 
@@ -54,11 +55,18 @@ export const WhimsyEmailAliases = {
     return Services.prefs.getStringPref(RELAY_PREF, "") != "disabled";
   },
 
-  _status: new Map(), // userContextId -> { at, value }
+  // userContextId -> status, for STATUS_TTL_MS. W32 perf: a WhimsyCache
+  // made on first use (one entry per container, given back under memory
+  // pressure; a miss only asks iCloud again).
+  get _status() {
+    this.__status ??= lazy.WhimsyCache.create("email-alias-status", { maxEntries: 64, ttlMs: STATUS_TTL_MS });
+    return this.__status;
+  },
+  __status: null,
   _clientId: null,
 
   clearStatus() {
-    this._status.clear();
+    this.__status?.clear();
   },
 
   // A quick local look for iCloud's web session cookies, so a signed-out
@@ -77,9 +85,9 @@ export const WhimsyEmailAliases = {
   // { state: "signed-in", baseUrl, dsid } | { state: "signed-out" } |
   // { state: "unavailable" } (no iCloud+) | { state: "error" }.
   async iCloudStatus(userContextId = 0, { fresh = false } = {}) {
-    const cached = this._status.get(userContextId);
-    if (!fresh && cached && Date.now() - cached.at < STATUS_TTL_MS) {
-      return cached.value;
+    const cached = fresh ? undefined : this._status.get(userContextId);
+    if (cached) {
+      return cached;
     }
     let value;
     if (!this.hasICloudCookie(userContextId)) {
@@ -110,7 +118,7 @@ export const WhimsyEmailAliases = {
       }
     }
     if (value.state != "error") {
-      this._status.set(userContextId, { at: Date.now(), value });
+      this._status.set(userContextId, value);
     }
     return value;
   },

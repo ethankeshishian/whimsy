@@ -10,6 +10,11 @@
 // WhimsyLook.sys.mjs's initIconPack, which loads the generated override
 // stylesheet (whimsy/tools/iconpacks.py) as a USER_SHEET.
 
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
+});
+
 const PREF = "whimsy.look.icon-pack";
 const DEFAULT_PACK = "nucleo";
 const NUCLEO_URL = name => `chrome://browser/skin/zen-icons/${name}.svg`;
@@ -39,15 +44,33 @@ export const WhimsyIconPack = {
   // map.json: Nucleo name -> {lucide: <file-or-null>, "phosphor-fill": ...},
   // from the same vendoring that wrote the pack directories (the reviewed
   // fallbacks the design calls for: a name a pack lacks stays Nucleo).
+  // W32 perf: kept in a WhimsyCache once read, so memory pressure can give
+  // it back (the next preview reads the packaged file again).
+  get _mapCache() {
+    this.__mapCache ??= lazy.WhimsyCache.create("icon-pack-map", { maxEntries: 1 });
+    return this.__mapCache;
+  },
+  __mapCache: null,
+  _mapPromise: null,
+
   async _map() {
-    if (!this._mapPromise) {
-      this._mapPromise = fetch(MAP_URL)
-        .then(r => r.json())
-        .catch(e => {
-          console.error("Whimsy: icon pack map.json", e);
-          return {};
-        });
+    const cached = this._mapCache.get(MAP_URL);
+    if (cached) {
+      return cached;
     }
+    this._mapPromise ??= fetch(MAP_URL)
+      .then(r => r.json())
+      .catch(e => {
+        console.error("Whimsy: icon pack map.json", e);
+        return {};
+      })
+      .then(map => {
+        this._mapCache.set(MAP_URL, map);
+        return map;
+      })
+      .finally(() => {
+        this._mapPromise = null;
+      });
     return this._mapPromise;
   },
 
