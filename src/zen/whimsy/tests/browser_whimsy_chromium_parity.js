@@ -885,13 +885,13 @@ add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
   SpecialPowers.clipboardCopyString("not an image");
   popup = await rightClickAt(`document.getElementById("gimg")`, tab);
   await activate(popup, "context-copyimage-contents");
-  // Chromium copies after its renderer decodes the image again, which a
-  // busy machine slows to seconds.
+  // Copy Image downloads through Chromium too, which waits on macOS's
+  // metadata (Spotlight) like the save above.
   await TestUtils.waitForCondition(
     clipboardHasImage,
     "Copy Image copied the cookie-gated image",
-    100,
-    200
+    250,
+    240
   );
   BrowserTestUtils.removeTab(tab);
 });

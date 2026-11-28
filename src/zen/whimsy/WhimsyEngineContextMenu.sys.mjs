@@ -248,6 +248,7 @@ export const WhimsyEngineContextMenu = {
       link: !!data?.linkURL,
       editable: !!data?.isEditable,
       misspelled: str(data?.misspelledWord),
+      spellLookup: data?.spellLookup,
     });
     if (!win || win.closed || !tab.selected || state.geckoPage || !svc) {
       return false;
@@ -479,6 +480,7 @@ export const WhimsyEngineContextMenu = {
       button: 2,
       pointerType: "mouse",
     });
+    this._trace("opening", { popup: popup.state });
     popup.openPopupAtScreen(screenX, screenY, true, event);
     return true;
   },
@@ -919,8 +921,28 @@ export const WhimsyEngineContextMenu = {
         event.preventDefault();
       }
     };
-    const onShowing = event => this._onPopupShowing(win, event);
-    const onHidden = event => this._onPopupHidden(win, event);
+    const onShowing = event => {
+      if (event.target == popup) {
+        this._trace("popupshowing", {
+          prevented: event.defaultPrevented,
+          display: win.gContextMenu?.shouldDisplay,
+          ours: !!this._current(win),
+        });
+      }
+      this._onPopupShowing(win, event);
+    };
+    const onHidden = event => {
+      if (event.target == popup) {
+        this._trace("popuphidden");
+      }
+      this._onPopupHidden(win, event);
+    };
+    const onHiding = event => {
+      if (event.target == popup) {
+        this._trace("popuphiding");
+      }
+    };
+    popup.addEventListener("popuphiding", onHiding);
     doc.addEventListener("command", onCommand, true);
     popup.addEventListener("popupshowing", onShowing);
     popup.addEventListener("popuphidden", onHidden);
@@ -930,6 +952,7 @@ export const WhimsyEngineContextMenu = {
         doc.removeEventListener("command", onCommand, true);
         popup.removeEventListener("popupshowing", onShowing);
         popup.removeEventListener("popuphidden", onHidden);
+        popup.removeEventListener("popuphiding", onHiding);
         this._open.delete(win);
       },
       { once: true }

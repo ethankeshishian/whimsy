@@ -1507,6 +1507,8 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
   NSInteger spellTag =
       SpellDocumentTagOf(spellEntry ? spellEntry->mWebView : nil);
   info[@"spellCheck"] = @(editable);
+  // What the spelling check saw, for a test's failure message.
+  info[@"spellLookup"] = @{@"word" : word ?: @"", @"tag" : @(spellTag)};
   info[@"misspelledWord"] = @"";
   info[@"suggestions"] = @[];
   if (editable && word.length && word.length < 64 &&

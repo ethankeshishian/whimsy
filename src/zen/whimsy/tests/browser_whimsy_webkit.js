@@ -2015,11 +2015,13 @@ async function webkitRightClickAt(tab, expr) {
   const y = window.mozInnerScreenY + b.top + r.y;
   const popup = document.getElementById("contentAreaContextMenu");
   const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  const sent = [];
   for (const [type, button] of [
     ["mousemove", 0],
     ["mousedown", 2],
     ["mouseup", 2],
   ]) {
+    sent.push([type, Date.now()]);
     await new Promise(resolve =>
       EventUtils.synthesizeNativeMouseEvent(
         { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
@@ -2035,7 +2037,8 @@ async function webkitRightClickAt(tab, expr) {
     const steps = WhimsyEngineContextMenu.lastSteps.map(s => ({ ...s, at: s.at - asked }));
     throw new Error(
       `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
-        `selected ${gBrowser.selectedTab == tab}; steps since the click, ms: ${JSON.stringify(steps)})`
+        `selected ${gBrowser.selectedTab == tab}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
+        `steps since the click, ms: ${JSON.stringify(steps)})`
     );
   });
   return popup;
@@ -2259,7 +2262,7 @@ add_webkit_task(async function test_w32_gaps_personal_words_stay_in_the_page() {
     const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
       "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
     );
-    info(`Spelling at the field: ${JSON.stringify(WhimsyEngineContextMenu.lastSteps[0])}`);
+    info(`Spelling at the field: ${JSON.stringify(WhimsyEngineContextMenu.lastSteps)}`);
     const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
     popup.hidePopup();
     await hidden;
