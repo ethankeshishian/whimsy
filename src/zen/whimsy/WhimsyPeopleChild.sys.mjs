@@ -5,6 +5,14 @@
 // People cards: tells the parent when the pointer enters or leaves a link
 // to one of the profile sites. Every other link stays silent, so ordinary
 // browsing sends no messages. The parent decides whether it's a profile.
+//
+// W32 perf (P10): it also hears every link hover for WhimsyWarm's hover
+// connect, which opens the connection to a link the pointer rests on.
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyHoverConnect: "resource:///modules/whimsy/WhimsyWarm.sys.mjs",
+});
 
 const HOSTS = /^(?:www\.|mobile\.)?(?:github\.com|linkedin\.com|x\.com|twitter\.com)$/i;
 
@@ -14,6 +22,7 @@ export class WhimsyPeopleChild extends JSWindowActorChild {
     if (!link || link.contains(event.relatedTarget)) {
       return;
     }
+    this.#warm(event.type, link);
     let url;
     try {
       url = new URL(link.href);
@@ -51,6 +60,25 @@ export class WhimsyPeopleChild extends JSWindowActorChild {
       });
     } else {
       this.sendAsyncMessage("Whimsy:PersonLeave");
+    }
+  }
+
+  didDestroy() {
+    this.hoverConnect?.cancel();
+  }
+
+  #warm(type, link) {
+    try {
+      if (type == "mouseover") {
+        if (this.hoverConnect || Services.prefs.getBoolPref("whimsy.hover-connect.enabled", true)) {
+          this.hoverConnect ??= new lazy.WhimsyHoverConnect(this);
+          this.hoverConnect.over(link);
+        }
+      } else {
+        this.hoverConnect?.out(link);
+      }
+    } catch (e) {
+      console.error("Whimsy hover connect", e);
     }
   }
 }
