@@ -1655,3 +1655,6 @@ support-files = ["whimsy_minimap_long.html"]
 # W32 perf (P4, plan §4.2): the page hub creates a routed feature actor only when that feature could act (load, focus, hover, right-click).
 ["browser_whimsy_page_hub.js"]
 support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]
+
+# W32 perf (P10, plan §4.8): resting on a link on an https page opens a speculative connection to its host, never a load; passing over, private windows, and the speculative-connect prefs leave it alone.
+["browser_whimsy_warm.js"]

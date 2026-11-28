@@ -1094,3 +1094,14 @@
 # folder, or a space switch lands (WhimsyHaptics.sys.mjs, macOS only).
 - name: whimsy.haptics.enabled
   value: true
+
+# W32 perf (P10, plan §4.8): on an https page, open the connection (DNS,
+# TCP, and TLS, never a request) to an http(s) link's host once the pointer
+# has rested on it this many milliseconds, as Firefox already does on http
+# pages. Off in private windows and wherever Firefox's own speculative
+# connect prefs are off (WhimsyWarm.sys.mjs).
+- name: whimsy.hover-connect.enabled
+  value: true
+
+- name: whimsy.hover-connect.delay-ms
+  value: 150
