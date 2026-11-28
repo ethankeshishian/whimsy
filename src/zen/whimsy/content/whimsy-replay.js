@@ -227,14 +227,6 @@
     chat: !!reportRun?.threadId && $("whimsy-replay-report-chat").checked,
     ...reportInputs,
   });
-  // The preview is the file, byte for byte: what leaves is what's shown.
-  function renderPreview() {
-    const text = reportRun ? WhimsyClaudeReplay.reportText(reportRun, reportOpts()) : "";
-    const preview = $("whimsy-replay-report-preview");
-    preview.textContent = text;
-    preview.hidden = !text;
-  }
-
   $("whimsy-replay-report").addEventListener("click", async () => {
     if (!run) {
       return;
@@ -246,12 +238,9 @@
     $("whimsy-replay-report-chat").checked = false;
     $("whimsy-replay-report-chat-row").hidden = !run.threadId;
     document.l10n.setAttributes($("whimsy-replay-report-steps-label"), "whimsy-replay-report-steps", { count: run.steps.length });
-    renderPreview();
     sheet.showModal();
     $("whimsy-replay-report-what").focus();
   });
-  $("whimsy-replay-report-steps").addEventListener("change", renderPreview);
-  $("whimsy-replay-report-chat").addEventListener("change", renderPreview);
   $("whimsy-replay-report-cancel").addEventListener("click", () => sheet.close());
   sheet.addEventListener("close", () => {
     reportRun = null;

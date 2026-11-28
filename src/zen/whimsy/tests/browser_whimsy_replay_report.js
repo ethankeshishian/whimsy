@@ -4,8 +4,7 @@
 "use strict";
 
 // W32 Ask 8 (A): Report a Problem… on the Agent runs page opens a sheet.
-// Nothing is ticked at first; what's ticked is shown exactly as it will be
-// saved; Open GitHub Issue saves it to Downloads and opens an issue with
+// Nothing is ticked at first; Open GitHub Issue saves it to Downloads and opens an issue with
 // only the person's text. The file keeps what debugs a run (tools, times,
 // error codes, model, version) and nothing identifying.
 
@@ -136,7 +135,7 @@ add_task(async function report_file_has_nothing_identifying() {
   ok(!new URL(WhimsyClaudeReplay.issueURL("")).search, "and no text when none was typed");
 });
 
-add_task(async function report_sheet_shows_exactly_what_is_attached() {
+add_task(async function report_sheet_saves_only_what_is_ticked() {
   const seeded = await seed();
   const saves = [];
   const issues = [];
@@ -163,7 +162,6 @@ add_task(async function report_sheet_shows_exactly_what_is_attached() {
       const sheet = $("whimsy-replay-report-sheet");
       await TestUtils.waitForCondition(() => sheet.open, "The sheet opens");
       ok(!$("whimsy-replay-report-steps").checked && !$("whimsy-replay-report-chat").checked, "Nothing is ticked at first");
-      ok($("whimsy-replay-report-preview").hidden, "so nothing is shown as attached");
       ok(!$("whimsy-replay-report-chat-row").hidden, "This chat is offered for a run from a chat");
       await TestUtils.waitForCondition(
         () => $("whimsy-replay-report-steps-label").textContent.includes("(5)"),
@@ -173,11 +171,7 @@ add_task(async function report_sheet_shows_exactly_what_is_attached() {
 
       $("whimsy-replay-report-steps").click();
       $("whimsy-replay-report-chat").click();
-      const preview = $("whimsy-replay-report-preview");
-      ok(!preview.hidden, "Ticking shows what's attached");
       const inputs = await WhimsyClaudeReplay.reportInputs(seeded);
-      is(preview.textContent, WhimsyClaudeReplay.reportText(seeded, { steps: true, chat: true, ...inputs }), "exactly as the file");
-      assertClean(preview.textContent, "The preview");
 
       $("whimsy-replay-report-what").value = "The click never landed";
       const opened = BrowserTestUtils.waitForNewTab(gBrowser, "about:blank#whimsy-report");
@@ -185,7 +179,8 @@ add_task(async function report_sheet_shows_exactly_what_is_attached() {
       const tab = await opened;
       ok(!sheet.open, "The sheet closes");
       is(saves.length, 1, "The file is saved");
-      is(saves[0], preview.textContent, "with what was shown");
+      is(saves[0], WhimsyClaudeReplay.reportText(seeded, { steps: true, chat: true, ...inputs }), "with what was ticked");
+      assertClean(saves[0], "The saved file");
       Assert.deepEqual(issues, ["The click never landed"], "The issue carries the person's text");
       BrowserTestUtils.removeTab(tab);
 

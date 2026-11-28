@@ -519,7 +519,7 @@ export const WhimsyClaudeReplay = {
     return report;
   },
 
-  /** The report file's exact text, as the sheet shows it and saves it. */
+  /** The report file's exact text, as it's saved. */
   reportText(run, opts) {
     const data = this.reportData(run, opts);
     return data ? JSON.stringify(data, null, 2) + "\n" : "";
