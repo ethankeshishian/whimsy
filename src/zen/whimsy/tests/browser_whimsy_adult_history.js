@@ -56,9 +56,7 @@ add_setup(async function () {
   registerCleanupFunction(async () => {
     PlacesUtils.observers.removeListener(["page-visited"], onVisit);
     WhimsyAdultHistory._resetForTesting();
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+    await whimsyCloseExtraTabs();
     await PlacesUtils.history.clear();
   });
 });

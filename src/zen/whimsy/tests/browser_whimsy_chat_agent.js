@@ -129,9 +129,7 @@ add_setup(async function () {
     if (chat().isOpen) {
       chat().close({ reason: "key" });
     }
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+    await whimsyCloseExtraTabs();
     WhimsyAIProviders.setTestProvider(null);
     Services.prefs.clearUserPref(MODE);
     Services.prefs.clearUserPref("whimsy.ai.hints.seen");

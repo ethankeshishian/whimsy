@@ -51,9 +51,7 @@ async function closeAll() {
     chat().close({ reason: "key" });
     await TestUtils.waitForCondition(() => el().hidden, "Chat closed");
   }
-  while (gBrowser.tabs.length > 1) {
-    BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-  }
+  await whimsyCloseExtraTabs();
   Services.prefs.clearUserPref(MODE);
 }
 
