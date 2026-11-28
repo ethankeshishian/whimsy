@@ -2027,8 +2027,16 @@ async function webkitRightClickAt(tab, expr) {
       )
     );
   }
+  const asked = Date.now();
   await within(shown, 10000, `The menu opened on ${expr}`).catch(e => {
-    throw new Error(`${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"})`);
+    const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
+      "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+    );
+    const steps = WhimsyEngineContextMenu.lastSteps.map(s => ({ ...s, at: s.at - asked }));
+    throw new Error(
+      `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
+        `selected ${gBrowser.selectedTab == tab}; steps since the click, ms: ${JSON.stringify(steps)})`
+    );
   });
   return popup;
 }
@@ -2248,6 +2256,10 @@ add_webkit_task(async function test_w32_gaps_personal_words_stay_in_the_page() {
     await WhimsyWebKit.evaluateInTab(tab, "(document.getElementById('sp').focus(), true)");
     const popup = await webkitRightClickAt(tab, `fr.getElementById("sp")`);
     const flagged = !!gContextMenu.onMisspelledWord;
+    const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
+      "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+    );
+    info(`Spelling at the field: ${JSON.stringify(WhimsyEngineContextMenu.lastSteps[0])}`);
     const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
     popup.hidePopup();
     await hidden;

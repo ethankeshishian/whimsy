@@ -885,9 +885,13 @@ add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
   SpecialPowers.clipboardCopyString("not an image");
   popup = await rightClickAt(`document.getElementById("gimg")`, tab);
   await activate(popup, "context-copyimage-contents");
+  // Chromium copies after its renderer decodes the image again, which a
+  // busy machine slows to seconds.
   await TestUtils.waitForCondition(
     clipboardHasImage,
-    "Copy Image copied the cookie-gated image"
+    "Copy Image copied the cookie-gated image",
+    100,
+    200
   );
   BrowserTestUtils.removeTab(tab);
 });

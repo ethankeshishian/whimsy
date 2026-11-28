@@ -227,17 +227,39 @@ export const WhimsyEngineContextMenu = {
   // The menu shown for an engine page in each window: {tab, state, svc, data}.
   _open: new WeakMap(),
 
+  // The last right-click's steps, for a menu that didn't show: where it
+  // stopped (a test's failure message reads it).
+  lastSteps: [],
+
+  _trace(step, detail = {}) {
+    if (step == "asked") {
+      this.lastSteps = [];
+    }
+    this.lastSteps.push({ step, at: Date.now(), ...detail });
+  },
+
   // Opens Gecko's context menu for an engine page's right-click, once the
   // right-clicked frame said what is there (or didn't in time).
   open(tab, state, svc, data) {
     const win = state?.win;
+    this._trace("asked", {
+      selected: tab.selected,
+      geckoPage: state?.geckoPage || "",
+      link: !!data?.linkURL,
+      editable: !!data?.isEditable,
+      misspelled: str(data?.misspelledWord),
+    });
     if (!win || win.closed || !tab.selected || state.geckoPage || !svc) {
       return false;
     }
     const id = state.id;
     this._probe(svc, id, data).then(probe => {
+      this._trace("probed", { same: state.id == id });
       if (state.id == id) {
-        this._show(tab, state, svc, data, probe);
+        this._trace(this._show(tab, state, svc, data, probe) === false ? "refused" : "shown", {
+          selected: tab.selected,
+          geckoPage: state.geckoPage || "",
+        });
       }
     });
     return true;
