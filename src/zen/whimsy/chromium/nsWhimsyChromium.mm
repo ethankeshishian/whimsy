@@ -42,7 +42,10 @@
 #include "include/capi/cef_callback_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_context_menu_handler_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_download_handler_capi.h"
+#include "include/capi/cef_download_item_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_jsdialog_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
@@ -51,11 +54,14 @@
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_context_handler_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_task_manager_capi.h"
+#include "include/capi/cef_values_capi.h"
 #include "include/internal/cef_string_list.h"
 
 #include "gfxPlatform.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/RefPtr.h"
+#include "mozilla/Services.h"
 #include "mozilla/SpinEventLoopUntil.h"
 #include "mozilla/StaticPtr.h"
 #include "mozilla/TimeStamp.h"
@@ -66,6 +72,7 @@
 #include "nsDirectoryServiceUtils.h"
 #include "nsIFile.h"
 #include "nsIGlobalObject.h"
+#include "nsIObserverService.h"
 #include "nsITimer.h"
 #include "nsObjCExceptions.h"
 #include "nsString.h"
@@ -79,6 +86,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
 using whimsy::SetWindowHoles;
@@ -126,6 +134,11 @@ struct CefFns {
   decltype(&cef_string_userfree_utf16_free) userfree_free = nullptr;
   decltype(&cef_string_list_size) list_size = nullptr;
   decltype(&cef_string_list_value) list_value = nullptr;
+  decltype(&cef_value_create) value_create = nullptr;
+  // Optional: a missing one turns off only what uses it.
+  decltype(&cef_string_list_alloc) list_alloc = nullptr;
+  decltype(&cef_string_list_free) list_free = nullptr;
+  decltype(&cef_task_manager_get) task_manager_get = nullptr;
 };
 
 CefFns gCef;
@@ -142,6 +155,11 @@ NSString* gNetLogPath = nil;
 bool gContextInitialized = false;
 int gOpenBrowsers = 0;
 int gClosedBrowsers = 0;
+// Every browser CEF created and hasn't closed, by id, one reference each,
+// whether or not a tab entry owns it, so shutdown can close them all.
+std::map<int, cef_browser_t*> gLiveBrowsers;
+// Set when DoShutdown starts: no new tab or context from then on.
+bool gShuttingDown = false;
 
 NSString* RuntimeDir() {
   // The engine WhimsyChromiumEngine.sys.mjs downloaded and verified.
@@ -645,11 +663,29 @@ struct TabEntry {
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
   std::vector<NSRect> mExclusionsInChild;
+  std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;          // weak; owned by the widget
   WhimsyChromiumHost* mHost = nil;   // retained
   cef_browser_t* mBrowser = nullptr;  // one reference
   nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
+  // W32 parity: what Gecko's tab unloader weighs. mAudio comes from the
+  // page's frames (kFrameScript); mCapture from Chromium's media
+  // access notifications.
+  bool mAudio = false;
+  bool mCapture = false;
+  // W32 gaps: the documents (one per frame, by the probe's key) that say
+  // they play sound; mAudio is whether any does.
+  std::set<std::string> mAudioFrames;
+  // W32 gaps: the renderer that hosts the main frame (Chromium's child id,
+  // from the frame's identifier) and its process, once found.
+  int mRendererChildId = 0;
+  pid_t mRendererPid = 0;
+  // W32 logins: the main frame's document (a new epoch at each main-frame
+  // load) and the secrets its login script was given (kLoginScript).
+  std::string mEpoch;
+  std::string mLoginPost;
+  std::string mLoginAct;
 };
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
@@ -720,8 +756,50 @@ void NotifyListener(uint32_t aId, NSString* aType, NSString* aData) {
       }));
 }
 
+// W32 gaps: Chromium downloads, reported to Firefox's downloads list as
+// WebKit's are. Each keeps the listener of the tab it started in, so it
+// outlives that tab. Keyed by Chromium's download id.
+struct ChromiumDownload {
+  nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
+  cef_download_item_callback_t* mCallback = nullptr;  // one reference
+  bool mStarted = false;  // the destination is chosen
+  bool mCancelled = false;
+};
+std::map<uint32_t, ChromiumDownload> gChromiumDownloads;
+
+// Downloads startDownload() asked for, until Chromium names them: the
+// browser, the address, and the tag the destination request carries.
+struct RequestedDownload {
+  int mBrowserId;
+  nsString mURL;
+  nsString mTag;
+};
+std::vector<RequestedDownload> gRequestedDownloads;
+
+void NotifyDownload(const nsCOMPtr<nsIWhimsyEngineTabListener>& aListener,
+                    const char* aType, NSDictionary* aData) {
+  if (!aListener) {
+    return;
+  }
+  nsAutoString data;
+  AssignNS(data, ToJSON(aData));
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::NotifyDownload",
+      [listener = aListener, type = nsString(NS_ConvertASCIItoUTF16(aType)),
+       data = nsString(data)] { listener->OnEvent(0, type, data); }));
+}
+
+void ReleaseDownload(uint32_t aDl) {
+  auto it = gChromiumDownloads.find(aDl);
+  if (it == gChromiumDownloads.end()) {
+    return;
+  }
+  Rel(it->second.mCallback);
+  gChromiumDownloads.erase(it);
+}
+
 // Requests (dialogs, auth, certificates, permissions) wait for respond().
-enum class PendingKind { JSDialog, Auth, Cert, Permission, Media };
+enum class PendingKind { JSDialog, Auth, Cert, Permission, Media, Download };
 struct Pending {
   PendingKind mKind;
   uint32_t mTabId;
@@ -806,6 +884,23 @@ void AnswerPending(uint32_t aReq, NSDictionary* aAnswer) {
       Rel(cb);
       break;
     }
+    case PendingKind::Download: {
+      // {path}: Chromium writes there. No path (the Save dialog was
+      // cancelled): the callback goes unanswered, which cancels it.
+      auto* cb = static_cast<cef_before_download_callback_t*>(p.mCallback);
+      NSString* path = aAnswer[@"path"];
+      auto it = gChromiumDownloads.find(p.mRequested);
+      if ([path isKindOfClass:[NSString class]] && path.length &&
+          it != gChromiumDownloads.end()) {
+        it->second.mStarted = true;
+        CefStr target(path);
+        cb->cont(cb, target.get(), 0);
+      } else {
+        ReleaseDownload(p.mRequested);
+      }
+      Rel(cb);
+      break;
+    }
   }
 }
 
@@ -825,6 +920,383 @@ void CancelPendingForTab(uint32_t aTabId) {
 std::map<uint32_t, RefPtr<Promise>> gEvalPromises;
 uint32_t gNextEvalId = 1;
 NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
+// W32 gaps: Whimsy's script in every frame of a Chromium page.
+//
+// Sound: CEF says nothing about whether a page is audible (its
+// CefAudioHandler captures the stream and mutes the tab while it does), so
+// each document reports whether it plays sound: an audible <video> or
+// <audio> (in the page or not), or a running Web Audio context the page
+// used. Each report names the document's own key, so a frame stopping
+// doesn't hide another that still plays. Only this tab's own flag depends
+// on it.
+//
+// Context menu: the element the last right-click hit, which the context
+// menu's rows act on (evaluateInFrame's whimsyContextTarget()).
+NSString* const kAudioPrefix = @"\u0001whimsy-audio:";
+NSString* const kFrameScript =
+    @"(() => {"
+     "  const own = window.__whimsyFrame;"
+     "  if (own) { own.report(true); return; }"
+     "  const log = console.debug.bind(console);"
+     "  const key = Math.random().toString(36).slice(2) +"
+     "    Date.now().toString(36);"
+     "  let target = null;"
+     "  addEventListener('contextmenu', e => {"
+     "    target = (e.composedPath && e.composedPath()[0]) || e.target;"
+     "  }, true);"
+     "  const media = new Set();"
+     "  const contexts = new Set();"
+     "  let last = null;"
+     "  const playing = () => {"
+     "    for (const m of [...media, ...document.querySelectorAll('video, audio')]) {"
+     "      if (!m.paused && !m.ended && !m.muted && m.volume > 0) {"
+     "        return true;"
+     "      }"
+     "    }"
+     "    for (const c of contexts) {"
+     "      if (c.state === 'running') { return true; }"
+     "    }"
+     "    return false;"
+     "  };"
+     "  const report = force => {"
+     "    const now = playing();"
+     "    if (force === true || now !== last) {"
+     "      last = now;"
+     "      log('\\u0001whimsy-audio:' + key + ':' + (now ? '1' : '0'));"
+     "    }"
+     "  };"
+     "  const events = ['play', 'playing', 'pause', 'ended', 'volumechange',"
+     "                  'emptied'];"
+     "  const watch = m => {"
+     "    if (m && !media.has(m)) {"
+     "      media.add(m);"
+     "      for (const t of events) { m.addEventListener(t, () => report()); }"
+     "    }"
+     "  };"
+     "  for (const t of events) {"
+     "    document.addEventListener(t, e => {"
+     "      if (e.target instanceof HTMLMediaElement) { watch(e.target); }"
+     "      report();"
+     "    }, true);"
+     "  }"
+     "  const wrap = (proto, name, before) => {"
+     "    const orig = proto && proto[name];"
+     "    if (typeof orig !== 'function') { return; }"
+     "    proto[name] = function(...args) {"
+     "      try { before(this); } catch {}"
+     "      return orig.apply(this, args);"
+     "    };"
+     "  };"
+     "  wrap(window.HTMLMediaElement && HTMLMediaElement.prototype, 'play',"
+     "       m => { watch(m); queueMicrotask(() => report()); });"
+     "  const track = c => {"
+     "    if (c && !contexts.has(c)) {"
+     "      contexts.add(c);"
+     "      c.addEventListener('statechange', () => report());"
+     "    }"
+     "    queueMicrotask(() => report());"
+     "  };"
+     "  wrap(window.AudioScheduledSourceNode &&"
+     "       AudioScheduledSourceNode.prototype, 'start', n => track(n.context));"
+     "  wrap(window.AudioNode && AudioNode.prototype, 'connect',"
+     "       n => track(n.context));"
+     "  for (const name of ['AudioContext', 'webkitAudioContext']) {"
+     "    const C = window[name];"
+     "    if (typeof C !== 'function') { continue; }"
+     "    window[name] = new Proxy(C, { construct(t, args, nt) {"
+     "      const c = Reflect.construct(t, args, nt);"
+     "      try { track(c); } catch {}"
+     "      return c;"
+     "    } });"
+     "  }"
+     "  addEventListener('pagehide', () => {"
+     "    last = false;"
+     "    log('\\u0001whimsy-audio:' + key + ':0');"
+     "  });"
+     "  addEventListener('pageshow', e => { if (e.persisted) report(true); });"
+     "  Object.defineProperty(window, '__whimsyFrame', {"
+     "    value: Object.freeze({ target: () => target, report }),"
+     "  });"
+     "  report(true);"
+     "})();";
+
+// W32: logins, as in WebKit tabs. Runs in the main frame only (a login
+// field in any subframe never reaches the password manager) and talks to
+// the native side with secrets made for each document: messages name
+// mLoginPost, which only this script has, and loginAction() reaches it
+// through an event named mLoginAct. CEF can't run it in an isolated
+// world, so the page's own (same-origin) scripts share its world; the
+// origin every message and fill is checked against is the main frame's,
+// read natively.
+NSString* const kLoginPrefix = @"\u0001whimsy-login:";
+NSString* const kLoginScript =
+    @"(() => {\n"
+     "  const P = __WHIMSY_POST__;\n"
+     "  const A = __WHIMSY_ACT__;\n"
+     "  const probe = { here: false };\n"
+     "  try {\n"
+     "    window.dispatchEvent(new CustomEvent(A, { detail: { k: \"ping\", probe } }));\n"
+     "  } catch (_) {}\n"
+     "  if (probe.here) {\n"
+     "    return;\n"
+     "  }\n"
+     "  const log = console.debug.bind(console);\n"
+     "  const L = { field: null, open: false, selected: false, lastSubmit: \"\" };\n"
+     "  const post = (k, m) => {\n"
+     "    try {\n"
+     "      log(__WHIMSY_PREFIX__ + P + \":\" + JSON.stringify(Object.assign({ k }, m)));\n"
+     "    } catch (_) {}\n"
+     "  };\n"
+     "  const TEXT = [\"text\", \"email\", \"tel\"];\n"
+     "  const seenPassword = new WeakSet();\n"
+     "  const isInput = el => el instanceof HTMLInputElement;\n"
+     "  const isPassword = el =>\n"
+     "    isInput(el) && (el.type == \"password\" || seenPassword.has(el));\n"
+     "  const usable = el =>\n"
+     "    isInput(el) &&\n"
+     "    el.type != \"hidden\" &&\n"
+     "    !el.disabled &&\n"
+     "    !el.readOnly &&\n"
+     "    el.getClientRects().length > 0;\n"
+     "  const inputsNear = el =>\n"
+     "    Array.from((el.form || el.ownerDocument).querySelectorAll(\"input\"));\n"
+     "  const passwordsNear = el =>\n"
+     "    inputsNear(el).filter(i => isPassword(i) && usable(i));\n"
+     "  const usernameFor = pw => {\n"
+     "    const all = inputsNear(pw);\n"
+     "    for (let j = all.indexOf(pw) - 1; j >= 0; j--) {\n"
+     "      if (TEXT.includes(all[j].type) && usable(all[j])) {\n"
+     "        return all[j];\n"
+     "      }\n"
+     "    }\n"
+     "    return null;\n"
+     "  };\n"
+     "  const roleOf = el => {\n"
+     "    if (!usable(el)) {\n"
+     "      return null;\n"
+     "    }\n"
+     "    if (el.type == \"password\") {\n"
+     "      seenPassword.add(el);\n"
+     "    }\n"
+     "    if (isPassword(el)) {\n"
+     "      return \"password\";\n"
+     "    }\n"
+     "    if (!TEXT.includes(el.type)) {\n"
+     "      return null;\n"
+     "    }\n"
+     "    const pws = passwordsNear(el);\n"
+     "    return pws.length && usernameFor(pws[0]) == el ? \"username\" : null;\n"
+     "  };\n"
+     "  const actionOf = el => {\n"
+     "    try {\n"
+     "      return el.form ? el.form.action || location.href : location.href;\n"
+     "    } catch (_) {\n"
+     "      return location.href;\n"
+     "    }\n"
+     "  };\n"
+     "  const darkBehind = el => {\n"
+     "    for (let n = el; n && n.nodeType == 1; n = n.parentElement) {\n"
+     "      const m = getComputedStyle(n).backgroundColor.match(/[0-9.]+/g);\n"
+     "      if (m && m.length >= 3 && (m.length < 4 || Number(m[3]) > 0)) {\n"
+     "        const [r, g, b] = m.map(Number);\n"
+     "        return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;\n"
+     "      }\n"
+     "    }\n"
+     "    return matchMedia(\"(prefers-color-scheme: dark)\").matches;\n"
+     "  };\n"
+     "  const show = el => {\n"
+     "    const role = roleOf(el);\n"
+     "    if (!role) {\n"
+     "      return;\n"
+     "    }\n"
+     "    L.field = el;\n"
+     "    const r = el.getBoundingClientRect();\n"
+     "    post(\"show\", {\n"
+     "      role,\n"
+     "      value: role == \"username\" ? String(el.value).slice(0, 256) : \"\",\n"
+     "      empty: !el.value,\n"
+     "      rect: { x: r.left, y: r.top, w: r.width, h: r.height },\n"
+     "      dpr: window.devicePixelRatio || 1,\n"
+     "      dir: getComputedStyle(el).direction,\n"
+     "      dark: darkBehind(el),\n"
+     "      action: actionOf(el),\n"
+     "    });\n"
+     "  };\n"
+     "  const submitFrom = el => {\n"
+     "    const pws = passwordsNear(el).filter(i => i.value);\n"
+     "    if (!pws.length) {\n"
+     "      return;\n"
+     "    }\n"
+     "    const user = usernameFor(pws[0]);\n"
+     "    const m = {\n"
+     "      username: user ? String(user.value) : \"\",\n"
+     "      usernameName: user ? user.name || user.id : \"\",\n"
+     "      passwords: pws.slice(0, 3).map(i => ({\n"
+     "        value: String(i.value),\n"
+     "        name: i.name || i.id,\n"
+     "      })),\n"
+     "      action: actionOf(pws[0]),\n"
+     "    };\n"
+     "    const key = JSON.stringify(m);\n"
+     "    if (key == L.lastSubmit) {\n"
+     "      return;\n"
+     "    }\n"
+     "    L.lastSubmit = key;\n"
+     "    setTimeout(() => {\n"
+     "      if (L.lastSubmit == key) {\n"
+     "        L.lastSubmit = \"\";\n"
+     "      }\n"
+     "    }, 2000);\n"
+     "    post(\"submit\", m);\n"
+     "  };\n"
+     "  L.fill = (username, password) => {\n"
+     "    const f = L.field;\n"
+     "    if (!f || !f.isConnected || !usable(f)) {\n"
+     "      return false;\n"
+     "    }\n"
+     "    let user = null;\n"
+     "    let pw = null;\n"
+     "    if (isPassword(f)) {\n"
+     "      pw = f;\n"
+     "      user = usernameFor(f);\n"
+     "    } else {\n"
+     "      user = f;\n"
+     "      pw = passwordsNear(f)[0] || null;\n"
+     "    }\n"
+     "    const set = (el, v) => {\n"
+     "      if (!el || !usable(el)) {\n"
+     "        return;\n"
+     "      }\n"
+     "      el.value = v;\n"
+     "      el.dispatchEvent(new Event(\"input\", { bubbles: true }));\n"
+     "      el.dispatchEvent(new Event(\"change\", { bubbles: true }));\n"
+     "    };\n"
+     "    if (username) {\n"
+     "      set(user, username);\n"
+     "    }\n"
+     "    set(pw, password);\n"
+     "    return true;\n"
+     "  };\n"
+     "  addEventListener(\n"
+     "    \"focusin\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted) {\n"
+     "        show(ev.target);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"mousedown\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted && ev.target == document.activeElement && !L.open) {\n"
+     "        show(ev.target);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"focusout\",\n"
+     "    ev => {\n"
+     "      if (ev.target == L.field) {\n"
+     "        post(\"blur\", {});\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"input\",\n"
+     "    ev => {\n"
+     "      if (ev.isTrusted && ev.target == L.field && !isPassword(L.field)) {\n"
+     "        post(\"input\", { value: String(L.field.value).slice(0, 256) });\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"keydown\",\n"
+     "    ev => {\n"
+     "      if (!ev.isTrusted || ev.target != L.field) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const key = ev.key;\n"
+     "      if (!L.open) {\n"
+     "        if (key == \"ArrowDown\" && !ev.altKey) {\n"
+     "          show(L.field);\n"
+     "        } else if (key == \"Enter\" && isPassword(L.field)) {\n"
+     "          submitFrom(L.field);\n"
+     "        }\n"
+     "        return;\n"
+     "      }\n"
+     "      if (\n"
+     "        key == \"ArrowDown\" ||\n"
+     "        key == \"ArrowUp\" ||\n"
+     "        key == \"Escape\" ||\n"
+     "        (key == \"Enter\" && L.selected)\n"
+     "      ) {\n"
+     "        ev.preventDefault();\n"
+     "        ev.stopImmediatePropagation();\n"
+     "        post(\"key\", { key });\n"
+     "      } else if (key == \"Tab\" || key == \"Enter\") {\n"
+     "        post(\"key\", { key });\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"submit\",\n"
+     "    ev => {\n"
+     "      if (ev.target instanceof HTMLFormElement) {\n"
+     "        const pw = Array.from(ev.target.querySelectorAll(\"input\")).find(\n"
+     "          i => isPassword(i) || i.type == \"password\"\n"
+     "        );\n"
+     "        if (pw) {\n"
+     "          submitFrom(pw);\n"
+     "        }\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    \"click\",\n"
+     "    ev => {\n"
+     "      if (!ev.isTrusted) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const b =\n"
+     "        ev.target instanceof Element &&\n"
+     "        ev.target.closest(\"button, input[type=submit], input[type=button]\");\n"
+     "      if (!b || b.form) {\n"
+     "        return;\n"
+     "      }\n"
+     "      const f = L.field;\n"
+     "      const pw =\n"
+     "        f && f.isConnected ? (isPassword(f) ? f : passwordsNear(f)[0]) : null;\n"
+     "      if (pw) {\n"
+     "        submitFrom(pw);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  addEventListener(\n"
+     "    A,\n"
+     "    ev => {\n"
+     "      const d = ev.detail;\n"
+     "      if (!d || typeof d != \"object\") {\n"
+     "        return;\n"
+     "      }\n"
+     "      if (d.k == \"ping\" && d.probe) {\n"
+     "        d.probe.here = true;\n"
+     "      } else if (d.k == \"fill\") {\n"
+     "        L.fill(String(d.u), String(d.p));\n"
+     "      } else if (d.k == \"popup\") {\n"
+     "        L.open = !!d.open;\n"
+     "        L.selected = !!d.open && !!d.sel;\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "})();\n";
 
 // Handler switches (setHandlerEnabled); all on by default.
 bool gCertHandler = true;
@@ -855,6 +1327,7 @@ cef_display_handler_t gDisplay;
 cef_request_handler_t gRequest;
 cef_jsdialog_handler_t gJSDialog;
 cef_permission_handler_t gPermission;
+cef_context_menu_handler_t gContextMenu;
 
 void AppendSwitch(cef_command_line_t* aCmd, NSString* aName,
                   NSString* aValue = nil) {
@@ -889,18 +1362,54 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
     AppendSwitch(aCmd, @"log-net-log", gNetLogPath);
     AppendSwitch(aCmd, @"net-log-capture-mode", @"Default");
   }
-  if (!getenv("WHIMSY_CHROMIUM_NO_HARDENING")) {
+  // Gate 11 (W2): no Google or other background calls. These stay on even
+  // with WHIMSY_CHROMIUM_NO_HARDENING; the prefs half is in
+  // ApplyPrivacyPrefs. The browser features behind each host:
+  //   www.google.com: SearchEnginePreconnect2, PreconnectToSearch
+  //   clients2.google.com/time: NetworkTimeServiceQuerying
+  //   www.gstatic.com (translate ranker): TranslateRankerQuery
+  //   content-autofill.googleapis.com: AutofillServerCommunication
+  // and --disable-background-networking catches the rest (captive portal
+  // checks, variations, component and extension updates).
+  //   www.gstatic.com (translate ranker, again): TranslateRankerEnforcement
+  //     loads the same model as TranslateRankerQuery, so both must be off
+  //   www.google.com (search warm-ups): Prewarm (/search/warmup.html in a
+  //     hidden page), HttpDiskCachePrewarming (Google's page and its
+  //     www.gstatic.com subresources into the cache),
+  //     PrewarmServiceWorkerRegistrationForDSE, DeviceBoundSessionsDsePrewarmer
+  //   www.google.com/async/folae (AI Mode eligibility, at every profile's
+  //     start): AimEnabled, AimServerEligibilityEnabled,
+  //     AimServerRequestOnStartupEnabled, AimServerRequestOnIdentityChangeEnabled
+  // Chromium's default search engine is always Google for a user profile
+  // (default_search_provider.enabled only counts as a policy), so each
+  // feature that talks to the default search engine is turned off here, and
+  // the prefs those features also read are seeded before each profile loads
+  // (SeedPrivacyPrefs) as well as set once it has (ApplyPrivacyPrefs).
+  NSString* googleOff =
+      @"SearchEnginePreconnect2,PreconnectToSearch,NetworkTimeServiceQuerying,"
+      @"TranslateRankerQuery,TranslateRankerEnforcement,"
+      @"AutofillServerCommunication,Prewarm,HttpDiskCachePrewarming,"
+      @"PrewarmServiceWorkerRegistrationForDSE,DeviceBoundSessionsDsePrewarmer,"
+      @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
+      @"AimServerRequestOnIdentityChangeEnabled";
+  AppendSwitch(aCmd, @"disable-background-networking");
+  AppendSwitch(aCmd, @"disable-domain-reliability");
+  AppendSwitch(aCmd, @"disable-component-update");
+  if (getenv("WHIMSY_CHROMIUM_NO_HARDENING")) {
+    AppendSwitch(aCmd, @"disable-features", googleOff);
+  } else {
     // design.md §1, carried over from Orion.
     NSString* features =
         @"UserMediaElement,UserMediaElementLegacy,FedCm,WebUSB,Serial,WebHID,"
         @"WebBluetooth,Notifications,PushMessaging,Topics,"
         @"AttributionReporting,Fledge,AdInterestGroupAPI,SharedStorage,"
         @"PrivateStateTokens,FencedFrames,WebPayments,PaymentRequest";
-    AppendSwitch(aCmd, @"disable-features", features);
+    // One --disable-features: Chromium reads only the last one given.
+    AppendSwitch(aCmd, @"disable-features",
+                 [NSString stringWithFormat:@"%@,%@", features, googleOff]);
     AppendSwitch(aCmd, @"disable-blink-features", features);
     AppendSwitch(aCmd, @"origin-trial-public-key",
                  @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    AppendSwitch(aCmd, @"disable-component-update");
     AppendSwitch(aCmd, @"disable-chrome-login-prompt");
   }
   Rel(aCmd);
@@ -923,10 +1432,155 @@ void CEF_CALLBACK OnScheduleMessagePumpWork(cef_browser_process_handler_t*,
   ScheduleWork(aDelayMs);
 }
 
+// Gate 11 (W2): the per-profile prefs that keep Chromium from calling
+// Google (the switches are in OnBeforeCommandLineProcessing). Set on the UI
+// thread once the context is initialized, before any tab can use it. Each
+// result lands in statsJson's privacyPrefs[<context>].
+//   google.com (DNS probes) and gstatic.com (captive portal checks after a
+//     certificate error): alternate_error_pages
+//   translate: translate.enabled
+//   content-autofill.googleapis.com: autofill.*
+//   passwordsleakcheck-pa.googleapis.com: leak detection, credentials service
+//   safebrowsing.googleapis.com: safebrowsing.*
+//   www.google.com (search engine preconnects and search prefetch):
+//     search.suggest_enabled, as the SearchSuggestEnabled policy sets it
+//   www.google.com/async/folae (AI Mode eligibility):
+//     omnibox.ai_mode_settings = 1, as the AIModeSettings policy sets it
+// default_search_provider.enabled stays for a future Chromium that reads it
+// outside policy; today the features in --disable-features do that job.
+// The ints are the values the matching Chrome policies set. An optional
+// pref that this Chromium doesn't register isn't reported (its features are
+// also in --disable-features).
+struct PrivacyPref {
+  const char* name;
+  bool isInt;
+  int intValue;
+  bool optional;
+};
+const PrivacyPref kPrivacyPrefs[] = {
+    {"default_search_provider.enabled", false, 0, false},
+    {"alternate_error_pages.enabled", false, 0, false},
+    {"translate.enabled", false, 0, false},
+    {"autofill.profile_enabled", false, 0, false},
+    {"autofill.credit_card_enabled", false, 0, false},
+    {"profile.password_manager_leak_detection", false, 0, false},
+    {"credentials_enable_service", false, 0, false},
+    {"safebrowsing.enabled", false, 0, false},
+    {"safebrowsing.enhanced", false, 0, false},
+    {"search.suggest_enabled", false, 0, false},
+    {"omnibox.ai_mode_settings", true, 1, true},
+};
+
+// Writes kPrivacyPrefs into the profile's Preferences file before CEF loads
+// the profile, so services that start with the profile (AI Mode eligibility,
+// translate, captive portal checks) already see them; ApplyPrivacyPrefs
+// can only set them once the profile is up. Keeps every other pref in the
+// file.
+void SeedPrivacyPrefs(NSString* aProfileDir) {
+  if (![aProfileDir length]) {
+    return;
+  }
+  NSFileManager* fm = [NSFileManager defaultManager];
+  [fm createDirectoryAtPath:aProfileDir
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:nil];
+  NSString* path = [aProfileDir stringByAppendingPathComponent:@"Preferences"];
+  NSMutableDictionary* root = nil;
+  if (NSData* data = [NSData dataWithContentsOfFile:path]) {
+    id parsed = [NSJSONSerialization
+        JSONObjectWithData:data
+                   options:NSJSONReadingMutableContainers
+                     error:nil];
+    if (![parsed isKindOfClass:[NSMutableDictionary class]]) {
+      // Not ours to rewrite: Chromium resets a broken file itself.
+      return;
+    }
+    root = parsed;
+  } else {
+    root = [NSMutableDictionary dictionary];
+  }
+  for (const PrivacyPref& pref : kPrivacyPrefs) {
+    NSArray* parts =
+        [[NSString stringWithUTF8String:pref.name] componentsSeparatedByString:@"."];
+    NSMutableDictionary* dict = root;
+    for (NSUInteger i = 0; i + 1 < parts.count; i++) {
+      id next = dict[parts[i]];
+      if (![next isKindOfClass:[NSMutableDictionary class]]) {
+        next = [NSMutableDictionary dictionary];
+        dict[parts[i]] = next;
+      }
+      dict = next;
+    }
+    dict[parts.lastObject] =
+        pref.isInt ? (id)@(pref.intValue) : (id)@(pref.intValue != 0);
+  }
+  NSData* out = [NSJSONSerialization dataWithJSONObject:root
+                                                options:0
+                                                  error:nil];
+  if (out) {
+    [out writeToFile:path atomically:YES];
+  }
+}
+
+void ApplyPrivacyPrefs(cef_request_context_t* aCtx, NSString* aKey) {
+  if (!aCtx || !gCef.value_create) {
+    return;
+  }
+  cef_preference_manager_t* prefs = &aCtx->base;
+  NSMutableDictionary* results = [NSMutableDictionary dictionary];
+  for (const PrivacyPref& pref : kPrivacyPrefs) {
+    const char* name = pref.name;
+    NSString* nsName = [NSString stringWithUTF8String:name];
+    CefStr cefName(nsName);
+    if (!prefs->has_preference(prefs, cefName.get())) {
+      if (!pref.optional) {
+        results[nsName] = @"missing";
+      }
+      continue;
+    }
+    cef_value_t* value = gCef.value_create();
+    if (!value) {
+      results[nsName] = @"no value";
+      continue;
+    }
+    if (pref.isInt) {
+      value->set_int(value, pref.intValue);
+    } else {
+      value->set_bool(value, pref.intValue != 0);
+    }
+    cef_string_t error = {};
+    // set_preference takes the value's reference.
+    int ok = prefs->set_preference(prefs, cefName.get(), value, &error);
+    results[nsName] =
+        ok ? @"off"
+           : [NSString stringWithFormat:@"failed: %@", FromCef(&error)];
+    gCef.utf16_clear(&error);
+    if (!ok) {
+      NSLog(@"WhimsyChromium: couldn't turn off %@ for %@: %@", nsName, aKey,
+            results[nsName]);
+    }
+  }
+  if (gStats) {
+    NSMutableDictionary* all = gStats[@"privacyPrefs"];
+    if (![all isKindOfClass:[NSMutableDictionary class]]) {
+      all = [NSMutableDictionary dictionary];
+      gStats[@"privacyPrefs"] = all;
+    }
+    all[aKey ?: @""] = results;
+  }
+}
+
 void CEF_CALLBACK OnContextInitialized(cef_browser_process_handler_t*) {
   gContextInitialized = true;
   if (gStats) {
     gStats[@"contextInitializedAtMs"] = @(NowMs());
+  }
+  // The global context (settings.cache_path) is a profile too.
+  if (cef_request_context_t* global =
+          gCef.get_global_context ? gCef.get_global_context() : nullptr) {
+    ApplyPrivacyPrefs(global, @"global");
+    RelContext(global);
   }
 }
 
@@ -952,6 +1606,11 @@ void CEF_CALLBACK OnAfterCreated(cef_life_span_handler_t*,
                                  cef_browser_t* aBrowser) {
   gOpenBrowsers++;
   EntryForBrowser(aBrowser);
+  int bid = aBrowser->get_identifier(aBrowser);
+  if (!gLiveBrowsers.count(bid)) {
+    gLiveBrowsers[bid] = aBrowser;  // keeps this call's reference
+    return;
+  }
   Rel(aBrowser);
 }
 
@@ -967,15 +1626,154 @@ void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
                                 cef_browser_t* aBrowser) {
   gOpenBrowsers--;
   gClosedBrowsers++;
+  auto it = gLiveBrowsers.find(aBrowser->get_identifier(aBrowser));
+  if (it != gLiveBrowsers.end()) {
+    Rel(it->second);
+    gLiveBrowsers.erase(it);
+  }
   Rel(aBrowser);
 }
 
+// W32 gaps: runs aCode in one frame (Whimsy's own scripts).
+void RunScriptInFrame(cef_frame_t* aFrame, NSString* aCode) {
+  if (!aFrame) {
+    return;
+  }
+  CefStr code(aCode);
+  CefStr url(@"about:whimsy-spike");
+  aFrame->execute_java_script(aFrame, code.get(), url.get(), 1);
+}
+
+// W32 gaps: Whimsy's frame script in every frame the page has now (frames
+// a script made without a load of their own get it here).
+void RunFrameScriptInAllFrames(cef_browser_t* aBrowser) {
+  if (!aBrowser || !gCef.list_alloc || !gCef.list_free) {
+    return;
+  }
+  cef_string_list_t ids = gCef.list_alloc();
+  if (!ids) {
+    return;
+  }
+  aBrowser->get_frame_identifiers(aBrowser, ids);
+  size_t count = gCef.list_size(ids);
+  for (size_t i = 0; i < count; i++) {
+    cef_string_t id = {};
+    if (gCef.list_value(ids, i, &id)) {
+      cef_frame_t* frame = aBrowser->get_frame_by_identifier(aBrowser, &id);
+      RunScriptInFrame(frame, kFrameScript);
+      Rel(frame);
+      gCef.utf16_clear(&id);
+    }
+  }
+  gCef.list_free(ids);
+}
+
+// W32 logins: a fresh random token.
+std::string RandomToken() {
+  uint8_t bytes[16];
+  arc4random_buf(bytes, sizeof(bytes));
+  char out[sizeof(bytes) * 2 + 1];
+  for (size_t i = 0; i < sizeof(bytes); i++) {
+    snprintf(out + i * 2, 3, "%02x", bytes[i]);
+  }
+  return std::string(out, sizeof(bytes) * 2);
+}
+
+NSString* JSStringLiteral(NSString* aStr);
+
+// W32 logins: the origin of an http(s) address, as Firefox's logins name
+// it ("" for anything else).
+NSString* WebOriginOf(NSString* aUrl) {
+  NSURL* url = aUrl.length ? [NSURL URLWithString:aUrl] : nil;
+  NSString* scheme = [url.scheme lowercaseString];
+  NSString* host = [url.host lowercaseString];
+  if (!host.length ||
+      !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
+    return @"";
+  }
+  if ([host containsString:@":"]) {
+    host = [NSString stringWithFormat:@"[%@]", host];
+  }
+  NSNumber* port = url.port;
+  bool standard = !port || ([scheme isEqualToString:@"http"] &&
+                            port.intValue == 80) ||
+                  ([scheme isEqualToString:@"https"] && port.intValue == 443);
+  return standard ? [NSString stringWithFormat:@"%@://%@", scheme, host]
+                  : [NSString stringWithFormat:@"%@://%@:%@", scheme, host,
+                                               port];
+}
+
+NSString* MainFrameOriginOf(cef_browser_t* aBrowser) {
+  cef_frame_t* frame =
+      aBrowser ? aBrowser->get_main_frame(aBrowser) : nullptr;
+  if (!frame) {
+    return @"";
+  }
+  NSString* origin = WebOriginOf(FromUserFree(frame->get_url(frame)));
+  Rel(frame);
+  return origin;
+}
+
+void RunLoginScript(TabEntry* aEntry, cef_frame_t* aFrame) {
+  if (aEntry->mLoginPost.empty() || aEntry->mLoginAct.empty()) {
+    return;
+  }
+  NSString* script = [[kLoginScript
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_POST__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mLoginPost.c_str()))]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_ACT__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mLoginAct.c_str()))];
+  script = [script stringByReplacingOccurrencesOfString:@"__WHIMSY_PREFIX__"
+                                             withString:JSStringLiteral(
+                                                            kLoginPrefix)];
+  RunScriptInFrame(aFrame, script);
+}
+
 // Load.
+// W32 gaps: each frame gets Whimsy's frame script as soon as its document
+// commits (before most of the page's own scripts), and again when it has
+// loaded. A new main-frame document plays nothing until its frames say so.
+void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
+                              cef_frame_t* aFrame, cef_transition_type_t) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame) {
+    RunScriptInFrame(aFrame, kFrameScript);
+    if (aFrame->is_main(aFrame)) {
+      entry->mAudioFrames.clear();
+      entry->mAudio = false;
+      entry->mEpoch = RandomToken();
+      entry->mLoginPost = RandomToken();
+      entry->mLoginAct = RandomToken();
+      RunLoginScript(entry, aFrame);
+    }
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
+void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
+                            cef_frame_t* aFrame, int) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame) {
+    RunScriptInFrame(aFrame, kFrameScript);
+    if (aFrame->is_main(aFrame)) {
+      RunLoginScript(entry, aFrame);
+    }
+  }
+  Rel(aFrame);
+  Rel(aBrowser);
+}
+
 void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
                                        cef_browser_t* aBrowser, int aLoading,
                                        int aBack, int aForward) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    if (!aLoading) {
+      RunFrameScriptInAllFrames(aBrowser);
+    }
     entry->mLoading = aLoading;
     entry->mCanGoBack = aBack;
     entry->mCanGoForward = aForward;
@@ -1049,6 +1847,52 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
                                   const cef_string_t* aMessage,
                                   const cef_string_t*, int) {
   NSString* msg = FromCef(aMessage);
+  if ([msg hasPrefix:kAudioPrefix]) {
+    // "<document key>:1" or ":0".
+    NSString* rest = [msg substringFromIndex:[kAudioPrefix length]];
+    NSRange colon = [rest rangeOfString:@":" options:NSBackwardsSearch];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    if (entry && colon.location != NSNotFound && colon.location > 0) {
+      std::string key(
+          [[rest substringToIndex:colon.location] UTF8String] ?: "");
+      if ([[rest substringFromIndex:colon.location + 1] isEqualToString:@"1"]) {
+        entry->mAudioFrames.insert(key);
+      } else {
+        entry->mAudioFrames.erase(key);
+      }
+      entry->mAudio = !entry->mAudioFrames.empty();
+    }
+    Rel(aBrowser);
+    return 1;
+  }
+  if ([msg hasPrefix:kLoginPrefix]) {
+    // "<mLoginPost>:<json>", from the main frame's login script only.
+    NSString* rest = [msg substringFromIndex:[kLoginPrefix length]];
+    NSRange colon = [rest rangeOfString:@":"];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    NSString* origin = entry ? MainFrameOriginOf(aBrowser) : @"";
+    if (entry && colon.location != NSNotFound && !entry->mLoginPost.empty() &&
+        [[rest substringToIndex:colon.location]
+            isEqualToString:@(entry->mLoginPost.c_str())] &&
+        origin.length) {
+      NSData* data = [[rest substringFromIndex:colon.location + 1]
+          dataUsingEncoding:NSUTF8StringEncoding];
+      id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                      options:0
+                                                        error:nil]
+                    : nil;
+      if ([obj isKindOfClass:[NSDictionary class]] &&
+          [((NSDictionary*)obj)[@"k"] isKindOfClass:[NSString class]]) {
+        NSMutableDictionary* payload = [[obj mutableCopy] autorelease];
+        [payload removeObjectForKey:@"t"];
+        payload[@"e"] = @(entry->mEpoch.c_str());
+        payload[@"origin"] = origin;
+        NotifyListener(entry->mId, @"login", ToJSON(payload));
+      }
+    }
+    Rel(aBrowser);
+    return 1;
+  }
   Rel(aBrowser);
   if ([msg hasPrefix:kEvalPrefix]) {
     NSString* rest = [msg substringFromIndex:[kEvalPrefix length]];
@@ -1162,8 +2006,126 @@ void CEF_CALLBACK OnRenderProcessTerminated(cef_request_handler_t*,
                                             int, const cef_string_t*) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    entry->mAudio = false;
+    entry->mAudioFrames.clear();
+    entry->mRendererPid = 0;
+    entry->mRendererChildId = 0;
+    entry->mCapture = false;
+    NotifyListener(entry->mId, @"loading", @"false");
     NotifyListener(entry->mId, @"crashed", @"");
   }
+  Rel(aBrowser);
+}
+
+// W32 parity: the camera or microphone in use (Gecko's tab unloader keeps a
+// tab that captures).
+void CEF_CALLBACK OnMediaAccessChange(cef_display_handler_t*,
+                                      cef_browser_t* aBrowser, int aVideo,
+                                      int aAudio) {
+  if (TabEntry* entry = EntryForBrowser(aBrowser)) {
+    entry->mCapture = aVideo || aAudio;
+  }
+  Rel(aBrowser);
+}
+
+// W32 parity: Gecko's own context menu (nsContextMenu) replaces Chromium's.
+// The cleared model cancels Chromium's menu; what was right-clicked goes to
+// WhimsyEngineContextMenu as a "contextmenu" event, in the view's points.
+void CEF_CALLBACK OnBeforeContextMenu(cef_context_menu_handler_t*,
+                                      cef_browser_t* aBrowser,
+                                      cef_frame_t* aFrame,
+                                      cef_context_menu_params_t* aParams,
+                                      cef_menu_model_t* aModel) {
+  CountCall(@"OnBeforeContextMenu");
+  if (aModel) {
+    aModel->clear(aModel);
+  }
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aParams) {
+    cef_context_menu_params_t* p = aParams;
+    int types = int(p->get_type_flags(p));
+    int media = int(p->get_media_state_flags(p));
+    int edit = int(p->get_edit_state_flags(p));
+    NSString* mediaType = @"";
+    switch (p->get_media_type(p)) {
+      case CM_MEDIATYPE_IMAGE:
+        mediaType = @"image";
+        break;
+      case CM_MEDIATYPE_VIDEO:
+        mediaType = @"video";
+        break;
+      case CM_MEDIATYPE_AUDIO:
+        mediaType = @"audio";
+        break;
+      case CM_MEDIATYPE_CANVAS:
+        mediaType = @"canvas";
+        break;
+      default:
+        break;
+    }
+    NSMutableArray* suggestions = [NSMutableArray array];
+    if (gCef.list_alloc && gCef.list_free) {
+      cef_string_list_t list = gCef.list_alloc();
+      if (list && p->get_dictionary_suggestions(p, list)) {
+        size_t count = gCef.list_size(list);
+        for (size_t i = 0; i < count; i++) {
+          cef_string_t word = {};
+          if (gCef.list_value(list, i, &word)) {
+            [suggestions addObject:FromCef(&word)];
+            gCef.utf16_clear(&word);
+          }
+        }
+      }
+      if (list) {
+        gCef.list_free(list);
+      }
+    }
+    NotifyListener(entry->mId, @"contextmenu", ToJSON(@{
+      @"x" : @(p->get_xcoord(p)),
+      @"y" : @(p->get_ycoord(p)),
+      @"linkURL" : FromUserFree(p->get_link_url(p)),
+      @"srcURL" : FromUserFree(p->get_source_url(p)),
+      @"mediaType" : mediaType,
+      @"hasImageContents" : @(p->has_image_contents(p) != 0),
+      @"titleText" : FromUserFree(p->get_title_text(p)),
+      @"pageURL" : FromUserFree(p->get_page_url(p)),
+      @"frameURL" : FromUserFree(p->get_frame_url(p)),
+      @"charset" : FromUserFree(p->get_frame_charset(p)),
+      @"inFrame" : @((types & CM_TYPEFLAG_FRAME) != 0 ||
+                     (aFrame && !aFrame->is_main(aFrame))),
+      // W32 gaps: the right-clicked frame, for evaluateInFrame().
+      @"frameKey" : aFrame ? FromUserFree(aFrame->get_identifier(aFrame))
+                           : @"",
+      @"selectionText" : FromUserFree(p->get_selection_text(p)),
+      @"isEditable" : @(p->is_editable(p) != 0),
+      @"spellCheck" : @(p->is_spell_check_enabled(p) != 0),
+      @"misspelledWord" : FromUserFree(p->get_misspelled_word(p)),
+      @"suggestions" : suggestions,
+      @"edit" : @{
+        @"undo" : @((edit & CM_EDITFLAG_CAN_UNDO) != 0),
+        @"redo" : @((edit & CM_EDITFLAG_CAN_REDO) != 0),
+        @"cut" : @((edit & CM_EDITFLAG_CAN_CUT) != 0),
+        @"copy" : @((edit & CM_EDITFLAG_CAN_COPY) != 0),
+        @"paste" : @((edit & CM_EDITFLAG_CAN_PASTE) != 0),
+        @"delete" : @((edit & CM_EDITFLAG_CAN_DELETE) != 0),
+        @"selectAll" : @((edit & CM_EDITFLAG_CAN_SELECT_ALL) != 0),
+      },
+      @"media" : @{
+        @"error" : @((media & CM_MEDIAFLAG_IN_ERROR) != 0),
+        @"paused" : @((media & CM_MEDIAFLAG_PAUSED) != 0),
+        @"muted" : @((media & CM_MEDIAFLAG_MUTED) != 0),
+        @"loop" : @((media & CM_MEDIAFLAG_LOOP) != 0),
+        @"canSave" : @((media & CM_MEDIAFLAG_CAN_SAVE) != 0),
+        @"hasAudio" : @((media & CM_MEDIAFLAG_HAS_AUDIO) != 0),
+        @"controls" : @((media & CM_MEDIAFLAG_CONTROLS) != 0),
+        @"pictureInPicture" :
+            @((media & CM_MEDIAFLAG_PICTURE_IN_PICTURE) != 0),
+      },
+    }));
+  }
+  Rel(aModel);
+  Rel(aParams);
+  Rel(aFrame);
   Rel(aBrowser);
 }
 
@@ -1268,7 +2230,110 @@ void CEF_CALLBACK OnDismissPermissionPrompt(cef_permission_handler_t*,
   Rel(aBrowser);
 }
 
+// W32 gaps: downloads. Chromium asks where each goes; Firefox's own download
+// code chooses (the "download-destination" request), then shows it in the
+// downloads list.
+cef_download_handler_t gDownload;
+
+int CEF_CALLBACK OnBeforeDownload(cef_download_handler_t*,
+                                  cef_browser_t* aBrowser,
+                                  cef_download_item_t* aItem,
+                                  const cef_string_t* aSuggestedName,
+                                  cef_before_download_callback_t* aCallback) {
+  CountCall(@"OnBeforeDownload");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (!entry || !entry->mListener || !aItem || !aCallback) {
+    // Unanswered, the callback cancels the download.
+    Rel(aCallback);
+    Rel(aItem);
+    Rel(aBrowser);
+    return 1;
+  }
+  uint32_t dl = aItem->get_id(aItem);
+  NSString* url = FromUserFree(aItem->get_url(aItem));
+  NSString* original = FromUserFree(aItem->get_original_url(aItem));
+  NSString* tag = @"";
+  int bid = aBrowser->get_identifier(aBrowser);
+  for (auto it = gRequestedDownloads.begin(); it != gRequestedDownloads.end();
+       ++it) {
+    NSString* asked = nsCocoaUtils::ToNSString(it->mURL);
+    if (it->mBrowserId == bid &&
+        ([asked isEqualToString:original] || [asked isEqualToString:url])) {
+      tag = nsCocoaUtils::ToNSString(it->mTag);
+      gRequestedDownloads.erase(it);
+      break;
+    }
+  }
+  ReleaseDownload(dl);
+  ChromiumDownload& record = gChromiumDownloads[dl];
+  record.mListener = entry->mListener;
+  int64_t total = aItem->get_total_bytes(aItem);
+  uint32_t req = AddPending(PendingKind::Download, 0, aCallback, dl);
+  NotifyDownload(record.mListener, "download-destination", @{
+    @"req" : @(req),
+    @"dl" : @(dl),
+    @"url" : url.length ? url : original,
+    @"filename" : aSuggestedName ? FromCef(aSuggestedName) : @"",
+    @"mime" : FromUserFree(aItem->get_mime_type(aItem)),
+    @"total" : @(total > 0 ? total : -1),
+    @"tag" : tag,
+  });
+  Rel(aItem);
+  Rel(aBrowser);
+  return 1;
+}
+
+void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
+                                    cef_browser_t* aBrowser,
+                                    cef_download_item_t* aItem,
+                                    cef_download_item_callback_t* aCallback) {
+  uint32_t dl = aItem ? aItem->get_id(aItem) : 0;
+  auto it = gChromiumDownloads.find(dl);
+  if (!aItem || it == gChromiumDownloads.end()) {
+    Rel(aCallback);
+    Rel(aItem);
+    Rel(aBrowser);
+    return;
+  }
+  ChromiumDownload& record = it->second;
+  Rel(record.mCallback);
+  record.mCallback = aCallback;
+  if (record.mCancelled && aCallback && !aItem->is_canceled(aItem)) {
+    aCallback->cancel(aCallback);
+  }
+  if (record.mStarted) {
+    NSString* state = nil;
+    if (aItem->is_complete(aItem)) {
+      state = @"done";
+    } else if (aItem->is_canceled(aItem)) {
+      state = @"cancelled";
+    } else if (aItem->is_interrupted(aItem)) {
+      state = @"failed";
+    }
+    int64_t total = aItem->get_total_bytes(aItem);
+    NotifyDownload(record.mListener, "download", @{
+      @"dl" : @(dl),
+      @"state" : state ?: @"progress",
+      @"current" : @(aItem->get_received_bytes(aItem)),
+      @"total" : @(total > 0 ? total : -1),
+    });
+    if (state) {
+      ReleaseDownload(dl);
+    }
+  } else if (aItem->is_canceled(aItem) || aItem->is_interrupted(aItem)) {
+    ReleaseDownload(dl);
+  }
+  Rel(aItem);
+  Rel(aBrowser);
+}
+
 // Client.
+cef_download_handler_t* CEF_CALLBACK GetDownloadHandler(cef_client_t*) {
+  return &gDownload;
+}
+cef_context_menu_handler_t* CEF_CALLBACK GetContextMenuHandler(cef_client_t*) {
+  return &gContextMenu;
+}
 cef_life_span_handler_t* CEF_CALLBACK GetLifeSpanHandler(cef_client_t*) {
   return &gLifeSpan;
 }
@@ -1314,12 +2379,15 @@ void InitHandlers() {
   InitStatic(gLoad);
   gLoad.on_loading_state_change = OnLoadingStateChange;
   gLoad.on_load_error = OnLoadError;
+  gLoad.on_load_start = OnLoadStart;
+  gLoad.on_load_end = OnLoadEnd;
 
   InitStatic(gDisplay);
   gDisplay.on_address_change = OnAddressChange;
   gDisplay.on_title_change = OnTitleChange;
   gDisplay.on_favicon_urlchange = OnFaviconChange;
   gDisplay.on_console_message = OnConsoleMessage;
+  gDisplay.on_media_access_change = OnMediaAccessChange;
 
   InitStatic(gRequest);
   gRequest.get_auth_credentials = GetAuthCredentials;
@@ -1337,7 +2405,16 @@ void InitHandlers() {
   gPermission.on_show_permission_prompt = OnShowPermissionPrompt;
   gPermission.on_dismiss_permission_prompt = OnDismissPermissionPrompt;
 
+  InitStatic(gContextMenu);
+  gContextMenu.on_before_context_menu = OnBeforeContextMenu;
+
+  InitStatic(gDownload);
+  gDownload.on_before_download = OnBeforeDownload;
+  gDownload.on_download_updated = OnDownloadUpdated;
+
   InitStatic(gClient);
+  gClient.get_download_handler = GetDownloadHandler;
+  gClient.get_context_menu_handler = GetContextMenuHandler;
   gClient.get_life_span_handler = GetLifeSpanHandler;
   gClient.get_load_handler = GetLoadHandler;
   gClient.get_display_handler = GetDisplayHandler;
@@ -1486,7 +2563,7 @@ bool Sym(F& aOut, const char* aName) {
 
 bool EnsureCef() {
   if (gState == CefState::Ready) {
-    return true;
+    return !gShuttingDown;
   }
   if (gState != CefState::Unloaded) {
     return false;
@@ -1532,9 +2609,16 @@ bool EnsureCef() {
       !Sym(gCef.utf16_clear, "cef_string_utf16_clear") ||
       !Sym(gCef.userfree_free, "cef_string_userfree_utf16_free") ||
       !Sym(gCef.list_size, "cef_string_list_size") ||
-      !Sym(gCef.list_value, "cef_string_list_value")) {
+      !Sym(gCef.list_value, "cef_string_list_value") ||
+      !Sym(gCef.value_create, "cef_value_create")) {
     return false;
   }
+  gCef.list_alloc = reinterpret_cast<decltype(gCef.list_alloc)>(
+      dlsym(gCef.lib, "cef_string_list_alloc"));
+  gCef.list_free = reinterpret_cast<decltype(gCef.list_free)>(
+      dlsym(gCef.lib, "cef_string_list_free"));
+  gCef.task_manager_get = reinterpret_cast<decltype(gCef.task_manager_get)>(
+      dlsym(gCef.lib, "cef_task_manager_get"));
   // Must come first: it fixes the API version the framework speaks.
   const char* hash = gCef.api_hash(CEF_API_VERSION, 0);
   gStats[@"apiHash"] = hash ? [NSString stringWithUTF8String:hash] : @"";
@@ -1568,6 +2652,7 @@ bool EnsureCef() {
   // --main-bundle-path so both sides use Whimsy's bundle ID.
   NSString* mainBundle = [[NSBundle mainBundle] bundlePath] ?: @"";
   SetCefString(&settings.main_bundle_path, mainBundle);
+  SeedPrivacyPrefs([root stringByAppendingPathComponent:@"global"]);
   SetCefString(&settings.cache_path,
                [root stringByAppendingPathComponent:@"global"]);
   SetCefString(&settings.log_file,
@@ -1679,6 +2764,8 @@ struct ContextHandler {
 void CEF_CALLBACK OnRequestContextInitialized(
     cef_request_context_handler_t* aSelf, cef_request_context_t* aCtx) {
   auto* h = reinterpret_cast<ContextHandler*>(aSelf);
+  // Before the context counts as ready, so no page loads without them.
+  ApplyPrivacyPrefs(aCtx, [NSString stringWithUTF8String:h->key.c_str()]);
   gReadyContexts.insert(h->key);
   if (gStats) {
     NSMutableDictionary* ready = gStats[@"contextReadyMs"];
@@ -1690,6 +2777,16 @@ void CEF_CALLBACK OnRequestContextInitialized(
         @(NowMs() - h->createdMs);
   }
   RelContext(aCtx);
+  // W1: tell WhimsyChromium.whenContextReady, outside CEF's callback.
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::ContextReady", [key = h->key] {
+        nsCOMPtr<nsIObserverService> obs =
+            mozilla::services::GetObserverService();
+        if (obs) {
+          obs->NotifyObservers(nullptr, "whimsy-chromium-context-ready",
+                               NS_ConvertUTF8toUTF16(key.c_str()).get());
+        }
+      }));
 }
 
 // One request context per Whimsy profile (data store), each with its own
@@ -1700,14 +2797,19 @@ cef_request_context_t* ContextFor(NSString* aStore) {
   if (it != gContexts.end()) {
     return it->second;
   }
+  if (gState != CefState::Ready || gShuttingDown) {
+    // A context made now would outlive CefShutdown.
+    return nullptr;
+  }
   cef_request_context_settings_t settings = {};
   settings.size = sizeof(settings);
   settings.persist_session_cookies = 0;
   if (!key.empty() && key != "ephemeral") {
-    SetCefString(&settings.cache_path,
-                 [RootCachePath()
-                     stringByAppendingPathComponent:
-                         [NSString stringWithUTF8String:key.c_str()]]);
+    NSString* dir = [RootCachePath()
+        stringByAppendingPathComponent:[NSString
+                                           stringWithUTF8String:key.c_str()]];
+    SeedPrivacyPrefs(dir);
+    SetCefString(&settings.cache_path, dir);
   }
   auto* handler = new ContextHandler();
   InitStatic(handler->handler);
@@ -1844,26 +2946,24 @@ NSDictionary* DoShutdown(NSString* aReason) {
   r[@"reason"] = aReason;
   r[@"helpersBefore"] = HelperProcesses();
   r[@"openBrowsersBefore"] = @(gOpenBrowsers);
+  r[@"tabsBefore"] = @(gTabs ? gTabs->Length() : 0);
+  gShuttingDown = true;
   double t0 = NowMs();
+  // Each tab closes as DestroyTab closes it: ask Chromium to close the
+  // browser, then take its host view out of the window at once. Chromium
+  // finishes the close (OnBeforeClose) only once its view is gone, so
+  // waiting with the views still in place never ends, and CefShutdown with
+  // live browsers trips a Chromium CHECK (SIGTRAP) as the app exits.
   if (gTabs) {
     for (auto& entry : *gTabs) {
       CancelPendingForTab(entry.mId);
       if (entry.mBrowser) {
-        cef_browser_host_t* host = entry.mBrowser->get_host(entry.mBrowser);
-        if (host) {
+        if (cef_browser_host_t* host =
+                entry.mBrowser->get_host(entry.mBrowser)) {
           host->close_browser(host, 1);
           Rel(host);
         }
       }
-    }
-  }
-  double end = NowMs() + 2000;
-  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns,
-                     [end] { return gOpenBrowsers <= 0 || NowMs() >= end; });
-  r[@"closeBrowsersMs"] = @(NowMs() - t0);
-  r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
-  if (gTabs) {
-    for (auto& entry : *gTabs) {
       Rel(entry.mBrowser);
       entry.mBrowser = nullptr;
       [entry.mHost removeFromSuperview];
@@ -1877,6 +2977,40 @@ NSDictionary* DoShutdown(NSString* aReason) {
     }
     gTabs = nullptr;
   }
+  // Browsers no tab owns (one whose tab was destroyed mid-close, or one
+  // Chromium opened itself) close too.
+  int untracked = 0;
+  for (auto& [bid, browser] : gLiveBrowsers) {
+    if (cef_browser_host_t* host = browser->get_host(browser)) {
+      host->close_browser(host, 1);
+      Rel(host);
+      untracked++;
+    }
+  }
+  r[@"liveBrowsersClosed"] = @(untracked);
+  // Pump CEF at every turn of the spin, not only when its own timer fires,
+  // so the closes finish as soon as Chromium can finish them. Not while
+  // DoShutdown runs inside a CEF callback: CEF's pump isn't reentrant.
+  double end = NowMs() + 2000;
+  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns, [end] {
+    if (gOpenBrowsers > 0 && !gInWork && gCef.do_message_loop_work) {
+      gInWork = true;
+      gCef.do_message_loop_work();
+      gInWork = false;
+    }
+    return gOpenBrowsers <= 0 || NowMs() >= end;
+  });
+  r[@"closeBrowsersMs"] = @(NowMs() - t0);
+  r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
+  for (auto& [bid, browser] : gLiveBrowsers) {
+    Rel(browser);
+  }
+  gLiveBrowsers.clear();
+  for (auto& [dl, download] : gChromiumDownloads) {
+    Rel(download.mCallback);
+  }
+  gChromiumDownloads.clear();
+  gRequestedDownloads.clear();
   gEvalPromises.clear();
   for (auto& [key, ctx] : gContexts) {
     RelContext(ctx);
@@ -1947,7 +3081,8 @@ void UpdateHoles(NSView* aChildView) {
       if (entry.mChildView == aChildView && entry.mBelow && entry.mVisible &&
           !NSIsEmptyRect(entry.mHoleInChild)) {
         holes.push_back(EngineHole{entry.mHoleInChild, entry.mHoleRadius,
-                                   entry.mExclusionsInChild});
+                                   entry.mExclusionsInChild,
+                                   entry.mHitOnlyInChild});
       }
     }
   }
@@ -1989,6 +3124,159 @@ cef_frame_t* MainFrameOf(TabEntry* aEntry) {
   return aEntry && aEntry->mBrowser
              ? aEntry->mBrowser->get_main_frame(aEntry->mBrowser)
              : nullptr;
+}
+
+// W32 gaps: the renderer process that hosts a tab's main frame, for the
+// tab unloader. CEF names no process for a browser, and its frame
+// identifiers are only documented as unique, so a match is accepted only
+// when two independent sources agree:
+//  - the main frame's identifier reads "<child id>-<token>" and exactly one
+//    renderer helper was launched with that --renderer-client-id, or
+//  - Chromium's task manager reports the tab's memory, and exactly one
+//    renderer helper's footprint is that close to it.
+// When both are available they must name the same process. Anything else
+// reports no process (pid 0), as before.
+int ChildIdFromFrameIdentifier(NSString* aIdentifier) {
+  NSRange dash = [aIdentifier rangeOfString:@"-"];
+  if (dash.location == NSNotFound || dash.location == 0) {
+    return 0;
+  }
+  NSString* head = [aIdentifier substringToIndex:dash.location];
+  NSCharacterSet* nonDigits =
+      [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+  if ([head rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+    return 0;
+  }
+  return [head intValue];
+}
+
+struct RendererHelper {
+  pid_t mPid;
+  int mClientId;
+  uint64_t mFootprint;
+};
+
+std::vector<RendererHelper> RendererHelpers() {
+  std::vector<RendererHelper> out;
+  for (NSDictionary* helper in HelperProcesses()) {
+    if (![helper[@"type"] isEqual:@"renderer"]) {
+      continue;
+    }
+    pid_t pid = [helper[@"pid"] intValue];
+    int client = 0;
+    for (NSString* arg in ProcArgs(pid)) {
+      if ([arg hasPrefix:@"--renderer-client-id="]) {
+        client = [[arg substringFromIndex:21] intValue];
+      }
+    }
+    rusage_info_v2 ru = {};
+    uint64_t footprint = 0;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2,
+                        reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+      footprint = ru.ri_phys_footprint;
+    }
+    out.push_back(RendererHelper{pid, client, footprint});
+  }
+  return out;
+}
+
+// The task manager's memory for the browser's task, or -1.
+int64_t TaskMemoryForBrowser(int aBrowserId) {
+  if (!aBrowserId || !gCef.task_manager_get) {
+    return -1;
+  }
+  cef_task_manager_t* tm = gCef.task_manager_get();
+  if (!tm) {
+    return -1;
+  }
+  int64_t memory = -1;
+  int64_t task = tm->get_task_id_for_browser_id(tm, aBrowserId);
+  if (task >= 0) {
+    cef_task_info_t info = {};
+    info.size = sizeof(info);
+    if (tm->get_task_info(tm, task, &info)) {
+      memory = info.memory;
+    }
+    gCef.utf16_clear(&info.title);
+  }
+  Rel(tm);
+  return memory;
+}
+
+bool FootprintsAgree(uint64_t aA, uint64_t aB) {
+  uint64_t diff = aA > aB ? aA - aB : aB - aA;
+  uint64_t larger = std::max(aA, aB);
+  return diff <= std::max<uint64_t>(32ull << 20, larger * 3 / 10);
+}
+
+bool IsRendererHelper(pid_t aPid, int aClientId) {
+  bool renderer = false;
+  int client = 0;
+  for (NSString* arg in ProcArgs(aPid)) {
+    if ([arg isEqualToString:@"--type=renderer"]) {
+      renderer = true;
+    } else if ([arg hasPrefix:@"--renderer-client-id="]) {
+      client = [[arg substringFromIndex:21] intValue];
+    }
+  }
+  return renderer && (!aClientId || client == aClientId);
+}
+
+pid_t RendererPidFor(TabEntry* aEntry) {
+  cef_frame_t* frame = MainFrameOf(aEntry);
+  NSString* identifier =
+      frame ? FromUserFree(frame->get_identifier(frame)) : @"";
+  Rel(frame);
+  int childId = ChildIdFromFrameIdentifier(identifier);
+  if (aEntry->mRendererPid && childId == aEntry->mRendererChildId &&
+      IsRendererHelper(aEntry->mRendererPid, childId)) {
+    return aEntry->mRendererPid;
+  }
+  aEntry->mRendererPid = 0;
+  aEntry->mRendererChildId = 0;
+  std::vector<RendererHelper> helpers = RendererHelpers();
+  pid_t byId = 0;
+  if (childId) {
+    int matches = 0;
+    for (const auto& helper : helpers) {
+      if (helper.mClientId == childId) {
+        byId = helper.mPid;
+        matches++;
+      }
+    }
+    if (matches != 1) {
+      byId = 0;
+    }
+  }
+  int64_t memory = TaskMemoryForBrowser(aEntry->mBrowserId);
+  pid_t byMemory = 0;
+  bool memoryAgrees = false;
+  if (memory > 0) {
+    int matches = 0;
+    for (const auto& helper : helpers) {
+      if (FootprintsAgree(helper.mFootprint, uint64_t(memory))) {
+        matches++;
+        byMemory = helper.mPid;
+        if (helper.mPid == byId) {
+          memoryAgrees = true;
+        }
+      }
+    }
+    if (matches != 1) {
+      byMemory = 0;
+    }
+  }
+  pid_t pid = 0;
+  if (byId && (memory <= 0 || memoryAgrees)) {
+    pid = byId;
+  } else if (!byId && byMemory) {
+    pid = byMemory;
+  }
+  if (pid) {
+    aEntry->mRendererPid = pid;
+    aEntry->mRendererChildId = byId ? childId : 0;
+  }
+  return pid;
 }
 
 NSArray* ViewTree(NSView* aView, int aDepth) {
@@ -2127,17 +3415,6 @@ NSString* JSStringLiteral(NSString* aStr) {
                                          encoding:NSUTF8StringEncoding]
       autorelease];
   return [arr substringWithRange:NSMakeRange(1, [arr length] - 2)];
-}
-
-void RunScript(TabEntry* aEntry, NSString* aCode) {
-  cef_frame_t* frame = MainFrameOf(aEntry);
-  if (!frame) {
-    return;
-  }
-  CefStr code(aCode);
-  CefStr url(@"about:whimsy-spike");
-  frame->execute_java_script(frame, code.get(), url.get(), 1);
-  Rel(frame);
 }
 
 }  // namespace
@@ -2289,26 +3566,8 @@ nsWhimsyChromium::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
   NSRect rectInChild =
       NSMakeRect(aX, aY, std::max(0.0, aWidth), std::max(0.0, aHeight));
   entry->mHoleInChild = rectInChild;
-  entry->mExclusionsInChild.clear();
-  if (!aExclusionsJson.IsEmpty()) {
-    NSData* data = [nsCocoaUtils::ToNSString(aExclusionsJson)
-        dataUsingEncoding:NSUTF8StringEncoding];
-    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
-                                                       options:0
-                                                         error:nil]
-                     : nil;
-    if ([parsed isKindOfClass:[NSArray class]]) {
-      for (id item in (NSArray*)parsed) {
-        if ([item isKindOfClass:[NSArray class]] && [item count] >= 4) {
-          NSRect r = NSMakeRect([item[0] doubleValue], [item[1] doubleValue],
-                                [item[2] doubleValue], [item[3] doubleValue]);
-          if (r.size.width > 0.5 && r.size.height > 0.5) {
-            entry->mExclusionsInChild.push_back(r);
-          }
-        }
-      }
-    }
-  }
+  ParseExclusions(aExclusionsJson, entry->mExclusionsInChild,
+                  entry->mHitOnlyInChild);
   NSView* parent = [entry->mHost superview];
   NSRect frame = rectInChild;
   if (parent && parent != entry->mChildView) {
@@ -2464,10 +3723,12 @@ nsWhimsyChromium::SetReservedShortcuts(uint32_t aId,
   return NS_OK;
 }
 
-NS_IMETHODIMP
-nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
+// Runs aScript in aFrameKey's frame (the main frame when it names none
+// this browser still has) and resolves with its result. aTargeted gives the
+// script whimsyContextTarget(): the element the last right-click there hit.
+static nsresult EvaluateIn(uint32_t aId, const nsAString& aFrameKey,
+                           const nsAString& aScript, bool aTargeted,
                            JSContext* aCx, Promise** aOutPromise) {
-  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   NS_ENSURE_ARG_POINTER(aOutPromise);
   *aOutPromise = nullptr;
   TabEntry* entry = FindEntry(aId);
@@ -2483,20 +3744,103 @@ nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
   if (rv.Failed()) {
     return rv.StealNSResult();
   }
+  cef_frame_t* frame = nullptr;
+  if (!aFrameKey.IsEmpty()) {
+    CefStr key(nsCocoaUtils::ToNSString(aFrameKey));
+    frame = entry->mBrowser->get_frame_by_identifier(entry->mBrowser,
+                                                     key.get());
+    if (frame && !frame->is_valid(frame)) {
+      Rel(frame);
+      frame = nullptr;
+    }
+  }
+  if (!frame) {
+    frame = MainFrameOf(entry);
+  }
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
   uint32_t key = gNextEvalId++;
   gEvalPromises[key] = promise;
+  // Whimsy's own expression (the context menu's) runs as written, which
+  // a page's CSP can't refuse as it can eval().
+  NSString* run =
+      aTargeted
+          ? [NSString
+                stringWithFormat:
+                    @"const whimsyContextTarget=()=>window.__whimsyFrame?"
+                    @"window.__whimsyFrame.target():null;"
+                    @"try{r=await (\n%@\n)}catch(x){e=String(x)}",
+                    nsCocoaUtils::ToNSString(aScript)]
+          : [NSString
+                stringWithFormat:
+                    @"try{r=await (0,eval)(%@)}catch(x){e=String(x)}",
+                    JSStringLiteral(nsCocoaUtils::ToNSString(aScript))];
   NSString* code = [NSString
       stringWithFormat:
-          @"(async()=>{let r,e;try{r=await (0,eval)(%@)}catch(x){e=String(x)}"
+          @"(async()=>{let r,e;%@"
           @"let s=typeof r==='string'?r:(r===undefined||r===null)?'':"
           @"JSON.stringify(r);console.log(%@+%u+':'+JSON.stringify({r:s,e}))"
           @"})()",
-          JSStringLiteral(nsCocoaUtils::ToNSString(aScript)),
-          JSStringLiteral(kEvalPrefix), key];
-  RunScript(entry, code);
+          run, JSStringLiteral(kEvalPrefix), key];
+  RunScriptInFrame(frame, code);
+  Rel(frame);
   promise.forget(aOutPromise);
   return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::Evaluate(uint32_t aId, const nsAString& aScript,
+                           JSContext* aCx, Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  return EvaluateIn(aId, u""_ns, aScript, false, aCx, aOutPromise);
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's rows act on the frame it opened in.
+NS_IMETHODIMP
+nsWhimsyChromium::EvaluateInFrame(uint32_t aId, const nsAString& aFrame,
+                                  const nsAString& aScript, JSContext* aCx,
+                                  Promise** aOutPromise) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  return EvaluateIn(aId, aFrame, aScript, true, aCx, aOutPromise);
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: the context menu's Save rows download through Chromium, with
+// the page's cookies and referrer; the destination request carries aTag.
+NS_IMETHODIMP
+nsWhimsyChromium::StartDownload(uint32_t aId, const nsAString& aURL,
+                                const nsAString& aTag) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  cef_browser_host_t* host = HostOf(entry);
+  if (!host) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (gRequestedDownloads.size() > 64) {
+    gRequestedDownloads.erase(gRequestedDownloads.begin());
+  }
+  gRequestedDownloads.push_back(
+      RequestedDownload{entry->mBrowserId, nsString(aURL), nsString(aTag)});
+  CefStr url(nsCocoaUtils::ToNSString(aURL));
+  host->start_download(host, url.get());
+  Rel(host);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 gaps: Chromium checks spelling with macOS's spell checker.
+NS_IMETHODIMP
+nsWhimsyChromium::SpellLanguages(uint32_t, nsAString& aOut) {
+  SpellLanguagesJson(aOut);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetSpellLanguages(uint32_t, const nsAString& aLanguages) {
+  whimsy::SetSpellLanguages(aLanguages);
+  return NS_OK;
 }
 
 NS_IMETHODIMP
@@ -2523,11 +3867,22 @@ nsWhimsyChromium::HitTestAt(uint32_t aId, double aX, double aY,
              [hit isDescendantOf:entry->mChildView]) {
     aOut.AssignLiteral("gecko");
   } else {
-    // Name the view that won, so a test log shows what covered the point.
-    nsAutoString cls;
-    nsCocoaUtils::GetStringForNSString(NSStringFromClass([hit class]), cls);
-    aOut.AssignLiteral("other:");
-    aOut.Append(cls);
+    // Name the view that won, and what Gecko's view and the page's host
+    // said about the point, so a test log shows what covered it.
+    NSView* childParent = [entry->mChildView superview];
+    NSView* childHit =
+        childParent ? [entry->mChildView
+                          hitTest:[root convertPoint:inRoot toView:childParent]]
+                    : nil;
+    NSPoint inHost = [root convertPoint:inRoot toView:entry->mHost];
+    NSString* detail = [NSString
+        stringWithFormat:@"other:%@ at %.0f,%.0f (ChildView says %@, in host "
+                         @"%d, host hidden %d)",
+                         NSStringFromClass([hit class]), aX, aY,
+                         childHit ? NSStringFromClass([childHit class]) : @"nil",
+                         NSPointInRect(inHost, [entry->mHost bounds]) ? 1 : 0,
+                         [entry->mHost isHiddenOrHasHiddenAncestor] ? 1 : 0];
+    nsCocoaUtils::GetStringForNSString(detail, aOut);
   }
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
@@ -2600,10 +3955,23 @@ nsWhimsyChromium::SetCookies(const nsAString&, const nsAString&,
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 
+// W32 parity: a discarded Chromium tab comes back by its address (Chromium
+// has no state to restore from), with the title and icon Whimsy kept.
 NS_IMETHODIMP
-nsWhimsyChromium::SaveSessionState(uint32_t, nsAString& aOut) {
+nsWhimsyChromium::SaveSessionState(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   aOut.AssignLiteral("{}");
+  cef_frame_t* frame = MainFrameOf(FindEntry(aId));
+  if (!frame) {
+    return NS_OK;
+  }
+  NSString* url = FromUserFree(frame->get_url(frame));
+  Rel(frame);
+  if ([url length]) {
+    AssignNS(aOut, ToJSON(@{@"url" : url}));
+  }
   return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 NS_IMETHODIMP
@@ -2621,20 +3989,98 @@ nsWhimsyChromium::Respond(uint32_t, uint32_t aRequestId,
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
+// W32 gaps: cancelled from Firefox's downloads list.
 NS_IMETHODIMP
-nsWhimsyChromium::CancelDownload(uint32_t) { return NS_OK; }
-
-NS_IMETHODIMP
-nsWhimsyChromium::CurrentEpoch(uint32_t, nsAString& aOut) {
-  aOut.Truncate();
+nsWhimsyChromium::CancelDownload(uint32_t aDownloadId) {
+  auto it = gChromiumDownloads.find(aDownloadId);
+  if (it == gChromiumDownloads.end()) {
+    return NS_OK;
+  }
+  it->second.mCancelled = true;
+  if (cef_download_item_callback_t* cb = it->second.mCallback) {
+    cb->cancel(cb);
+  }
   return NS_OK;
 }
 
 NS_IMETHODIMP
-nsWhimsyChromium::EvaluateGuarded(uint32_t aId, const nsAString&,
+nsWhimsyChromium::CurrentEpoch(uint32_t aId, nsAString& aOut) {
+  aOut.Truncate();
+  TabEntry* entry = FindEntry(aId);
+  if (entry && entry->mBrowser) {
+    AppendUTF8toUTF16(entry->mEpoch, aOut);
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::EvaluateGuarded(uint32_t aId, const nsAString& aEpoch,
                                   const nsAString& aScript, JSContext* aCx,
                                   Promise** aOutPromise) {
+  TabEntry* entry = FindEntry(aId);
+  if (entry && !aEpoch.IsEmpty() &&
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch))) {
+    return NS_ERROR_INVALID_ARG;
+  }
   return Evaluate(aId, aScript, aCx, aOutPromise);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::LoginAction(uint32_t aId, const nsAString& aEpoch,
+                              const nsAString& aOrigin,
+                              const nsAString& aActionJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSDictionary* action = DictFromJSON(aActionJson);
+  NSString* kind = action[@"k"];
+  // The page must still be the document and origin the login message came
+  // from: checked here, and again in the page before it is touched (a new
+  // document has a new mLoginAct, so nothing there answers this one).
+  if (aEpoch.IsEmpty() || entry->mLoginAct.empty() ||
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch)) ||
+      !origin.length ||
+      ![origin isEqualToString:MainFrameOriginOf(entry->mBrowser)] ||
+      ![kind isKindOfClass:[NSString class]]) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSDictionary* detail;
+  if ([kind isEqualToString:@"fill"]) {
+    NSString* username = action[@"username"];
+    NSString* password = action[@"password"];
+    if (![username isKindOfClass:[NSString class]] ||
+        ![password isKindOfClass:[NSString class]]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : @"fill", @"u" : username, @"p" : password};
+  } else if ([kind isEqualToString:@"popup"]) {
+    detail = @{
+      @"k" : @"popup",
+      @"open" : @([action[@"open"] boolValue]),
+      @"sel" : @([action[@"selected"] boolValue]),
+    };
+  } else {
+    return NS_ERROR_INVALID_ARG;
+  }
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  RunScriptInFrame(
+      frame,
+      [NSString
+          stringWithFormat:@"(() => { if (location.origin !== %@) { return; }"
+                            " window.dispatchEvent(new CustomEvent(%@,"
+                            " { detail: %@ })); })();",
+                           JSStringLiteral(origin),
+                           JSStringLiteral(@(entry->mLoginAct.c_str())),
+                           ToJSON(detail)]);
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 NS_IMETHODIMP
@@ -2643,9 +4089,137 @@ nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
   return NS_OK;
 }
 
+// W32 gaps: the renderer that hosts the tab's main frame (RendererPidFor),
+// or pid 0 when it can't be told for certain.
 NS_IMETHODIMP
-nsWhimsyChromium::KillContentProcessForTesting(uint32_t) {
-  return NS_ERROR_NOT_IMPLEMENTED;
+nsWhimsyChromium::TabActivity(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  aOut.AssignLiteral("{}");
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_OK;
+  }
+  pid_t pid = RendererPidFor(entry);
+  uint64_t footprint = 0;
+  if (pid > 0) {
+    rusage_info_v2 ru = {};
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2,
+                        reinterpret_cast<rusage_info_t*>(&ru)) == 0) {
+      footprint = ru.ri_phys_footprint;
+    } else {
+      int64_t memory = TaskMemoryForBrowser(entry->mBrowserId);
+      footprint = memory > 0 ? uint64_t(memory) : 0;
+    }
+  }
+  nsAutoString json;
+  json.AppendPrintf("{\"pid\":%d,\"footprint\":%llu,\"audio\":%s,"
+                    "\"capture\":%s}",
+                    int(pid), (unsigned long long)footprint,
+                    entry->mAudio ? "true" : "false",
+                    entry->mCapture ? "true" : "false");
+  aOut.Assign(json);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// W32 parity: Gecko's context menu edits the Chromium page through these
+// (the frame the right-click focused).
+NS_IMETHODIMP
+nsWhimsyChromium::EditCommand(uint32_t aId, const nsAString& aCommand,
+                              const nsAString& aArgument) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (aCommand.EqualsLiteral("replaceMisspelling") ||
+      aCommand.EqualsLiteral("addToDictionary")) {
+    cef_browser_host_t* host = HostOf(entry);
+    if (!host) {
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+    CefStr word(nsCocoaUtils::ToNSString(aArgument));
+    if (aCommand.EqualsLiteral("replaceMisspelling")) {
+      host->replace_misspelling(host, word.get());
+    } else {
+      // Chromium's own dictionary, and macOS's (learnWord) on a Mac.
+      LearnSpellingWord(aArgument, false);
+      host->add_word_to_dictionary(host, word.get());
+    }
+    Rel(host);
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("removeFromDictionary")) {
+    // CEF has no call for it: macOS forgets the word, Chromium's own
+    // dictionary keeps it.
+    UnlearnSpellingWord(aArgument);
+    return NS_OK;
+  }
+  if (aCommand.EqualsLiteral("ignoreWords")) {
+    // Chromium's spelling documents aren't reachable through CEF.
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  cef_frame_t* frame = entry->mBrowser->get_focused_frame(entry->mBrowser);
+  if (!frame) {
+    frame = MainFrameOf(entry);
+  }
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  nsresult rv = NS_OK;
+  if (aCommand.EqualsLiteral("undo")) {
+    frame->undo(frame);
+  } else if (aCommand.EqualsLiteral("redo")) {
+    frame->redo(frame);
+  } else if (aCommand.EqualsLiteral("cut")) {
+    frame->cut(frame);
+  } else if (aCommand.EqualsLiteral("copy")) {
+    frame->copy(frame);
+  } else if (aCommand.EqualsLiteral("paste")) {
+    frame->paste(frame);
+  } else if (aCommand.EqualsLiteral("pasteNoFormatting")) {
+    frame->paste_and_match_style(frame);
+  } else if (aCommand.EqualsLiteral("delete")) {
+    frame->del(frame);
+  } else if (aCommand.EqualsLiteral("selectAll")) {
+    frame->select_all(frame);
+  } else {
+    rv = NS_ERROR_INVALID_ARG;
+  }
+  Rel(frame);
+  return rv;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+// Tests only: ends the tab's renderer through Chromium's task manager, which
+// reports it as a crash (OnRenderProcessTerminated).
+NS_IMETHODIMP
+nsWhimsyChromium::KillContentProcessForTesting(uint32_t aId) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser || !entry->mBrowserId) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (gCef.task_manager_get) {
+    if (cef_task_manager_t* tm = gCef.task_manager_get()) {
+      int64_t task = tm->get_task_id_for_browser_id(tm, entry->mBrowserId);
+      bool killed = task >= 0 && tm->kill_task(tm, task);
+      Rel(tm);
+      if (killed) {
+        return NS_OK;
+      }
+    }
+  }
+  // Chromium's own crash URL, for a build without the task manager.
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  CefStr url(@"chrome://kill");
+  frame->load_url(frame, url.get());
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 // nsIWhimsyChromiumSpike.
@@ -2921,6 +4495,7 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
                                            : @"",
              @"tree" : ViewTree(entry->mHost, 0),
              @"holes" : @(entry->mExclusionsInChild.size()),
+             @"hitOnly" : @(entry->mHitOnlyInChild.size()),
            }));
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);

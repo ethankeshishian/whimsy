@@ -1,0 +1,43 @@
+diff --git a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
+--- a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
++++ b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
+@@ -83,8 +83,8 @@
+   _capturer = capturer;
+ }
+ 
+-- (void)capturer:(RTCVideoCapturer* _Nonnull)capturer
+-    didCaptureVideoFrame:(RTCVideoFrame* _Nonnull)frame {
++- (void)capturer:(RTC_OBJC_TYPE(RTCVideoCapturer)* _Nonnull)capturer
++    didCaptureVideoFrame:(RTC_OBJC_TYPE(RTCVideoFrame)* _Nonnull)frame {
+   webrtc::scoped_refptr<webrtc::videocapturemodule::VideoCaptureAvFoundation>
+       cap;
+   {
+@@ -123,8 +123,8 @@
+     Clock* _Nonnull clock, const char* _Nullable aDeviceUniqueIdUTF8) {
+   std::string uniqueId(aDeviceUniqueIdUTF8);
+ 
+-  for (AVCaptureDevice* device in [RTCCameraVideoCapturer
+-           captureDevicesWithDeviceTypes:[RTCCameraVideoCapturer
++  for (AVCaptureDevice* device in [RTC_OBJC_TYPE(RTCCameraVideoCapturer)
++           captureDevicesWithDeviceTypes:[RTC_OBJC_TYPE(RTCCameraVideoCapturer)
+                                              defaultCaptureDeviceTypes]]) {
+     if ([NSString stdStringForString:device.uniqueID] == uniqueId) {
+       webrtc::scoped_refptr<VideoCaptureModule> module(
+@@ -272,7 +272,7 @@
+ }
+ 
+ int32_t VideoCaptureAvFoundation::OnFrame(
+-    __strong RTCVideoFrame* _Nonnull aFrame) {
++    __strong RTC_OBJC_TYPE(RTCVideoFrame)* _Nonnull aFrame) {
+   MaybeRegisterCallbackThread();
+   if (MutexLock lock(&api_lock_); MOZ_LIKELY(mTrackingId)) {
+     mCaptureRecorder.Start(
+@@ -286,7 +286,7 @@
+ 
+   const int64_t timestamp_us =
+       aFrame.timeStampNs / webrtc::kNumNanosecsPerMicrosec;
+-  RTCI420Buffer* buffer = [aFrame.buffer toI420];
++  RTC_OBJC_TYPE(RTCI420Buffer)* buffer = [aFrame.buffer toI420];
+   mConversionRecorder.Record(0);
+   // Accessing the (intended-to-be-private) native buffer directly is hacky but
+   // lets us skip two copies

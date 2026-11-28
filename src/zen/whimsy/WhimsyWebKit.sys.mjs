@@ -35,7 +35,6 @@ const EXT_PANEL_ID = "unified-extensions-panel";
 const EXT_SECTION_ID = "whimsy-webkit-extensions-engine-section";
 const SITE_PANEL_ID = "zen-unified-site-data-panel";
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-const SVG_NS = "http://www.w3.org/2000/svg";
 // The engine verbs use Whimsy's globe (Library's "Open site" mark); Zen has no compass.
 const GLOBE = "chrome://browser/content/whimsy/icons/globe-line.svg";
 
@@ -571,23 +570,13 @@ export const WhimsyWebKit = {
     pill.hidden = true;
     doc.l10n.setAttributes(pill, "whimsy-webkit-pill");
 
-    const svg = doc.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("class", "whimsy-webkit-pill-icon");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("width", "12");
-    svg.setAttribute("height", "12");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("aria-hidden", "true");
-    const circle = doc.createElementNS(SVG_NS, "circle");
-    circle.setAttribute("cx", "8");
-    circle.setAttribute("cy", "8");
-    circle.setAttribute("r", "6.25");
-    circle.setAttribute("stroke", "currentColor");
-    circle.setAttribute("stroke-width", "1.4");
-    const polygon = doc.createElementNS(SVG_NS, "polygon");
-    polygon.setAttribute("points", "10.8,5.2 9.1,9.1 5.2,10.8 6.9,6.9");
-    polygon.setAttribute("fill", "currentColor");
-    svg.append(circle, polygon);
+    // The engine icons live in WhimsyEngineTabs (WebKit's compass, Firefox's
+    // fox), so every engine pill draws its engine the same way.
+    const svg = WhimsyEngineTabs.engineIcon(
+      doc,
+      "webkit",
+      "whimsy-webkit-pill-icon"
+    );
 
     const label = doc.createXULElement("label");
     label.className = "whimsy-webkit-pill-label";

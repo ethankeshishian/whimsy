@@ -318,6 +318,9 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
       for (const NSRect& excl : hole.mExclusions) {
         pieces = SubtractRect(pieces, excl);
       }
+      for (const NSRect& excl : hole.mHitOnly) {
+        pieces = SubtractRect(pieces, excl);
+      }
       for (const NSRect& piece : pieces) {
         if (piece.size.width > 0.5 && piece.size.height > 0.5) {
           [holes addObject:[NSValue valueWithRect:piece]];
@@ -329,6 +332,38 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
                            holes.count ? holes : nil,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   UpdateHoleMask(aChildView, shown);
+}
+
+void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+                     std::vector<NSRect>& aHitOnly) {
+  aDrawn.clear();
+  aHitOnly.clear();
+  if (aJson.IsEmpty()) {
+    return;
+  }
+  NSData* data = [nsCocoaUtils::ToNSString(aJson)
+      dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+  if (![parsed isKindOfClass:[NSArray class]]) {
+    return;
+  }
+  for (id item in (NSArray*)parsed) {
+    if (![item isKindOfClass:[NSArray class]] || [(NSArray*)item count] < 4) {
+      continue;
+    }
+    NSArray* arr = (NSArray*)item;
+    NSRect r = NSMakeRect([arr[0] doubleValue], [arr[1] doubleValue],
+                          [arr[2] doubleValue], [arr[3] doubleValue]);
+    if (r.size.width <= 0.5 || r.size.height <= 0.5) {
+      continue;
+    }
+    bool hitOnly = arr.count >= 5 && [arr[4] isKindOfClass:[NSString class]] &&
+                   [(NSString*)arr[4] isEqualToString:@"hit"];
+    (hitOnly ? aHitOnly : aDrawn).push_back(r);
+  }
 }
 
 std::vector<ReservedShortcut> ParseReservedShortcuts(const nsAString& aJson) {
@@ -468,6 +503,107 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
     }
     gKeyFinderCount = 0;
   });
+}
+
+static NSString* SpellCodeToBCP47(NSString* aCode) {
+  return [aCode stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+}
+
+void SpellLanguagesJson(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  aOut.AssignLiteral("{\"list\":[],\"current\":[]}");
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  NSMutableArray* list = [NSMutableArray array];
+  for (NSString* code in [checker availableLanguages]) {
+    [list addObject:SpellCodeToBCP47(code)];
+  }
+  NSArray* current = @[];
+  if (NSString* language = [checker language]) {
+    current = @[ SpellCodeToBCP47(language) ];
+  }
+  NSData* data = [NSJSONSerialization
+      dataWithJSONObject:@{@"list" : list, @"current" : current}
+                 options:0
+                   error:nil];
+  if (data) {
+    NSString* json =
+        [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+            autorelease];
+    nsCocoaUtils::GetStringForNSString(json, aOut);
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
+void SetSpellLanguages(const nsAString& aJson) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSData* data = [nsCocoaUtils::ToNSString(aJson)
+      dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                     options:0
+                                                       error:nil]
+                   : nil;
+  if (![parsed isKindOfClass:[NSArray class]]) {
+    return;
+  }
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  NSString* wanted = nil;
+  for (id code in (NSArray*)parsed) {
+    if (![code isKindOfClass:[NSString class]]) {
+      continue;
+    }
+    for (NSString* available in [checker availableLanguages]) {
+      if ([SpellCodeToBCP47(available) caseInsensitiveCompare:code] ==
+          NSOrderedSame) {
+        wanted = available;
+        break;
+      }
+    }
+    if (wanted) {
+      break;
+    }
+  }
+  if (!wanted) {
+    if (![(NSArray*)parsed count]) {
+      [checker setAutomaticallyIdentifiesLanguages:YES];
+    }
+    return;
+  }
+  [checker setAutomaticallyIdentifiesLanguages:NO];
+  [checker setLanguage:wanted];
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
+static NSMutableSet<NSString*>* LearnedByWhimsy() {
+  static NSMutableSet<NSString*>* sWords = [[NSMutableSet alloc] init];
+  return sWords;
+}
+
+void LearnSpellingWord(const nsAString& aWord, bool aLearn) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSString* word = nsCocoaUtils::ToNSString(aWord);
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  if (!word.length || [checker hasLearnedWord:word]) {
+    return;
+  }
+  [LearnedByWhimsy() addObject:word];
+  if (aLearn) {
+    [checker learnWord:word];
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
+}
+
+void UnlearnSpellingWord(const nsAString& aWord) {
+  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+  NSString* word = nsCocoaUtils::ToNSString(aWord);
+  if (![LearnedByWhimsy() containsObject:word]) {
+    return;
+  }
+  [LearnedByWhimsy() removeObject:word];
+  NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+  if ([checker hasLearnedWord:word]) {
+    [checker unlearnWord:word];
+  }
+  NS_OBJC_END_TRY_IGNORE_BLOCK;
 }
 
 }  // namespace whimsy

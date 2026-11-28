@@ -33,8 +33,19 @@ nsresult SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX, double aY,
 struct EngineHole {
   NSRect mRect = NSZeroRect;
   CGFloat mRadius = 0;
+  // Overlays Gecko draws and takes clicks for.
   std::vector<NSRect> mExclusions;
+  // Areas Gecko takes clicks for but doesn't draw over the page: a tab-modal
+  // prompt's overlay, which makes the whole page modal while the prompt's
+  // box (in mExclusions) is the only part drawn.
+  std::vector<NSRect> mHitOnly;
 };
+
+// Parses the exclusion list WhimsyEngineTabs sends with a page's frame:
+// [[x, y, width, height], ...] in ChildView coordinates, where an entry with
+// a fifth element "hit" is hit-test only.
+void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+                     std::vector<NSRect>& aHitOnly);
 
 // Sets the holes aOwner (one per engine service) has in aChildView, then
 // rebuilds the ChildView's hit-test holes and paint mask from every owner's.
@@ -72,6 +83,20 @@ using FocusedEngineTabFinder =
 // shortcut pressed in a focused engine page goes to Gecko's ChildView
 // instead. The monitor is removed at shutdown.
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder);
+
+// W32 gaps: macOS's spell checker, which both engines check spelling with.
+// The languages it has and the one it checks in, as JSON {list, current}
+// of BCP 47 codes.
+void SpellLanguagesJson(nsAString& aOut);
+// Checks in the first of a JSON list of codes; an empty list lets macOS
+// pick the language as one types.
+void SetSpellLanguages(const nsAString& aJson);
+// Add to Dictionary, as Safari does: macOS learns the word. Records it as
+// Whimsy's when macOS didn't know it yet; aLearn false only records, for an
+// engine that has macOS learn it itself (Chromium).
+void LearnSpellingWord(const nsAString& aWord, bool aLearn);
+// Undo Add to Dictionary: takes a word back out only if Whimsy added it.
+void UnlearnSpellingWord(const nsAString& aWord);
 
 }  // namespace whimsy
 

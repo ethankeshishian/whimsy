@@ -17,7 +17,7 @@ interface nsIWhimsyEngineTabListener : nsISupports
   void onEvent(in uint32_t aId, in AString aType, in AString aData);
 };
 
-[scriptable, uuid(a78c49ce-fc6e-45bc-b539-c5f2fb1438a1)]
+[scriptable, uuid(6b1f3c52-8e4d-4a7b-9f0e-2c5d7a9e41b3)]
 interface nsIWhimsyEngineTab : nsISupports
 {
   // The engine this service runs: "webkit".
@@ -145,6 +145,38 @@ interface nsIWhimsyEngineTab : nsISupports
   // (0 when unknown), and whether the page plays sound or captures from the
   // camera or microphone.
   AString tabActivity(in uint32_t aId);
+
+  // W32 parity: an edit command from Gecko's context menu, on the page's
+  // focused frame: "undo", "redo", "cut", "copy", "paste",
+  // "pasteNoFormatting", "delete", "selectAll", "replaceMisspelling" (aArgument
+  // is the word to use), or "addToDictionary" (aArgument is the word).
+  // "removeFromDictionary" (aArgument is the word) undoes "addToDictionary"
+  // for a word Whimsy added. "ignoreWords" (aArgument is a JSON list) has the
+  // page's own spelling document accept the words, leaving macOS's
+  // dictionary alone; NS_ERROR_NOT_AVAILABLE where the engine has none.
+  void editCommand(in uint32_t aId, in AString aCommand, in AString aArgument);
+
+  // W32 gaps: the engine downloads aURL itself, with the tab's own cookies
+  // and session (Save Link As…, Save Image As…, Copy Image). The download
+  // asks for its destination with a "download-destination" event whose tag
+  // is aTag, then reports "download" events, as a download the page started
+  // does.
+  void startDownload(in uint32_t aId, in AString aURL, in AString aTag);
+
+  // W32 gaps: runs aScript in one frame of the tab, as evaluate() does in the
+  // main frame. aFrame is the frameKey of a "contextmenu" event (the frame
+  // that was right-clicked), or empty for the main frame. The script sees
+  // the right-clicked element as whimsyContextTarget() (null when unknown).
+  [implicit_jscontext]
+  Promise evaluateInFrame(in uint32_t aId, in AString aFrame, in AString aScript);
+
+  // W32 gaps: the engine's spell-checking languages, as JSON {list, current}
+  // (BCP 47 codes, as Gecko's dictionary list names them).
+  AString spellLanguages(in uint32_t aId);
+
+  // W32 gaps: the languages to check with, as a JSON array of codes from
+  // spellLanguages().list.
+  void setSpellLanguages(in uint32_t aId, in AString aLanguagesJson);
 
   // Tests only: kills the tab's content process (WebKit's WebContent
   // process).

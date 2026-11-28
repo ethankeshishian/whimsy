@@ -1,0 +1,30 @@
+diff --git a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.h b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.h
+--- a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.h
++++ b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.h
+@@ -45,7 +45,7 @@
+   int32_t CaptureSettings(VideoCaptureCapability& aSettings) override;
+ 
+   // Callback. This can be called on any thread.
+-  int32_t OnFrame(__strong RTCVideoFrame* _Nonnull aFrame)
++  int32_t OnFrame(__strong RTC_OBJC_TYPE(RTCVideoFrame)* _Nonnull aFrame)
+       MOZ_EXCLUDES(api_lock_);
+ 
+   void SetTrackingId(uint32_t aTrackingIdProcId)
+@@ -59,7 +59,7 @@
+   SequenceChecker mChecker;
+   AVCaptureDevice* _Nonnull const mDevice RTC_GUARDED_BY(mChecker);
+   VideoCaptureAdapter* _Nonnull const mAdapter RTC_GUARDED_BY(mChecker);
+-  RTCCameraVideoCapturer* _Nonnull const mCapturer RTC_GUARDED_BY(mChecker);
++  RTC_OBJC_TYPE(RTCCameraVideoCapturer)* _Nonnull const mCapturer RTC_GUARDED_BY(mChecker);
+   // If capture has started, this is the capability it was started for. Written
+   // on the mChecker thread only.
+   mozilla::Maybe<VideoCaptureCapability> mCapability MOZ_GUARDED_BY(api_lock_);
+@@ -79,7 +79,7 @@
+ 
+ }  // namespace webrtc::videocapturemodule
+ 
+-@interface VideoCaptureAdapter : NSObject <RTCVideoCapturerDelegate> {
++@interface VideoCaptureAdapter : NSObject <RTC_OBJC_TYPE(RTCVideoCapturerDelegate)> {
+   webrtc::Mutex _mutex;
+   webrtc::videocapturemodule::VideoCaptureAvFoundation* _Nullable _capturer
+       RTC_GUARDED_BY(_mutex);
