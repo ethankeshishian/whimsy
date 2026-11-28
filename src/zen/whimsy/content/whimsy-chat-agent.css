@@ -122,6 +122,41 @@
   font-weight: 600;
 }
 
+/* Read only beside Drive and Background (W32 Ask 7, B): a chip, filled
+   while it's on. */
+.whimsy-agent-read-only {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin: 0;
+  margin-inline-start: 6px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--whimsy-chat-track);
+  color: var(--whimsy-chat-muted);
+  font: inherit;
+  font-size: 11px;
+  transition: color 200ms cubic-bezier(0.2, 0, 0, 1), background-color 200ms cubic-bezier(0.2, 0, 0, 1);
+  &:hover {
+    color: var(--whimsy-chat-text);
+  }
+  &[aria-pressed="true"] {
+    background: var(--whimsy-chat-selected);
+    color: var(--whimsy-chat-text);
+    & .whimsy-agent-segment-label {
+      font-weight: 600;
+    }
+  }
+  &:focus-visible {
+    outline: var(--whimsy-chat-focus);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
 /* ---- Cards in the thread ---- */
 .whimsy-agent-card {
   display: grid;
