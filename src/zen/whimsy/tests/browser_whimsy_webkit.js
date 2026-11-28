@@ -313,6 +313,14 @@ function add_webkit_task(fn) {
     try {
       await fn();
     } finally {
+      // A menu a failure left open would swallow the next task's
+      // right-click.
+      const menu = document.getElementById("contentAreaContextMenu");
+      if (menu && (menu.state == "open" || menu.state == "showing")) {
+        const hidden = BrowserTestUtils.waitForEvent(menu, "popuphidden");
+        menu.hidePopup();
+        await hidden;
+      }
       for (const win of Services.wm.getEnumerator("navigator:browser")) {
         if (!windowsBefore.has(win)) {
           await BrowserTestUtils.closeWindow(win);
@@ -1942,22 +1950,50 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
     Assert.ok(visible(id), `The page menu shows ${id}`);
   }
   Assert.ok(!visible("context-openlinkintab"), "No link rows off a link");
-  let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
-  popup.activateItem(document.getElementById("context-selectall"));
-  await hidden;
-  await TestUtils.waitForCondition(
-    async () =>
-      String(await WhimsyWebKit.evaluateInTab(tab, "String(getSelection()).includes('First Page')")) ==
-      "true",
-    "Select All in the context menu selects the WebKit page"
+  // Which commands the engine menu took (and whether it sent them to
+  // WebKit), for the failure message: the harness prints only that.
+  const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
   );
+  const routed = [];
+  const origOnCommand = WhimsyEngineContextMenu._onCommand;
+  WhimsyEngineContextMenu._onCommand = function (win, event) {
+    const handled = origOnCommand.call(this, win, event);
+    routed.push(`${event.target?.id}:${handled ? "engine" : "gecko"}`);
+    return handled;
+  };
+  let selection = "";
+  try {
+    let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+    popup.activateItem(document.getElementById("context-selectall"));
+    await hidden;
+    try {
+      await TestUtils.waitForCondition(async () => {
+        selection = String(
+          await WhimsyWebKit.evaluateInTab(
+            tab,
+            "JSON.stringify({ s: String(getSelection()).slice(0, 40), a: document.activeElement?.localName || '' })"
+          )
+        );
+        try {
+          return JSON.parse(selection).s.includes("First Page");
+        } catch {
+          return false;
+        }
+      }, "Select All in the context menu selects the WebKit page");
+    } catch (e) {
+      throw new Error(`${e?.message ?? e} (commands ${JSON.stringify(routed)}; page ${selection})`);
+    }
+  } finally {
+    WhimsyEngineContextMenu._onCommand = origOnCommand;
+  }
 
   popup = await webkitRightClick(tab, "#next-link");
   for (const id of ["context-openlinkintab", "context-savelink", "context-copylink"]) {
     Assert.ok(visible(id), `The link menu shows ${id}`);
   }
   Assert.equal(gContextMenu.linkURL, gServer.url("/page2"), "The menu has the link's address");
-  hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+  let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
   popup.hidePopup();
   await hidden;
 });
@@ -1971,11 +2007,28 @@ const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
 );
 
+// aPromise, or a failure naming aWhat when it hasn't settled in aMs: a
+// menu that never opens or a page that never answers fails the step that
+// waited for it instead of hanging the whole file until it times out.
+function within(aPromise, aMs, aWhat) {
+  let timer;
+  return Promise.race([
+    aPromise,
+    new Promise((resolve, reject) => {
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      timer = setTimeout(
+        () => reject(new Error(`${aWhat}: no answer in ${aMs / 1000} s`)),
+        aMs
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 // Right-clicks the element aExpr names (`fr` is the <iframe>'s document
 // when the page has one).
 async function webkitRightClickAt(tab, expr) {
   const r = JSON.parse(
-    await WhimsyWebKit.evaluateInTab(
+    await within(WhimsyWebKit.evaluateInTab(
       tab,
       `JSON.stringify((() => {
         const frame = document.getElementById("fr");
@@ -1984,7 +2037,7 @@ async function webkitRightClickAt(tab, expr) {
         const r = (${expr}).getBoundingClientRect();
         return { x: off.left + r.left + r.width / 2, y: off.top + r.top + r.height / 2 };
       })())`
-    )
+    ), 10000, `WebKit placed ${expr}`)
   );
   const b = tab.linkedBrowser.getBoundingClientRect();
   const x = window.mozInnerScreenX + b.left + r.x;
@@ -2003,7 +2056,7 @@ async function webkitRightClickAt(tab, expr) {
       )
     );
   }
-  await shown;
+  await within(shown, 10000, `The menu opened on ${expr}`);
   return popup;
 }
 
@@ -2044,7 +2097,7 @@ async function activateMenuRow(popup, id) {
     }
     throw e;
   }
-  await hidden;
+  await within(hidden, 10000, `The menu closed after ${id}`);
 }
 
 function clipboardHasImage() {
@@ -2125,9 +2178,13 @@ add_webkit_task(async function test_w32_gaps_frame_canvas_and_password_rows() {
   const innerReady = () =>
     TestUtils.waitForCondition(
       async () =>
-        (await WhimsyWebKit.evaluateInTab(
-          tab,
-          "document.getElementById('fr').contentDocument?.readyState || ''"
+        (await within(
+          WhimsyWebKit.evaluateInTab(
+            tab,
+            "document.getElementById('fr').contentDocument?.readyState || ''"
+          ),
+          5000,
+          "WebKit said how far the frame loaded"
         )) == "complete",
       "The frame loaded"
     );
@@ -2157,7 +2214,11 @@ add_webkit_task(async function test_w32_gaps_frame_canvas_and_password_rows() {
   await TestUtils.waitForCondition(clipboardHasImage, "Copy Image copied the canvas");
 
   const typeOf = () =>
-    WhimsyWebKit.evaluateInTab(tab, "document.getElementById('fr').contentDocument.getElementById('pw').type");
+    within(
+      WhimsyWebKit.evaluateInTab(tab, "document.getElementById('fr').contentDocument.getElementById('pw').type"),
+      5000,
+      "WebKit said the password field's type"
+    );
   popup = await webkitRightClickAt(tab, `fr.getElementById("pw")`);
   Assert.ok(menuRowVisible("context-reveal-password"), "Reveal Password shows");
   await activateMenuRow(popup, "context-reveal-password");
