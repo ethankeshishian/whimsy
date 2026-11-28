@@ -1650,5 +1650,5 @@ support-files = ["whimsy_minimap_long.html"]
 # W32 P3: one tab-event dispatcher and one tabs progress listener per window, selected-only and pref-gated subscribers, Whimsy's HTTP observer watching a topic only while a feature needs it, and Year in tabs' counter written later.
 ["browser_whimsy_tab_events.js"]
 
-# W32 P5: Whimsy's periodic jobs share one timer (N jobs, one wakeup); the archive sweep pauses on Battery Saver and Low Power Mode; low memory puts the least recently used tab that may sleep to sleep, never pinned, Essential, or selected tabs.
+# W32 P5: Whimsy's periodic jobs share one timer (N jobs, one wakeup); the archive sweep pauses on Battery Saver and Low Power Mode; low memory puts the least recently used tab that may sleep to sleep, never pinned, Essential, or selected tabs; Firefox's TabUnloader keeps the same tabs awake and owns them while the memory watcher calls it, so one pressure event unloads at most one tab.
 ["browser_whimsy_scheduler.js"]

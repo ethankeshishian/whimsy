@@ -27,14 +27,21 @@
 // run while Battery Saver is on or the Mac is in Low Power Mode, and run
 // from an idle callback; "background" jobs always run.
 //
-// Memory pressure (owner, 2026-11-26): on low-memory, the least recently
-// used tab that may sleep is discarded, one per few seconds, Gecko, WebKit,
-// and Chromium tabs alike (discardBrowser frees an engine tab's view). What
-// keeps a tab awake is WhimsyTabSleep's awakeReason (Essentials, pinned
+// Memory pressure (owner, 2026-11-26): Gecko, WebKit, and Chromium tabs
+// sleep under memory pressure (discardBrowser frees an engine tab's view),
+// never the ones WhimsyTabSleep's awakeReason keeps awake (Essentials, pinned
 // tabs, calls, sound, picture-in-picture, agent and routine tabs, live
-// folder items, typing), plus Firefox's own unloader rules (the selected
-// tab, private tabs, undiscardable tabs, and tabs used in the last
-// browser.tabs.min_inactive_duration_before_unload ms).
+// folder items, typing). One discarder owns each tab:
+// - Gecko's TabUnloader, whenever the memory watcher calls it (the default):
+//   it ranks every tab, engine tabs included, by memory, and asks
+//   keepsAwake() (whimsy-TabUnloader-sys-mjs.patch). The watcher only sends
+//   low-memory after TabUnloader found nothing to unload, so here every tab
+//   is TabUnloader's and this module discards none.
+// - This module, when tab unloading is off in browser.lowMemoryResponseMask:
+//   on low-memory it discards the least recently used tab that may sleep,
+//   one per few seconds, under the same rules plus Firefox's (the selected
+//   tab, private tabs, undiscardable tabs, and tabs used in the last
+//   browser.tabs.min_inactive_duration_before_unload ms).
 //
 // Dev-only instrumentation, no UI: WhimsyScheduler.stats() from the browser
 // console or Marionette lists the jobs, wakeups, and discards; with
@@ -56,13 +63,18 @@ const INSTRUMENT_PREF = "whimsy.perf.instrument";
 const DISCARD_PREF = "whimsy.perf.discard-on-pressure";
 const FIREFOX_DISCARD_PREF = "browser.tabs.unloadOnLowMemory";
 const MIN_INACTIVE_PREF = "browser.tabs.min_inactive_duration_before_unload";
+// macOS's memory watcher: bit 1 calls TabUnloader, bit 2 sends low-memory.
+const RESPONSE_MASK_PREF = "browser.lowMemoryResponseMask";
+const RESPONSE_MASK_DEFAULT = 3;
+const RESPONSE_TAB_UNLOAD = 1;
 const MIN_INACTIVE_DEFAULT_MS = 10 * 60 * 1000;
 // One discard per this long, however often low-memory repeats.
 const DISCARD_GAP_MS = 5000;
 const LOW_POWER_CACHE_MS = 5 * 60 * 1000;
 const MAINTENANCE_IDLE_TIMEOUT_MS = 60 * 1000;
-// The sleep module (W32 Elaris E2), used when it's loaded.
-const TAB_SLEEP_URL = "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs";
+// The sleep module (W32 Elaris E2), used only once something has loaded it
+// (Cu.isESModuleLoaded), so a build without it never imports it.
+const TAB_SLEEP_URL = "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs"; // precheck: ignore-url
 
 /** pmset -g output -> whether Low Power Mode is on. */
 export function parsePmset(text) {
@@ -358,6 +370,26 @@ export class Scheduler {
     return Services.prefs.getBoolPref(FIREFOX_DISCARD_PREF, true) && Services.prefs.getBoolPref(DISCARD_PREF, true);
   }
 
+  /** Whether the memory watcher calls Gecko's TabUnloader on pressure. */
+  get tabUnloaderActive() {
+    if (!Services.prefs.getBoolPref(FIREFOX_DISCARD_PREF, true)) {
+      return false;
+    }
+    if (AppConstants.platform != "macosx") {
+      return true;
+    }
+    return !!(Services.prefs.getIntPref(RESPONSE_MASK_PREF, RESPONSE_MASK_DEFAULT) & RESPONSE_TAB_UNLOAD);
+  }
+
+  /**
+   * Whether TabUnloader, not this module, puts this tab to sleep under
+   * memory pressure. It sees every tab this module does (Zen's
+   * allStoredTabs), engine tabs included, so while it's active it owns all.
+   */
+  tabUnloaderOwns(tab) {
+    return !!tab && this.tabUnloaderActive;
+  }
+
   /**
    * low-memory and low-memory-ongoing put one tab to sleep (heap-minimize,
    * about:memory's button, doesn't).
@@ -398,7 +430,7 @@ export class Scheduler {
       }
       const tabs = win.gZenWorkspaces?.allStoredTabs ?? win.gBrowser.tabs;
       for (const tab of tabs) {
-        if (!this.mayDiscard(tab) || now - (tab.lastAccessed || 0) < minInactive) {
+        if (this.tabUnloaderOwns(tab) || !this.mayDiscard(tab) || now - (tab.lastAccessed || 0) < minInactive) {
           continue;
         }
         if (!best || tab.lastAccessed < best.lastAccessed) {
@@ -503,6 +535,19 @@ export class Scheduler {
       return "typing";
     }
     return null;
+  }
+
+  /**
+   * Whether Whimsy keeps this tab awake; what Gecko's TabUnloader asks
+   * (whimsy-TabUnloader-sys-mjs.patch). Never throws.
+   */
+  keepsAwake(tab) {
+    try {
+      return this.awakeReason(tab) != null;
+    } catch (e) {
+      console.error("WhimsyScheduler: awakeReason", e);
+      return false;
+    }
   }
 
   /** Puts one tab to sleep, telling WhimsyTabSleep why when it's there. */
