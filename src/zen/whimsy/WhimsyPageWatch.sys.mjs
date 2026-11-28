@@ -23,6 +23,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   WhimsyAIProviders: "resource:///modules/whimsy/WhimsyAIProviders.sys.mjs",
+  WhimsyChat: "resource:///modules/whimsy/WhimsyChat.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   WhimsyAIContext: "resource:///modules/whimsy/WhimsyAIContext.sys.mjs",
   WhimsyAIReader: "resource:///modules/whimsy/WhimsyAIReader.sys.mjs",
@@ -445,6 +446,8 @@ export const WhimsyPageWatch = {
       headline: watch.finding || watch.detail,
       history: { prompt: `Watch ${watch.url} for: ${watch.condition}`, text: watch.detail },
     });
+    // W32 ask-3: a find you weren't watching shows unread in the Chats list.
+    lazy.WhimsyChat.finished(threadId).catch(e => console.error("Whimsy watch: unread", e));
     await lazy.WhimsyAIUpdates.post({
       id: `watch:${watch.id}`,
       source: "watch",

@@ -1646,3 +1646,14 @@ support-files = ["head_aievals.js", "aievals/cases.json", "aievals/article_fr.ht
 # W32 P2: panel sheets load on first open (ambient, emoji, find card, minimap, read aloud, dictation, trail, Cook mode), each applied before its panel shows; a new window has none; the mic's rules apply at rest.
 ["browser_whimsy_lazy_sheets.js"]
 support-files = ["whimsy_minimap_long.html"]
+
+# W32 ask-1: editable pause cards (an edit goes back through the guard), and the pause switches in Settings.
+["browser_whimsy_agent_edit_pauses.js"]
+support-files = ["whimsy_agent_send.html", "whimsy_chat_article.html"]
+
+# W32 ask-2: safe deletes (the count, what's kept, the trash, and the step line with Undo).
+["browser_whimsy_agent_safe_deletes.js"]
+support-files = ["whimsy_agent_send.html", "whimsy_chat_article.html"]
+
+# W32 ask-3: pins and unread in the Chats list.
+["browser_whimsy_chat_pins.js"]

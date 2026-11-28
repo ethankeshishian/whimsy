@@ -172,6 +172,11 @@ const MAX_TAB_TITLE = 200;
 // W27 save_pdf: Firefox's own PDF output, and the longest file name made
 // from a page's title.
 const SAVE_PDF_FEATURE_PREF = "whimsy.feature.ai-agent-save-pdf";
+// W32 ask-1: the pauses Settings › AI › Agent can turn off, each
+// whimsy.ai.agent.pause.<kind> (on by default). Paying, sending, security,
+// and "can't tell" have no pref and always pause.
+const PAUSE_PREF = "whimsy.ai.agent.pause.";
+const OPTIONAL_PAUSES = new Set(["delete", "account", "submit", "new-site-data", "download", "sign-in"]);
 const SAVE_TO_PDF_PRINTER = "Mozilla Save to PDF";
 const MAX_PDF_NAME = 100;
 const MAX_PDF_COPIES = 999;
@@ -237,6 +242,22 @@ function sigOf(name, args) {
 }
 
 const tabArg = { tabId: { type: "integer", description: "A tabId from tabs_list or tabs_create." } };
+// W32 ask-2: before a click or key that deletes, the agent counts what it
+// deletes and what it leaves alone, so the pause can say so.
+const DELETING_HINT = "When the press deletes something, pass deleting: count what it deletes first, say what it leaves alone, and name the site's trash or bin (or leave trash empty when the site has none).";
+const DELETING_ARG = {
+  type: "object",
+  description: "Only for a press that deletes. count: how many; things: what they are, plural (\"emails\"); deletes: which ones (\"14 emails from Jira, older than 30 days\"); keeps: what stays (\"2 starred emails\"); trash: where deleted items go on this site (\"Trash\"), or empty when the site keeps none.",
+  properties: {
+    count: { type: "integer", minimum: 1 },
+    things: { type: "string" },
+    deletes: { type: "string" },
+    keeps: { type: "string" },
+    trash: { type: "string" },
+  },
+  required: ["count", "things"],
+};
+
 const TOOLS = [
   {
     name: "tabs_list",
@@ -295,7 +316,7 @@ const TOOLS = [
   {
     name: "click",
     description:
-      "Click an element by ref (preferred), or a point [x, y] in the coordinates of the tab's latest screenshot. double: true double-clicks.",
+      "Click an element by ref (preferred), or a point [x, y] in the coordinates of the tab's latest screenshot. double: true double-clicks. " + DELETING_HINT,
     inputSchema: {
       type: "object",
       properties: {
@@ -303,6 +324,7 @@ const TOOLS = [
         ref: { type: "string" },
         coordinate: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
         double: { type: "boolean" },
+        deleting: DELETING_ARG,
       },
       required: ["tabId"],
     },
@@ -319,10 +341,10 @@ const TOOLS = [
   {
     name: "key",
     description:
-      'Press keys, space-separated: "Enter", "Tab", "Escape", "Backspace", arrows, or chords like "cmd+a" and "shift+Tab".',
+      'Press keys, space-separated: "Enter", "Tab", "Escape", "Backspace", arrows, or chords like "cmd+a" and "shift+Tab". ' + DELETING_HINT,
     inputSchema: {
       type: "object",
-      properties: { ...tabArg, keys: { type: "string" } },
+      properties: { ...tabArg, keys: { type: "string" }, deleting: DELETING_ARG },
       required: ["tabId", "keys"],
     },
   },
@@ -846,6 +868,12 @@ export const WhimsyClaude = {
       const result = await handler.call(this, args, ctx);
       this.assertLive(ctx);
       outcome = { content: Array.isArray(result) ? result : [text(result)] };
+      if (ctx.editNote) {
+        outcome.content.push(text(ctx.editNote));
+      }
+      if (ctx.deletePause) {
+        Tasks.patchCard(task, ctx.deletePause, { deleted: Date.now() });
+      }
     } catch (e) {
       if (e instanceof HoldError) {
         return { content: [text(lazy.WhimsyAgentGuard.WAITING_TEXT)] };
@@ -1534,18 +1562,35 @@ export const WhimsyClaude = {
       const scale = state.shotScale.get(tab) || 1;
       coordinate = coordinate.map(n => Number(n) / scale);
     }
-    const target = await this.page(tab, "Claude:Describe", {
+    const describe = {
       ref: args.ref,
       coordinate: action == "click" ? coordinate : null,
       keys: action == "key" ? args.keys : null,
       value: args.text ?? args.value ?? null,
-    });
+    };
+    const target = await this.page(tab, "Claude:Describe", describe);
     ctx.target = target;
     // Where the control is, for the saved-login fill (it never goes to Claude).
     ctx.locator = { ref: args.ref ?? null, coordinate: action == "click" ? coordinate ?? null : null };
     if (target.none) {
       return;
     }
+    await this.completeTarget(tab, action, args, target, ctx);
+    // W32 ask-1: an edit on the card is checked again the same way.
+    ctx.recheck = async () => {
+      const again = await this.page(tab, "Claude:Describe", describe);
+      if (again.none) {
+        return { target: again, verdict: null };
+      }
+      await this.completeTarget(tab, action, args, again, ctx);
+      return { target: again, verdict: lazy.WhimsyAgentGuard.classify(action, again) };
+    };
+    await this.askPerson(tab, lazy.WhimsyAgentGuard.classify(action, target), ctx);
+  },
+
+  // What the guard needs beyond what the page describes.
+  async completeTarget(tab, action, args, target, ctx) {
+    const { task } = ctx;
     const uri = tab.linkedBrowser.currentURI;
     target.url = uri.spec;
     target.host = uri.host;
@@ -1556,7 +1601,37 @@ export const WhimsyClaude = {
     if (target.sensitive) {
       ctx.secret = true;
     }
-    await this.askPerson(tab, lazy.WhimsyAgentGuard.classify(action, target), ctx);
+    if ((action == "click" || action == "key") && Services.prefs.getBoolPref("whimsy.feature.ai-agent-safe-deletes", true)) {
+      target.deleting = lazy.WhimsyAgentGuard.deleting(args.deleting);
+    }
+  },
+
+  // W32 ask-1: the person changed fields on the card. They go into the page
+  // as typed input, then the guard looks again: the step goes ahead only
+  // when it's still the same kind of step and the page holds exactly what
+  // they wrote. Anything else pauses again with what's there now.
+  async applyEdits(tab, verdict, pause, ctx) {
+    const result = await this.page(tab, "Claude:SetFields", { ...ctx.locator, edits: pause.edits.map(({ index, value }) => ({ index, value })) });
+    if (result?.error) {
+      throw new StepResult(`The person's edit couldn't go into the page (${result.error}). Read the page again before the next step.`);
+    }
+    this.assertLive(ctx);
+    const { target, verdict: again } = await ctx.recheck();
+    ctx.target = target;
+    const fields = target.form?.fields ?? [];
+    const landed = pause.edits.every(e => fields[e.index]?.text == e.value);
+    ctx.editNote = "The person edited the step before approving it: " +
+      pause.edits.map(e => `${JSON.stringify(e.label || "field")} is now ${JSON.stringify(e.value)}`).join("; ") +
+      ". Use their wording from here on.";
+    if (again && landed && again.kind == verdict.kind) {
+      return;
+    }
+    if (!again && landed) {
+      return;
+    }
+    // Pauses again with what the page holds now.
+    ctx.edited = true;
+    await this.askPerson(tab, again ?? verdict, ctx);
   },
 
   // A verdict that pauses: the person's choice, unless they already allowed
@@ -1576,6 +1651,14 @@ export const WhimsyClaude = {
     if (!verdict.everyTime && lazy.WhimsyAgentTasks.allowed(task, verdict.kind, verdict.host)) {
       return;
     }
+    // W32 ask-1: Settings › AI › Agent turns some pauses off. Paying,
+    // sending, security, anything handed to the person, and anything the
+    // guard can't tell always pause.
+    if (OPTIONAL_PAUSES.has(verdict.kind) && !verdict.handOver && !verdict.everyTime &&
+        Services.prefs.getBoolPref("whimsy.feature.ai-agent-edit-pauses", true) &&
+        !Services.prefs.getBoolPref(`${PAUSE_PREF}${verdict.kind}`, true)) {
+      return;
+    }
     const uri = tab.linkedBrowser.currentURI;
     let pause = task.pause?.sig == ctx.sig ? task.pause : null;
     if (!pause) {
@@ -1585,7 +1668,8 @@ export const WhimsyClaude = {
       if (verdict.kind == "sign-in") {
         await this.offerSavedLogin(tab, verdict);
       }
-      pause = lazy.WhimsyAgentTasks.pause(task.id, { ...verdict, sig: ctx.sig, tabId: this.tabId(tab), url: this.pageURL(uri) });
+      pause = lazy.WhimsyAgentTasks.pause(task.id, { ...verdict, sig: ctx.sig, tabId: this.tabId(tab), url: this.pageURL(uri),
+        ...(ctx.edited ? { edited: true } : {}) });
     }
     if (verdict.kind == "captcha" && !pause.choice) {
       this.watchCaptcha(tab, task, pause);
@@ -1607,6 +1691,14 @@ export const WhimsyClaude = {
       return;
     }
     if (choice == "do" && !verdict.handOver && verdict.kind != "captcha") {
+      if (pause.edits?.length && ctx.recheck && ctx.locator) {
+        await this.applyEdits(tab, verdict, pause, ctx);
+      }
+      // W32 ask-2: a counted delete that goes ahead; its card turns into
+      // the step line (with Undo where the site has a trash) once it ran.
+      if (verdict.kind == "delete" && pause.preview?.count) {
+        ctx.deletePause = pause;
+      }
       return;
     }
     if (choice == "self") {

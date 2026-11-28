@@ -612,6 +612,9 @@
 - name: whimsy.feature.ai-chat
   value: true
 
+- name: whimsy.feature.ai-chat-pins
+  value: true
+
 - name: whimsy.feature.ai-ask
   value: true
 
@@ -640,6 +643,12 @@
   value: true
 
 - name: whimsy.feature.ai-agent-save-pdf
+  value: true
+
+- name: whimsy.feature.ai-agent-edit-pauses
+  value: true
+
+- name: whimsy.feature.ai-agent-safe-deletes
   value: true
 
 - name: whimsy.feature.ai-task-folder

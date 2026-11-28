@@ -110,6 +110,8 @@ add_task(async function pay_button_pauses_with_amount() {
 });
 
 add_task(async function send_pauses() {
+  // I'll edit it, as before W32 ask-1 made the card's fields editable.
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.ai-agent-edit-pauses", false]] });
   const task = WhimsyAgentTasks.start({ mode: "drive" });
   const { tabId, tab, tree } = await open(task, SEND);
   const pending = own(task, "click", { tabId, ref: refIn(tree, /button "Send"/) });
@@ -132,6 +134,7 @@ add_task(async function send_pauses() {
   await deleting;
   await own(task, "tabs_close", { tabId });
   WhimsyAgentTasks.finish(task.id);
+  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function security_settings_hand_over() {

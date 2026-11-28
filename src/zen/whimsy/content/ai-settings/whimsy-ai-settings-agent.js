@@ -5,7 +5,7 @@
 "use strict";
 
 // W23 agent-chat: Settings › AI › Agent (the mode new chats start in, and
-// the pauses that can't be turned off), Outside agents (apps on this Mac that
+// the pauses: W32 ask-1 made all but paying, sending, and security switches), Outside agents (apps on this Mac that
 // use your tabs through Whimsy's MCP server), and Activity (every run, by day).
 
 /* globals WhimsyAISettings */
@@ -19,7 +19,14 @@
   const DAYS_PREF = "whimsy.ai.activity.days";
   const ICONS = "chrome://browser/content/whimsy/icons/";
   const ZEN = "chrome://browser/skin/zen-icons/";
-  const PAUSES = ["money", "send", "delete", "settings", "submit", "new-site", "download", "sign-in"];
+  // W32 ask-1: [string id, pref kind]. Paying, sending, and security have
+  // no pref: they always pause. The rest are whimsy.ai.agent.pause.<kind>.
+  const PAUSES = [
+    ["money", null], ["send", null], ["security", null],
+    ["delete", "delete"], ["settings", "account"], ["submit", "submit"],
+    ["new-site", "new-site-data"], ["download", "download"], ["sign-in", "sign-in"],
+  ];
+  const PAUSE_PREF = "whimsy.ai.agent.pause.";
 
   const lazy = {};
   ChromeUtils.defineESModuleGetters(lazy, {
@@ -123,13 +130,22 @@
       guard.id = "whimsyAIAgentPauses";
       const head = item(guard, { icon: `${ZEN}tracking-protection.svg`, name: "whimsy-ai-agent-pauses-title", detail: "whimsy-ai-agent-pauses-detail", tone: "warning" });
       head.classList.add("whimsy-ai-agent-guard");
-      S.el("span", "whimsy-ai-pill", head, "whimsy-ai-agent-always-on");
-      const bullets = S.el("ul", "whimsy-ai-agent-bullets", head.querySelector(".whimsy-ai-item-text"));
-      for (const id of PAUSES) {
-        S.el("li", "", bullets, `whimsy-ai-agent-pause-${id}`);
+      const cleanups = [() => Services.prefs.removeObserver(MODE_PREF, onMode)];
+      // With the feature off, every pause is always on.
+      const switches = Services.prefs.getBoolPref("whimsy.feature.ai-agent-edit-pauses", true);
+      for (const [id, kind] of PAUSES) {
+        const pause = item(guard, { name: `whimsy-ai-agent-pause-${id}` });
+        pause.classList.add("is-compact", "whimsy-ai-agent-pause");
+        pause.dataset.pause = id;
+        if (kind && switches) {
+          cleanups.push(prefToggle(pause, `whimsyAIAgentPause-${id}`, `${PAUSE_PREF}${kind}`, true));
+        } else {
+          S.el("span", "whimsy-ai-pill", pause, "whimsy-ai-agent-always-on");
+        }
       }
-      item(guard, { icon: `${ZEN}help.svg`, name: "whimsy-ai-agent-unsure", detail: "whimsy-ai-agent-unsure-detail" });
-      return () => Services.prefs.removeObserver(MODE_PREF, onMode);
+      const unsure = item(guard, { icon: `${ZEN}help.svg`, name: "whimsy-ai-agent-unsure", detail: "whimsy-ai-agent-unsure-detail" });
+      S.el("span", "whimsy-ai-pill", unsure, "whimsy-ai-agent-always-on");
+      return () => cleanups.forEach(c => c());
     },
   });
 

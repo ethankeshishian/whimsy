@@ -1456,6 +1456,8 @@ export const WhimsyChatAgent = {
       ? { state: "done", current: run.current, failedAt: Math.min(run.current, run.steps.length - 1) }
       : { state: "done", current: run.steps.length });
     run.endId = end.id;
+    // W32 ask-3: a task that ends while you're elsewhere shows unread.
+    lazy.WhimsyChat.finished(run.threadId).catch(e => console.error("Whimsy agent: unread", e));
     // W25 ⌘K: its status card turns into the done toast or the error.
     run.summary = shortfall ? "" : String(summary?.done ?? "").slice(0, 300);
     run.shortfall = shortfall;
@@ -1771,7 +1773,7 @@ export const WhimsyChatAgent = {
     return `${JSON.stringify(msg)}|${shots?.size ?? 0}|${lazy.WhimsyAgentTasks.get(msg.taskId)?.steps.length ?? 0}`;
   },
 
-  frame(doc, msg, { kind = "outline", ic = "sparkle", head, tag = null, focus = false, label = null } = {}, ...body) {
+  frame(doc, msg, { kind = "outline", ic = "sparkle", head, tag = null, edited = null, focus = false, label = null } = {}, ...body) {
     const card = h(
       doc,
       "section",
@@ -1789,7 +1791,9 @@ export const WhimsyChatAgent = {
       },
       h(doc, "div", { class: "whimsy-agent-card-inner" },
         h(doc, "div", { class: "whimsy-agent-card-head" }, icon(doc, ic), h(doc, "span", { class: "whimsy-agent-card-title", l10n: head, id: `whimsy-agent-h-${msg.id}` }),
-          tag ? h(doc, "span", { class: "whimsy-agent-tag", l10n: tag }) : null),
+          tag ? h(doc, "span", { class: "whimsy-agent-tag", l10n: tag }) : null,
+          // W32 ask-1: "Paused · You edited" once a field on the card changed.
+          edited != null ? h(doc, "span", { class: "whimsy-agent-tag whimsy-agent-tag-edited", l10n: "whimsy-agent-chat-tag-edited", hidden: !edited }) : null),
         ...body)
     );
     card.setAttribute("aria-labelledby", `whimsy-agent-h-${msg.id}`);
@@ -1973,6 +1977,9 @@ export const WhimsyChatAgent = {
       if (verb == "pay" && !msg.preview?.amount) {
         verb = "pay-plain";
       }
+      if (verb == "delete" && msg.preview?.count) {
+        verb = "delete-count";
+      }
       if (verb) {
         out.push({ choice, l10n: `whimsy-agent-chat-verb-${verb}` });
       }
@@ -1995,8 +2002,18 @@ export const WhimsyChatAgent = {
           : msg.state == "self"
             ? ["whimsy-agent-chat-pause-yours-done", { title: preview.title ?? "" }]
             : ["whimsy-agent-chat-pause-skipped", { title: preview.title ?? "" }];
-      const line = this.frame(doc, msg, { head, ic: msg.state == "do" || msg.state == "self" ? "check" : "close" });
+      // W32 ask-2: a counted delete that ran is its step line, with Undo
+      // when the site keeps deleted items.
+      const deleted = msg.state == "do" && msg.kind == "delete" && preview.count && msg.deleted;
+      const line = deleted
+        ? this.frame(doc, msg, { head: ["whimsy-agent-chat-deleted", { count: preview.count, things: preview.things ?? "", time: timeOf(msg.deleted, ctx.win) }], ic: "check" },
+          preview.trash && !msg.undo ? h(doc, "div", { class: "whimsy-agent-actions" },
+            button(doc, "whimsy-agent-chat-undo", () => this.undoDelete(ctx, msg), { choice: "undo" })) : null)
+        : this.frame(doc, msg, { head, ic: msg.state == "do" || msg.state == "self" ? "check" : "close" });
       line.setAttribute("data-collapsed", "");
+      if (deleted) {
+        line.setAttribute("data-deleted", "");
+      }
       return line;
     }
     if (msg.kind == "take-over") {
@@ -2019,8 +2036,15 @@ export const WhimsyChatAgent = {
             "aria-expanded": "false",
             onclick: e => this.openLoginMenu(ctx.panel, e.currentTarget, msg),
           }, h(doc, "span", { class: "whimsy-chat-model-name", dir: "auto" }, f.value ?? ""), icon(doc, "chevron")))
-          : h(doc, "span", {}, f.value ?? "");
+          : f.editable && msg.state == "open"
+            // W32 ask-1: a text value you can change here.
+            ? this.editField(doc, f, msg)
+            : h(doc, "span", {}, f.value ?? "");
       fields.append(h(doc, "div", { class: "whimsy-agent-preview-row", "data-strong": !!f.strong }, h(doc, "span", {}, f.label ?? ""), value));
+    }
+    const editable = msg.state == "open" ? fields.querySelectorAll(".whimsy-agent-edit") : [];
+    if (editable.length) {
+      fields.append(h(doc, "p", { class: "whimsy-agent-muted whimsy-agent-edit-note", l10n: "whimsy-agent-chat-edit-note" }));
     }
     if (preview.press) {
       fields.append(h(doc, "div", { class: "whimsy-agent-crop" }, h(doc, "span", { l10n: "whimsy-agent-chat-will-press" }), h(doc, "span", { class: "whimsy-agent-fakebtn" }, preview.press)));
@@ -2043,20 +2067,38 @@ export const WhimsyChatAgent = {
       if (msg.kind == "unlock") {
         return;
       }
-      lazy.WhimsyAgentTasks.decide(msg.taskId, choice, { allowForTask: allowed });
+      const edits = choice == "do" ? [...editable].filter(e => e.value != e.dataset.was).map(e => ({ index: Number(e.dataset.index), value: e.value })) : null;
+      lazy.WhimsyAgentTasks.decide(msg.taskId, choice, { allowForTask: allowed, edits });
     };
     const actions = h(doc, "div", { class: "whimsy-agent-actions" },
-      ...verbs.map(v => button(doc, [v.l10n, { amount }], () => decide(v.choice), {
+      ...verbs.map(v => button(doc, [v.l10n, { amount, count: preview.count ?? 0 }], () => decide(v.choice), {
         primary: v.choice == "do" && msg.kind != "delete", destructive: v.choice == "do" && msg.kind == "delete", ic: v.choice == "self" ? "hand" : null, choice: v.choice,
       })),
       skip ? h(doc, "span", { class: "whimsy-agent-keys", l10n: [`${skip.l10n}-esc`, { amount }] }) : null);
-    const card = this.frame(doc, msg, { kind: "pause", ic: PAUSE_ICONS[msg.kind] ?? "alert", head: preview.titleL10n ? [preview.titleL10n.id, preview.titleL10n.args] : "whimsy-agent-chat-paused", tag: "whimsy-agent-chat-tag-paused", focus: true },
+    const card = this.frame(doc, msg, { kind: "pause", ic: PAUSE_ICONS[msg.kind] ?? "alert", head: preview.titleL10n ? [preview.titleL10n.id, preview.titleL10n.args] : "whimsy-agent-chat-paused", tag: "whimsy-agent-chat-tag-paused",
+      edited: editable.length || msg.edited ? !!msg.edited : null, focus: true },
       preview.reason ? h(doc, "p", { l10n: `whimsy-agent-chat-hand-over-${preview.reason}` }) : null,
       fields.childElementCount ? fields : null,
       allow,
       actions,
       skip ? h(doc, "p", { class: "whimsy-agent-muted", l10n: ["whimsy-agent-chat-dont-skips", { verb: l10nSync().formatValueSync(skip.l10n, { amount }) }] }) : null);
+    for (const box of editable) {
+      box.addEventListener("input", () => {
+        const tag = card.querySelector(".whimsy-agent-tag-edited");
+        if (tag) {
+          tag.hidden = !msg.edited && ![...editable].some(e => e.value != e.dataset.was);
+        }
+      });
+    }
     card.addEventListener("keydown", event => {
+      if (event.target.classList?.contains("whimsy-agent-edit") && event.key == "Enter") {
+        // Return in a field types a newline (or nothing); it never sends.
+        event.stopPropagation();
+        if (event.target.localName == "input") {
+          event.preventDefault();
+        }
+        return;
+      }
       if (event.key == "Escape" && skip) {
         event.preventDefault();
         event.stopPropagation();
@@ -2068,6 +2110,54 @@ export const WhimsyChatAgent = {
       }
     });
     return card;
+  },
+
+  // W32 ask-1: one of the card's text values as a field (a textarea for a
+  // multi-line one). Its label is the row's; the page gets it only on the
+  // card's do choice, through the guard.
+  editField(doc, f, msg) {
+    const box = h(doc, f.multiline ? "textarea" : "input", {
+      class: "whimsy-agent-edit",
+      type: f.multiline ? null : "text",
+      rows: f.multiline ? "3" : null,
+      dir: "auto",
+      "aria-label": f.label ?? "",
+      "data-index": String(f.index),
+      "data-was": f.value ?? "",
+      "data-pause-id": msg.pauseId ?? "",
+    });
+    box.value = f.value ?? "";
+    return box;
+  },
+
+  /**
+   * W32 ask-2: Undo on a delete's step line. A new agent step in this
+   * thread that restores what was deleted from the site's trash; it pauses
+   * like any other step.
+   */
+  async undoDelete(ctx, msg) {
+    const preview = msg.preview ?? {};
+    const threadId = ctx.thread?.id ?? msg.threadId;
+    if (!threadId || !preview.trash || msg.undo || this.activeTaskFor(threadId)) {
+      return null;
+    }
+    const thread = await lazy.WhimsyAIStore.thread(threadId);
+    if (!thread) {
+      return null;
+    }
+    const pause = lazy.WhimsyAgentTasks.get(msg.taskId)?.pause;
+    const host = preview.titleL10n?.args?.host ?? pause?.host ?? "";
+    const step = l10nSync().formatValueSync("whimsy-agent-undo-step", { count: preview.count, things: preview.things ?? "", place: preview.trash, host });
+    const deletes = (preview.fields ?? []).find(f => f.l10nId == "whimsy-agent-field-deletes")?.value ?? "";
+    const request = `${step}. They were deleted a moment ago${deletes ? `: ${deletes}` : ""}. Restore only those.`;
+    await this.update(threadId, msg.id, { undo: Date.now() });
+    const card = await this.append(ctx.panel ?? null, threadId, { role: "card", card: "agent-plan", state: "drafting", mode: this.mode, request });
+    const tab = lazy.WhimsyChatThreads.tabOf(thread) ?? ctx.win.gBrowser.selectedTab;
+    const task = await this.adopt(ctx.win, thread, card, request,
+      { plan: { title: step, line: step, template: request }, steps: [{ text: step, pause: null }], tabs: { found: [], missing: [] } },
+      { tab, mode: this.mode });
+    await this.start(ctx.win, task.id);
+    return task.id;
   },
 
   renderUnlock(doc, msg, ctx) {

@@ -751,6 +751,8 @@ export const WhimsyRoutines = {
     delete r.retry;
     delete r.retryAt;
     delete r.lastError;
+    // W32 ask-3: a run you weren't watching shows unread in the Chats list.
+    lazy.WhimsyChat.finished(r.threadId).catch(e => console.error("Whimsy routines: unread", e));
     if (r.showIn != "thread") {
       await lazy.WhimsyAIUpdates.post({
         id: `routine:${r.id}`,
