@@ -15,6 +15,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const ROUTINE_KINDS = new Set(["routine", "watch"]);
 const PINS_PREF = "whimsy.feature.ai-chat-pins";
+// The last pin handed out, so pins made in one millisecond still keep order.
+let lastPin = 0;
 // What a closed tab's chat can still answer from (characters).
 const SAVED_PAGE_CHARS = 100000;
 
@@ -118,8 +120,17 @@ export const WhimsyChatThreads = {
     if (!thread || !!thread.pinned == !!on) {
       return thread;
     }
+    // Pin order is a sequence, not a bare clock: two pins in the same
+    // millisecond would tie, and the tie fell back to newest-first. Each pin
+    // lands after every pin already stored, and after the last one made here
+    // even if that write hasn't landed yet.
+    let pinned = null;
+    if (on) {
+      const stored = (await lazy.WhimsyAIStore.threads()).reduce((max, t) => Math.max(max, Number(t.pinned) || 0), 0);
+      pinned = lastPin = Math.max(Date.now(), stored + 1, lastPin + 1);
+    }
     // Pinning isn't activity: the chat keeps its time and its place.
-    return lazy.WhimsyAIStore.updateThread(threadId, { pinned: on ? Date.now() : null, updated: thread.updated });
+    return lazy.WhimsyAIStore.updateThread(threadId, { pinned, updated: thread.updated });
   },
 
   /** W32 ask-3: a chat that finished while you were elsewhere, until it's opened. */
