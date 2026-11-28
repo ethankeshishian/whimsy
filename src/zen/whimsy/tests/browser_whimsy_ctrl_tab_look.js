@@ -482,15 +482,28 @@ add_task(async function test_private_space_selection_shows() {
 // the pool following, and the footer counts the whole list.
 add_task(async function test_many_tabs_use_a_pool_of_tiles() {
   const tabs = [];
+  const loads = [];
   for (let i = 0; i < 60; i++) {
-    tabs.push(BrowserTestUtils.addTab(gBrowser, page(400 + i), { skipAnimation: true }));
+    const tab = BrowserTestUtils.addTab(gBrowser, page(400 + i), { skipAnimation: true });
+    tabs.push(tab);
+    // Watched from the start, so a load that ends at once isn't missed
+    // (its own page, not the initial about:blank).
+    loads.push(BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url => url.startsWith("data:")));
   }
   const gets = { count: 0 };
   const get = tabPreviews.get;
   try {
     await TestUtils.waitForCondition(() => ctrlTab.tabCount >= 60, "Sixty tabs to switch between");
-    // Loaded, so no tile is redrawn for a tab's title or icon arriving.
-    await TestUtils.waitForCondition(() => tabs.every(t => !t.hasAttribute("busy")), "…all loaded");
+    // Loaded, so no tile is redrawn for a tab's title or icon arriving
+    // (Firefox's card redraws a tile on TabAttrModified, asking for its
+    // thumbnail again). Not "no tab is busy": a background tab is busy only
+    // once its load starts, and on a busy machine most of the sixty hadn't
+    // started, so their titles and loads landed while the card opened.
+    await Promise.all(loads);
+    await TestUtils.waitForCondition(
+      () => tabs.every((t, i) => t.label == `Look ${400 + i}` && !t.hasAttribute("busy")),
+      "…all loaded and titled"
+    );
     const total = ctrlTab.tabCount;
     tabPreviews.get = function (...args) {
       gets.count++;
