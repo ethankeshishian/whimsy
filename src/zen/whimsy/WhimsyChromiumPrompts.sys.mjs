@@ -373,12 +373,45 @@ export const WhimsyChromiumPrompts = {
     if (!tab.isConnected || lazy.WhimsyEngineTabs.stateOf(tab) != state) {
       return;
     }
+    const kind = String(info?.kind || "load");
     if (vpn == "continue") {
-      // The gate is off by now (the answer is saved, or the VPN stopped
-      // covering the tab), so this load goes straight to CEF.
-      await lazy.WhimsyEngineTabs.loadURLInTab(tab, uri.spec, { waitForLoad: false });
+      if (kind == "load") {
+        // The gate is off by now (the answer is saved, or the VPN stopped
+        // covering the tab), so this load goes straight to CEF.
+        await lazy.WhimsyEngineTabs.loadURLInTab(tab, uri.spec, { waitForLoad: false });
+        return;
+      }
+      // A form submission goes again with its method, body, and headers; a
+      // step back or forward goes back or forward in the tab's history.
+      lazy.WhimsyChromiumNotifications.seed(tab, uri);
+      try {
+        lazy.WhimsyChromiumSpike.spike?.replayNavigation(state.id, Number(info.token) || 0);
+      } catch (e) {
+        console.error("WhimsyChromiumPrompts: replay", e);
+      }
     } else if (vpn == "firefox") {
-      await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", { url: uri.spec });
+      await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", {
+        url: uri.spec,
+        postData: kind == "post" ? this._postStream(info) : null,
+      });
+    }
+  },
+
+  // A held form submission's body for Firefox's load, with its type.
+  _postStream(info) {
+    try {
+      const bytes = atob(String(info.body || ""));
+      const data = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+      data.setByteStringData(bytes);
+      const mime = Cc["@mozilla.org/network/mime-input-stream;1"].createInstance(Ci.nsIMIMEInputStream);
+      if (info.contentType) {
+        mime.addHeader("Content-Type", String(info.contentType));
+      }
+      mime.setData(data);
+      return mime;
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: form body", e);
+      return null;
     }
   },
 

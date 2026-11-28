@@ -77,7 +77,24 @@ function startLocalServer() {
   srv.init(-1, true, -1);
   const port = srv.port;
   const connections = [];
-  const respond = path => {
+  const respond = (path, method = "GET", body = "") => {
+    if (path.startsWith("/form")) {
+      // A form that posts to ?to= (the same origin's /submit by default).
+      const to = new URL(path, "http://x").searchParams.get("to") || "/submit";
+      return {
+        body:
+          `<!doctype html><html><head><meta charset="utf-8"><title>UI Form</title></head>` +
+          `<body><form id="f" method="post" action="${to}">` +
+          `<input name="a" value="x y&amp;z"></form></body></html>`,
+      };
+    }
+    if (path.startsWith("/submit")) {
+      return {
+        body:
+          `<!doctype html><html><head><meta charset="utf-8"><title>UI Posted</title></head>` +
+          `<body><pre id="got">${method} ${body}</pre></body></html>`,
+      };
+    }
     if (path.startsWith("/sw.js")) {
       return {
         type: "text/javascript",
@@ -126,18 +143,28 @@ function startLocalServer() {
               } catch {
                 return;
               }
-              if (!request.includes("\r\n\r\n")) {
+              const end = request.indexOf("\r\n\r\n");
+              if (end < 0) {
+                read();
+                return;
+              }
+              const length = Number(/\r\ncontent-length:\s*(\d+)/i.exec(request.slice(0, end))?.[1] || 0);
+              const body = request.slice(end + 4);
+              if (body.length < length) {
                 read();
                 return;
               }
               const first = request.split("\r\n")[0] || "";
-              const path = /^[A-Z]+\s+(\S+)/.exec(first)?.[1] || "/one";
-              const answer = respond(path);
+              const [, method = "GET", path = "/one"] = /^([A-Z]+)\s+(\S+)/.exec(first) || [];
+              const answer = respond(path, method, body.slice(0, length));
               const bytes = answer.type
                 ? answer.body
                 : String.fromCharCode(...new TextEncoder().encode(answer.body));
               const head =
                 `HTTP/1.1 200 OK\r\nContent-Type: ${answer.type || "text/html; charset=utf-8"}\r\n` +
+                // Kept out of Chromium's back-forward cache, so each step
+                // back or forward is a navigation the gate sees.
+                (answer.type ? "" : "Cache-Control: no-store\r\n") +
                 `Content-Length: ${bytes.length}\r\nConnection: close\r\n\r\n`;
               try {
                 output.write(head, head.length);
@@ -592,6 +619,124 @@ add_task(async function test_vpn_page_navigation_asks() {
   } finally {
     restore();
     closeToasts();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+  }
+});
+
+// A held form submission goes again as it was (method, body, and type):
+// in Chromium on Continue, in Firefox on Open in Firefox. One Chromium
+// can't send again (to another origin) isn't held; the next GET asks.
+add_task(async function test_vpn_held_form_keeps_its_body() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "continue");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  const other = startLocalServer();
+  const posted = "POST a=x+y%26z";
+  let tab, second, third;
+  try {
+    // Continue: Chromium posts it, with its body.
+    tab = await openChromiumTab("/form", "UI Form");
+    const state = WhimsyEngineTabs.stateOf(tab);
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(tab, "document.getElementById('f').submit(); 'sent'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "the submission asks");
+    Assert.equal(state.title, "UI Form", "and waits on the form");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => state.title == "UI Posted" && !state.loading, "Continue sends it");
+    Assert.equal(
+      await evalIn(tab, "document.getElementById('got').textContent"),
+      posted,
+      "as a POST, with the same body"
+    );
+
+    // Open in Firefox: Firefox posts the same body.
+    Services.prefs.setStringPref(VPN_PREF, "continue");
+    second = await openChromiumTab("/form", "UI Form");
+    Services.prefs.setStringPref(VPN_PREF, "firefox");
+    const url = gServer.url("/submit");
+    const loaded = BrowserTestUtils.browserLoaded(second.linkedBrowser, false, url);
+    await evalIn(second, "document.getElementById('f').submit(); 'sent'");
+    await loaded;
+    Assert.ok(!WhimsyEngineTabs.stateOf(second), "the tab went to Firefox");
+    Assert.equal(
+      await SpecialPowers.spawn(second.linkedBrowser, [], () => content.document.getElementById("got").textContent),
+      posted,
+      "and Firefox sent it as a POST, with the same body"
+    );
+    closeToasts();
+
+    // To another origin: LoadRequest can't send it again, so it isn't held.
+    Services.prefs.setStringPref(VPN_PREF, "continue");
+    third = await openChromiumTab(`/form?to=${encodeURIComponent(other.url("/submit"))}`, "UI Form");
+    const thirdState = WhimsyEngineTabs.stateOf(third);
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(third, "document.getElementById('f').submit(); 'sent'");
+    await TestUtils.waitForCondition(() => thirdState.title == "UI Posted" && !thirdState.loading, "it goes through");
+    Assert.ok(!vpnCard(third), "without a question");
+    Assert.equal(await evalIn(third, "document.getElementById('got').textContent"), posted, "as it was");
+    await evalIn(third, `location.href = ${JSON.stringify(gServer.url("/one"))}; 'went'`);
+    await TestUtils.waitForCondition(() => vpnCard(third), "and the next GET asks");
+  } finally {
+    restore();
+    closeToasts();
+    other.close();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+    await removeTab(second);
+    await removeTab(third);
+  }
+});
+
+// A held step back or forward goes back or forward on Continue, with no
+// new history entry. One whose direction can't be told isn't held.
+add_task(async function test_vpn_held_history_step() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "continue");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  let tab;
+  try {
+    tab = await openChromiumTab();
+    const state = WhimsyEngineTabs.stateOf(tab);
+    await WhimsyEngineTabs.loadURLInTab(tab, gServer.url("/two"));
+    await TestUtils.waitForCondition(() => state.title == "UI Two" && !state.loading, "a second page");
+    Assert.equal(await evalIn(tab, "history.length"), 2, "two entries");
+
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(tab, "history.back(); 'went'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "a step back asks");
+    Assert.equal(state.title, "UI Two", "and waits");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "Continue goes back");
+    Assert.equal(await evalIn(tab, "history.length"), 2, "with no new entry");
+
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(tab, "history.forward(); 'went'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "a step forward asks");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => state.title == "UI Two" && !state.loading, "Continue goes forward");
+    Assert.equal(await evalIn(tab, "history.length"), 2, "with no new entry");
+
+    // Two steps back: not one Chromium can replay, so it isn't held.
+    await WhimsyEngineTabs.loadURLInTab(tab, gServer.url("/one?again"));
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "location.search")) == "?again" && !state.loading,
+      "a third page"
+    );
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(tab, "history.go(-2); 'went'");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "location.pathname + location.search")) == "/one" && !state.loading,
+      "two steps back go through"
+    );
+    Assert.ok(!vpnCard(tab), "without a question");
+    Assert.equal(await evalIn(tab, "history.length"), 3, "in the same history");
+  } finally {
+    restore();
     Services.prefs.clearUserPref(VPN_PREF);
     await removeTab(tab);
   }

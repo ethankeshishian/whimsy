@@ -50,13 +50,16 @@
 #include "include/capi/cef_jsdialog_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_navigation_entry_capi.h"
 #include "include/capi/cef_permission_handler_capi.h"
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_context_handler_capi.h"
+#include "include/capi/cef_request_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
 #include "include/capi/cef_task_manager_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/internal/cef_string_list.h"
+#include "include/internal/cef_string_multimap.h"
 
 #include "gfxPlatform.h"
 #include "mozilla/ClearOnShutdown.h"
@@ -139,6 +142,16 @@ struct CefFns {
   decltype(&cef_string_list_alloc) list_alloc = nullptr;
   decltype(&cef_string_list_free) list_free = nullptr;
   decltype(&cef_task_manager_get) task_manager_get = nullptr;
+  // W32 Chromium UI (V1): replaying a held form submission.
+  decltype(&cef_request_create) request_create = nullptr;
+  decltype(&cef_post_data_create) post_data_create = nullptr;
+  decltype(&cef_post_data_element_create) post_data_element_create = nullptr;
+  decltype(&cef_string_multimap_alloc) multimap_alloc = nullptr;
+  decltype(&cef_string_multimap_free) multimap_free = nullptr;
+  decltype(&cef_string_multimap_size) multimap_size = nullptr;
+  decltype(&cef_string_multimap_key) multimap_key = nullptr;
+  decltype(&cef_string_multimap_value) multimap_value = nullptr;
+  decltype(&cef_string_multimap_append) multimap_append = nullptr;
 };
 
 CefFns gCef;
@@ -690,7 +703,32 @@ struct TabEntry {
   // starts itself is cancelled here and goes to Gecko as "vpnnavigate",
   // which asks (or opens it in Firefox) before it loads.
   bool mNavGate = false;
+  // The next main-frame navigation is a held one Gecko let through
+  // (replayNavigation), so the gate passes it.
+  bool mNavBypass = false;
 };
+
+// W32 Chromium UI (V1): a navigation the gate held that Chromium can
+// replay as it was (a form submission with its method, body, and headers,
+// or a step back or forward), per tab id. "load" ones are plain GETs that
+// Gecko loads again by URL.
+struct HeldNav {
+  uint32_t mToken = 0;
+  std::string mKind;  // "post", "back", or "forward"
+  std::string mURL;
+  std::string mMethod;
+  std::string mReferrer;
+  cef_referrer_policy_t mReferrerPolicy = REFERRER_POLICY_DEFAULT;
+  std::vector<std::pair<std::string, std::string>> mHeaders;
+  std::vector<uint8_t> mBody;
+  bool mHasBody = false;
+};
+
+std::map<uint32_t, HeldNav>& HeldNavs() {
+  static std::map<uint32_t, HeldNav> sHeld;
+  return sHeld;
+}
+uint32_t gNextHeldToken = 1;
 
 // W32 Chromium UI (N3): what Gecko's permission list says of
 // notifications, per "<data store>|<origin>" ("granted", "denied", or
@@ -2313,22 +2351,223 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
 
 // W32 Chromium UI (V1): a main-frame navigation in a tab the VPN covers
 // (mNavGate) waits for Gecko's answer. Chromium can't hold it, so it's
-// cancelled and Gecko loads it again once the answer is to continue.
-// Redirects belong to a navigation that already went through.
+// cancelled here and replayed as it was once the answer is to continue:
+// a GET by URL (from Gecko), a form submission with its method, body, and
+// headers (HeldNav, CefFrame::LoadRequest), and a step back or forward
+// with GoBack or GoForward. One that can't be replayed that way goes
+// through, and the next GET asks. Redirects belong to a navigation that
+// already went through.
+
+std::string UTF8Of(NSString* aStr) {
+  return std::string((aStr ?: @"").UTF8String ?: "");
+}
+
+NSString* OriginKey(NSString* aURL) {
+  NSURL* url = [NSURL URLWithString:aURL ?: @""];
+  if (!url.scheme || !url.host) {
+    return nil;
+  }
+  return [NSString stringWithFormat:@"%@://%@:%@", url.scheme.lowercaseString,
+                                    url.host.lowercaseString,
+                                    url.port ?: @-1];
+}
+
+struct NavEntries {
+  std::vector<std::string> mURLs;
+  int mCurrent = -1;
+};
+// The entries HistoryStep is collecting (the visitor runs before
+// get_navigation_entries returns).
+NavEntries* gVisiting = nullptr;
+
+int CEF_CALLBACK VisitNavEntry(cef_navigation_entry_visitor_t*,
+                               cef_navigation_entry_t* aEntry, int aCurrent,
+                               int aIndex, int aTotal) {
+  NavEntries* self = gVisiting;
+  if (!self) {
+    Rel(aEntry);
+    return 0;
+  }
+  if (aIndex >= 0 && aTotal > 0 && self->mURLs.size() < size_t(aTotal)) {
+    self->mURLs.resize(aTotal);
+  }
+  if (aEntry && aIndex >= 0 && size_t(aIndex) < self->mURLs.size()) {
+    self->mURLs[aIndex] = UTF8Of(FromUserFree(aEntry->get_url(aEntry)));
+  }
+  if (aCurrent) {
+    self->mCurrent = aIndex;
+  }
+  Rel(aEntry);
+  return 1;
+}
+
+// A step back or forward: which one, from the entry next to the current
+// one with this URL. Empty when it can't be told (a jump of more than one,
+// or the same URL on both sides).
+std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
+  cef_browser_host_t* host = aBrowser->get_host(aBrowser);
+  if (!host) {
+    return "";
+  }
+  static cef_navigation_entry_visitor_t sVisitor;
+  static bool sReady = false;
+  if (!sReady) {
+    InitStatic(sVisitor);
+    sVisitor.visit = VisitNavEntry;
+    sReady = true;
+  }
+  NavEntries entries;
+  gVisiting = &entries;
+  // Runs the visitor before it returns: this is CEF's UI thread.
+  host->get_navigation_entries(host, &sVisitor, 0);
+  gVisiting = nullptr;
+  Rel(host);
+  const int cur = entries.mCurrent;
+  const int count = int(entries.mURLs.size());
+  if (cur < 0 || cur >= count) {
+    return "";
+  }
+  const std::string url = UTF8Of(aURL);
+  const bool back = cur > 0 && entries.mURLs[cur - 1] == url;
+  const bool forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  if (back == forward) {
+    return "";
+  }
+  return back ? "back" : "forward";
+}
+
+// A form submission Chromium can send again as it was: its body is bytes
+// (no files, nothing left out) under 4 MB, and it goes to the page's own
+// origin (LoadRequest refuses another one). False lets it through.
+bool HoldPost(cef_frame_t* aFrame, cef_request_t* aRequest, NSString* aURL,
+              NSString* aMethod, HeldNav& aOut) {
+  if (!gCef.request_create || !gCef.post_data_create ||
+      !gCef.post_data_element_create || !gCef.multimap_alloc ||
+      !gCef.multimap_free || !gCef.multimap_size || !gCef.multimap_key ||
+      !gCef.multimap_value || !gCef.multimap_append) {
+    return false;
+  }
+  NSString* from = OriginKey(FromUserFree(aFrame->get_url(aFrame)));
+  NSString* to = OriginKey(aURL);
+  if (!from || !to || ![from isEqualToString:to]) {
+    return false;
+  }
+  const size_t kMaxBody = 4 * 1024 * 1024;
+  cef_post_data_t* post = aRequest->get_post_data(aRequest);
+  if (post) {
+    bool ok = !post->has_excluded_elements(post);
+    size_t count = ok ? post->get_element_count(post) : 0;
+    std::vector<cef_post_data_element_t*> elements(count, nullptr);
+    if (count) {
+      post->get_elements(post, &count, elements.data());
+    }
+    for (size_t i = 0; i < count; i++) {
+      cef_post_data_element_t* el = elements[i];
+      if (ok && el) {
+        cef_postdataelement_type_t type = el->get_type(el);
+        if (type == PDE_TYPE_BYTES) {
+          size_t n = el->get_bytes_count(el);
+          if (aOut.mBody.size() + n > kMaxBody) {
+            ok = false;
+          } else if (n) {
+            size_t at = aOut.mBody.size();
+            aOut.mBody.resize(at + n);
+            el->get_bytes(el, n, aOut.mBody.data() + at);
+          }
+        } else if (type != PDE_TYPE_EMPTY) {
+          ok = false;
+        }
+      }
+      Rel(el);
+    }
+    Rel(post);
+    if (!ok) {
+      return false;
+    }
+    aOut.mHasBody = true;
+  }
+  cef_string_multimap_t map = gCef.multimap_alloc();
+  if (!map) {
+    return false;
+  }
+  aRequest->get_header_map(aRequest, map);
+  size_t headers = gCef.multimap_size(map);
+  for (size_t i = 0; i < headers; i++) {
+    cef_string_t key = {};
+    cef_string_t value = {};
+    gCef.multimap_key(map, i, &key);
+    gCef.multimap_value(map, i, &value);
+    aOut.mHeaders.emplace_back(UTF8Of(FromCef(&key)), UTF8Of(FromCef(&value)));
+    gCef.utf16_clear(&key);
+    gCef.utf16_clear(&value);
+  }
+  gCef.multimap_free(map);
+  aOut.mKind = "post";
+  aOut.mURL = UTF8Of(aURL);
+  aOut.mMethod = UTF8Of(aMethod);
+  aOut.mReferrer = UTF8Of(FromUserFree(aRequest->get_referrer_url(aRequest)));
+  aOut.mReferrerPolicy = aRequest->get_referrer_policy(aRequest);
+  return true;
+}
+
 int CEF_CALLBACK OnBeforeBrowse(cef_request_handler_t*,
                                 cef_browser_t* aBrowser, cef_frame_t* aFrame,
                                 cef_request_t* aRequest, int aUserGesture,
                                 int aIsRedirect) {
   int cancel = 0;
   TabEntry* entry = EntryForBrowser(aBrowser);
-  if (entry && entry->mNavGate && aFrame && aRequest && !aIsRedirect &&
-      aFrame->is_main(aFrame)) {
-    NSString* url = FromUserFree(aRequest->get_url(aRequest));
-    NSString* scheme = [[NSURL URLWithString:url] scheme].lowercaseString;
-    if ([@[ @"http", @"https" ] containsObject:scheme ?: @""]) {
-      cancel = 1;
-      NotifyListener(entry->mId, @"vpnnavigate",
-                     ToJSON(@{@"url" : url, @"gesture" : @(aUserGesture != 0)}));
+  if (entry && aFrame && aRequest && !aIsRedirect && aFrame->is_main(aFrame)) {
+    if (entry->mNavBypass) {
+      entry->mNavBypass = false;
+    } else if (entry->mNavGate) {
+      NSString* url = FromUserFree(aRequest->get_url(aRequest));
+      NSString* scheme = [[NSURL URLWithString:url] scheme].lowercaseString;
+      if ([@[ @"http", @"https" ] containsObject:scheme ?: @""]) {
+        NSString* method =
+            FromUserFree(aRequest->get_method(aRequest)).uppercaseString;
+        const int transition = int(aRequest->get_transition_type(aRequest));
+        HeldNav held;
+        bool hold = true;
+        if (transition & TT_FORWARD_BACK_FLAG) {
+          held.mKind = HistoryStep(aBrowser, url);
+          held.mURL = UTF8Of(url);
+          hold = !held.mKind.empty();
+        } else if (method.length && ![method isEqualToString:@"GET"]) {
+          hold = HoldPost(aFrame, aRequest, url, method, held);
+        } else {
+          held.mKind = "load";
+        }
+        if (hold) {
+          cancel = 1;
+          NSMutableDictionary* detail = [NSMutableDictionary
+              dictionaryWithDictionary:@{
+                @"url" : url,
+                @"kind" : @(held.mKind.c_str()),
+                @"gesture" : @(aUserGesture != 0)
+              }];
+          if (held.mKind == "load") {
+            HeldNavs().erase(entry->mId);
+          } else {
+            held.mToken = gNextHeldToken++;
+            detail[@"token"] = @(held.mToken);
+            if (held.mKind == "post") {
+              // Firefox sends the same body if the answer is Firefox.
+              detail[@"method"] = method;
+              NSData* body = [NSData dataWithBytes:held.mBody.data()
+                                            length:held.mBody.size()];
+              detail[@"body"] = [body base64EncodedStringWithOptions:0];
+              for (const auto& [name, value] : held.mHeaders) {
+                if ([@(name.c_str()).lowercaseString
+                        isEqualToString:@"content-type"]) {
+                  detail[@"contentType"] = @(value.c_str());
+                }
+              }
+            }
+            HeldNavs()[entry->mId] = std::move(held);
+          }
+          NotifyListener(entry->mId, @"vpnnavigate", ToJSON(detail));
+        }
+      }
     }
   }
   Rel(aRequest);
@@ -3012,6 +3251,18 @@ bool EnsureCef() {
       dlsym(gCef.lib, "cef_string_list_free"));
   gCef.task_manager_get = reinterpret_cast<decltype(gCef.task_manager_get)>(
       dlsym(gCef.lib, "cef_task_manager_get"));
+#define WHIMSY_OPTIONAL_SYM(field, name) \
+  gCef.field = reinterpret_cast<decltype(gCef.field)>(dlsym(gCef.lib, name))
+  WHIMSY_OPTIONAL_SYM(request_create, "cef_request_create");
+  WHIMSY_OPTIONAL_SYM(post_data_create, "cef_post_data_create");
+  WHIMSY_OPTIONAL_SYM(post_data_element_create, "cef_post_data_element_create");
+  WHIMSY_OPTIONAL_SYM(multimap_alloc, "cef_string_multimap_alloc");
+  WHIMSY_OPTIONAL_SYM(multimap_free, "cef_string_multimap_free");
+  WHIMSY_OPTIONAL_SYM(multimap_size, "cef_string_multimap_size");
+  WHIMSY_OPTIONAL_SYM(multimap_key, "cef_string_multimap_key");
+  WHIMSY_OPTIONAL_SYM(multimap_value, "cef_string_multimap_value");
+  WHIMSY_OPTIONAL_SYM(multimap_append, "cef_string_multimap_append");
+#undef WHIMSY_OPTIONAL_SYM
   // Must come first: it fixes the API version the framework speaks.
   const char* hash = gCef.api_hash(CEF_API_VERSION, 0);
   gStats[@"apiHash"] = hash ? [NSString stringWithUTF8String:hash] : @"";
@@ -4286,6 +4537,7 @@ nsWhimsyChromium::DestroyTab(uint32_t aId) {
   [entry->mHost release];
   [entry->mStore release];
   gTabs->RemoveElementsBy([aId](const TabEntry& e) { return e.mId == aId; });
+  HeldNavs().erase(aId);
   UpdateHoles(child);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
@@ -4455,6 +4707,86 @@ nsWhimsyChromium::SetNavigationGate(uint32_t aId, bool aGate) {
   }
   entry->mNavGate = aGate;
   return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
+                                   bool* aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  *aOut = false;
+  TabEntry* entry = FindEntry(aId);
+  auto it = HeldNavs().find(aId);
+  if (!entry || !entry->mBrowser || it == HeldNavs().end() ||
+      it->second.mToken != aToken) {
+    return NS_OK;
+  }
+  HeldNav held = std::move(it->second);
+  HeldNavs().erase(it);
+  cef_browser_t* b = entry->mBrowser;
+  if (held.mKind == "back" || held.mKind == "forward") {
+    const bool back = held.mKind == "back";
+    if (!(back ? b->can_go_back(b) : b->can_go_forward(b))) {
+      return NS_OK;
+    }
+    // Only needed while the gate is on; a leftover one would let the
+    // next navigation through.
+    entry->mNavBypass = entry->mNavGate;
+    if (back) {
+      b->go_back(b);
+    } else {
+      b->go_forward(b);
+    }
+    *aOut = true;
+    return NS_OK;
+  }
+  if (held.mKind != "post" || !gCef.request_create) {
+    return NS_OK;
+  }
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_OK;
+  }
+  cef_request_t* request = gCef.request_create();
+  cef_post_data_t* post = held.mHasBody ? gCef.post_data_create() : nullptr;
+  if (post && !held.mBody.empty()) {
+    cef_post_data_element_t* el = gCef.post_data_element_create();
+    if (el) {
+      el->set_to_bytes(el, held.mBody.size(), held.mBody.data());
+      post->add_element(post, el);
+      Rel(el);
+    }
+  }
+  cef_string_multimap_t map = gCef.multimap_alloc();
+  for (const auto& [name, value] : held.mHeaders) {
+    if (!map) {
+      break;
+    }
+    CefStr k(@(name.c_str()));
+    CefStr v(@(value.c_str()));
+    gCef.multimap_append(map, k.get(), v.get());
+  }
+  CefStr url(@(held.mURL.c_str()));
+  CefStr method(@(held.mMethod.c_str()));
+  if (request) {
+    request->set(request, url.get(), method.get(), post, map);
+    if (!held.mReferrer.empty()) {
+      CefStr referrer(@(held.mReferrer.c_str()));
+      request->set_referrer(request, referrer.get(), held.mReferrerPolicy);
+    }
+    // Only needed while the gate is on; a leftover one would let the
+    // next navigation through.
+    entry->mNavBypass = entry->mNavGate;
+    frame->load_request(frame, request);
+    *aOut = true;
+  }
+  if (map) {
+    gCef.multimap_free(map);
+  }
+  Rel(post);
+  Rel(request);
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 NS_IMETHODIMP

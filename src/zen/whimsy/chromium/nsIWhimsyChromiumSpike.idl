@@ -78,8 +78,17 @@ interface nsIWhimsyChromiumSpike : nsISupports
 
   // W32 Chromium UI (V1): while true, a main-frame navigation the page
   // starts in tab aId is cancelled and reported as a "vpnnavigate" event
-  // ({url, gesture}) so Gecko can ask before it skips the VPN.
+  // ({url, kind, gesture, token?}) so Gecko can ask before it skips the
+  // VPN. kind "load" is a GET Gecko loads again by URL; "post" (with
+  // method, body as base64, and contentType), "back", and "forward" are
+  // held with their token for replayNavigation. One that can't be replayed
+  // as it was isn't held.
   void setNavigationGate(in uint32_t aId, in boolean aGate);
+
+  // Sends the held navigation aToken in tab aId as it was: the form
+  // submission with its method, body, and headers (CefFrame::LoadRequest),
+  // or GoBack or GoForward. False if it's no longer the one held.
+  boolean replayNavigation(in uint32_t aId, in uint32_t aToken);
 
   // W32 Chromium UI (N3): what Gecko's permission list says of
   // notifications for aOrigin in aDataStoreId ("granted", "denied", or

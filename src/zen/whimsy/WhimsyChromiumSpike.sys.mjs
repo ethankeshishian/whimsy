@@ -149,7 +149,7 @@ export const WhimsyChromiumSpike = {
     });
   },
 
-  async switchTab(tab, engine, { url = null, waitForLoad = true } = {}) {
+  async switchTab(tab, engine, { url = null, waitForLoad = true, postData = null } = {}) {
     const win = tab?.ownerDocument?.defaultView;
     if (!win || win.closed) {
       return false;
@@ -228,9 +228,11 @@ export const WhimsyChromiumSpike = {
       const browser = state.browser;
       WhimsyEngineTabs._destroyTabState(tab);
       if (browser?.isConnected) {
+        // W32 Chromium UI (V1): a held form submission keeps its body.
         browser.fixupAndLoadURIString(spec, {
           triggeringPrincipal:
             Services.scriptSecurityManager.getSystemPrincipal(),
+          ...(postData ? { postData } : {}),
         });
       }
       WhimsyEngineTabs.refreshUI(win);
