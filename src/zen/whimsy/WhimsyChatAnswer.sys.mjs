@@ -107,7 +107,9 @@ export function modelLabel(provider, model) {
   if (!name || provider == "apple") {
     return "";
   }
-  if (provider == "ollama") {
+  // Local and OpenAI-compatible servers name models their own way; their
+  // names are shown as the server gave them.
+  if (["ollama", "lmstudio", "openrouter", "custom"].includes(provider)) {
     return name.replace(/:latest$/, "");
   }
   name = name.replace(/^(claude|gemini|models\/gemini)-/i, "").replace(/-\d{8}$/, "").replace(/-latest$/, "");

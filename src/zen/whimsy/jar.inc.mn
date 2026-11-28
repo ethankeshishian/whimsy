@@ -78,6 +78,9 @@
         content/browser/whimsy/ai/broom.svg                                      (../../zen/whimsy/content/ai/broom.svg)
         content/browser/whimsy/ai/apple-intelligence.svg                         (../../zen/whimsy/content/ai/apple-intelligence.svg)
         content/browser/whimsy/ai/ollama.svg                                     (../../zen/whimsy/content/ai/ollama.svg)
+        content/browser/whimsy/ai/lmstudio.svg                                   (../../zen/whimsy/content/ai/lmstudio.svg)
+        content/browser/whimsy/ai/openrouter.svg                                 (../../zen/whimsy/content/ai/openrouter.svg)
+        content/browser/whimsy/ai/custom-server.svg                              (../../zen/whimsy/content/ai/custom-server.svg)
 # wave5: seasonal balloon accents on the offline error page
         content/browser/whimsy/whimsy-season-autumn.svg                          (../../zen/whimsy/content/whimsy-season-autumn.svg)
         content/browser/whimsy/whimsy-season-winter.svg                          (../../zen/whimsy/content/whimsy-season-winter.svg)

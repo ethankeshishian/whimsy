@@ -547,6 +547,10 @@ support-files = ["whimsy_video.html", "whimsy_video.mp4"]
 # wave3/ai: the AI provider (picker, kill switch, no fallback, key storage).
 ["browser_whimsy_ai_providers.js"]
 
+# W32 ask-4: LM Studio, OpenRouter, and a custom OpenAI-compatible server
+# against a local stand-in (loopback-only LM Studio, untrusted model lists).
+["browser_whimsy_ai_compatible.js"]
+
 # W14 19: plan sign-in (Sign in with ChatGPT against a mock issuer; the Claude plan through a stand-in Claude Code).
 ["browser_whimsy_ai_plans.js"]
 

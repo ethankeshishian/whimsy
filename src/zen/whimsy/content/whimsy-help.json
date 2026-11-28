@@ -1353,7 +1353,7 @@
     {
       "id": "ai-providers",
       "name": "AI Providers",
-      "text": "Connect Claude and ChatGPT plan accounts, API keys, Apple Intelligence, and Ollama in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
+      "text": "Connect Claude and ChatGPT plan accounts, API keys (including OpenRouter), Apple Intelligence, Ollama, LM Studio, and a custom OpenAI-compatible server in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
       "section": "AI",
       "pref": "whimsy.feature.ai-providers",
       "pane": null,
