@@ -153,6 +153,12 @@ add_task(async function report_sheet_saves_only_what_is_ticked() {
       const doc = browser.contentDocument;
       const $ = id => doc.getElementById(id);
       await TestUtils.waitForCondition(() => doc.documentElement.hasAttribute("data-ready"), "The page loads its runs");
+      // Every string on the page, the closed sheet's included, has the
+      // arguments it needs (the steps row once had no $count).
+      const label = $("whimsy-replay-report-steps-label");
+      Assert.deepEqual(doc.l10n.getAttributes(label), { id: "whimsy-replay-report-steps", args: { count: 0 } }, "The steps row has a count before any run is open");
+      await doc.l10n.translateFragment(doc.documentElement);
+      ok(true, "The whole page translates without a resolver error");
       const report = $("whimsy-replay-report");
       ok(!report.hidden, "Report a Problem… is shown");
       is(report.previousElementSibling, $("whimsy-replay-copy"), "after Copy Log");
