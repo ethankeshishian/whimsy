@@ -97,6 +97,21 @@ add_task(async function test_list_visit_never_written() {
   ok(!urls.includes(ADULT), "The adult page isn't");
 });
 
+// Turning it off gives an open adult tab its history back at once, so
+// nothing keeps watching page loads for it.
+add_task(async function test_turning_off_gives_history_back() {
+  const tab = await load(ADULT);
+  ok(!tab.linkedBrowser.browsingContext.useGlobalHistory, "The adult tab is out of global history");
+  await SpecialPowers.pushPrefEnv({ set: [[WhimsyAdultHistory.PREF, false]] });
+  try {
+    ok(tab.linkedBrowser.browsingContext.useGlobalHistory, "Turning it off gives the open tab its history back");
+    ok(!tab.linkedBrowser.hasAttribute("disableglobalhistory"), "...on its browser too");
+  } finally {
+    await SpecialPowers.popPrefEnv();
+    BrowserTestUtils.removeTab(tab);
+  }
+});
+
 // Recently Closed (and the Archive, a view over it) forgets a closed adult tab.
 add_task(async function test_recently_closed() {
   const closedUrls = () => SessionStore.getClosedTabDataForWindow(window).flatMap(t => t.state.entries.map(e => e.url));

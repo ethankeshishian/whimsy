@@ -50,10 +50,9 @@ const testHashes = new Set();
 const labelled = new Set();
 // Tabs' browsers (or browsing contexts) this module took out of global history.
 const disabled = new WeakSet();
-// How many entries `disabled` may still hold (a WeakSet has no size; an
-// entry that went away with its tab still counts). While it's above zero
-// with the feature off, page loads are still watched to give history back.
-let disabledCount = 0;
+// The same entries, held weakly so they can be listed: turning the feature
+// off gives each open one its history back at once.
+const disabledRefs = new Set();
 
 function withoutRef(url) {
   try {
@@ -135,14 +134,22 @@ export const WhimsyAdultHistory = {
     }
     this._initialized = true;
     // W32 perf (G1): top-level document loads only, through Whimsy's one
-    // HTTP observer, and not at all while the feature is off (unless a tab
-    // it took out of history may still need giving back).
+    // HTTP observer, and not at all while the feature is off: turning it
+    // off gives every tab it took out of history its history back.
     const prefs = [`whimsy.feature.${FEATURE}`, PREF];
-    this._openingSub = lazy.WhimsyNetObserver.on({
+    this._prefObserver = () => {
+      if (!this.on) {
+        this._giveHistoryBack();
+      }
+    };
+    for (const pref of prefs) {
+      Services.prefs.addObserver(pref, this._prefObserver);
+    }
+    lazy.WhimsyNetObserver.on({
       topics: ["http-on-opening-request"],
       documentOnly: true,
       prefs,
-      active: () => this.on || disabledCount > 0,
+      active: () => this.on,
       handler: record => this.observe(record.channel, record.topic),
     });
     lazy.WhimsyNetObserver.on({
@@ -182,6 +189,19 @@ export const WhimsyAdultHistory = {
     }
   },
 
+  _giveHistoryBack() {
+    for (const ref of [...disabledRefs]) {
+      const key = ref.deref();
+      const bc = key?.localName == "browser" ? key.browsingContext : key;
+      if (bc) {
+        this._setHistory(bc, true);
+      } else {
+        key?.removeAttribute?.("disableglobalhistory");
+      }
+      disabledRefs.delete(ref);
+    }
+  },
+
   // The tab's <browser> carries it too (disableglobalhistory): a browsing
   // context replaced mid-load (a process switch that swaps it) takes its
   // history switch from the attribute, not from the old context.
@@ -191,13 +211,16 @@ export const WhimsyAdultHistory = {
       const key = browser ?? bc;
       if (!use && !disabled.has(key) && bc.useGlobalHistory) {
         disabled.add(key);
-        disabledCount++;
+        disabledRefs.add(new WeakRef(key));
         browser?.setAttribute("disableglobalhistory", "true");
         bc.useGlobalHistory = false;
       } else if (use && disabled.has(key)) {
         disabled.delete(key);
-        disabledCount = Math.max(0, disabledCount - 1);
-        this._openingSub?.refresh();
+        for (const ref of disabledRefs) {
+          if (ref.deref() == key) {
+            disabledRefs.delete(ref);
+          }
+        }
         browser?.removeAttribute("disableglobalhistory");
         bc.useGlobalHistory = true;
       } else if (!use && disabled.has(key) && bc.useGlobalHistory) {

@@ -676,9 +676,9 @@ function tabCardDismissals() {
 }
 
 // Waits on the tab card; a timeout names whatever took the card away.
-async function waitOnTabCard(condition, what) {
+async function waitOnTabCard(condition, what, maxTries = 50) {
   try {
-    await TestUtils.waitForCondition(condition, what);
+    await TestUtils.waitForCondition(condition, what, 100, maxTries);
   } catch (e) {
     ok(false, `${what}: ${e.message || e}. The tab card is ${tabPanel()?.state}; ${tabCardDismissals()}`);
     throw e;
@@ -788,7 +788,9 @@ add_task(async function wheel_beside_a_loading_tab_card_keeps_it() {
     info(`After the wheel beside the card: ${tabCardDismissals()}`);
     is(panel.state, "open", "A wheel beside the card leaves it open");
     release();
-    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-text"), "The card still loads its description");
+    // The description waits on a read of the background tab's page, which
+    // takes 2–5 s on a busy machine.
+    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-text"), "The card still loads its description", 200);
 
     // On the card itself, which has nothing to scroll: it goes.
     const on = cardOnScreen(panel);
