@@ -30,6 +30,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIUpdates: "resource:///modules/whimsy/WhimsyAIUpdates.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyRoutinesUI: "resource:///modules/whimsy/WhimsyRoutinesUI.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
   WhimsySurface: "resource:///modules/whimsy/WhimsySurface.sys.mjs",
   WhimsyUndo: "resource:///modules/whimsy/WhimsyUndo.sys.mjs",
 });
@@ -280,8 +281,8 @@ export const WhimsyPageWatch = {
       return;
     }
     if (!this._timer) {
-      this._timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      this._timer.initWithCallback(() => this.tick(), TICK_MS, Ci.nsITimer.TYPE_REPEATING_SLACK);
+      // W32 perf (C4): on the scheduler's shared timer.
+      this._timer = lazy.WhimsyScheduler.schedule("page-watch", { every: TICK_MS, run: () => this.tick() });
     }
   },
 

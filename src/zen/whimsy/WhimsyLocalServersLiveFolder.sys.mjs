@@ -33,11 +33,13 @@ import { nsZenLiveFolderProvider } from "resource:///modules/zen/ZenLiveFolder.s
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
-  clearInterval: "resource://gre/modules/Timer.sys.mjs",
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
-  setInterval: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
 });
+
+// Each folder's poll is its own job on the scheduler's shared timer.
+let pollers = 0;
 
 export const PORTS_PREF = "whimsy.live-folders.local-servers.ports";
 export const POLL_PREF = "whimsy.live-folders.local-servers.poll-ms";
@@ -355,7 +357,11 @@ export class WhimsyLocalServersLiveFolderProvider extends nsZenLiveFolderProvide
     if (this.#timer) {
       return;
     }
-    this.#timer = lazy.setInterval(() => this.#tick(), this.pollMs);
+    // W32 perf (C4): while visible, on the scheduler's shared timer.
+    this.#timer = lazy.WhimsyScheduler.schedule(`local-servers:${++pollers}`, {
+      every: this.pollMs,
+      run: () => this.#tick(),
+    });
     this.#startBonjour();
     // Probe straight away: a folder that just became visible shows what's
     // running now, not what was running when it was last looked at.
@@ -364,7 +370,7 @@ export class WhimsyLocalServersLiveFolderProvider extends nsZenLiveFolderProvide
 
   #stopPolling() {
     if (this.#timer) {
-      lazy.clearInterval(this.#timer);
+      this.#timer.cancel();
       this.#timer = null;
     }
     this.#stopBonjour();

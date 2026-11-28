@@ -34,8 +34,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
-  clearInterval: "resource://gre/modules/Timer.sys.mjs",
-  setInterval: "resource://gre/modules/Timer.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.next-meeting";
@@ -760,10 +759,11 @@ export const WhimsyNextMeeting = {
   _updateTimer() {
     const want = this._windows.size > 0 && this.enabled && this.hasSources;
     if (want && !this._tick) {
-      this._tick = lazy.setInterval(() => this._onTick(), TICK_MS);
+      // W32 perf (C4): on the scheduler's shared timer.
+      this._tick = lazy.WhimsyScheduler.schedule("next-meeting", { every: TICK_MS, run: () => this._onTick() });
       this.refresh();
     } else if (!want && this._tick) {
-      lazy.clearInterval(this._tick);
+      this._tick.cancel();
       this._tick = null;
     }
   },

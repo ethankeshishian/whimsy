@@ -183,6 +183,7 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyRedactChild.sys.mjs",
     "WhimsyRedactParent.sys.mjs",
     "WhimsySafetyCheck.sys.mjs",
+    "WhimsyScheduler.sys.mjs",
     "WhimsySearchDeck.sys.mjs",
     "WhimsySearchDeckChild.sys.mjs",
     "WhimsySearchWith.sys.mjs",
