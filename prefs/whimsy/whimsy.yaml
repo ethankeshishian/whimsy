@@ -1104,4 +1104,8 @@
 - name: whimsy.ai.agent.pause.download
   value: true
 - name: whimsy.ai.agent.pause.sign-in
+# W32 haptics (Elaris item 5): Force Touch trackpad taps when a split
+# divider or the sidebar's edge reaches its stop, a dropped tab lands in a
+# folder, or a space switch lands (WhimsyHaptics.sys.mjs, macOS only).
+- name: whimsy.haptics.enabled
   value: true

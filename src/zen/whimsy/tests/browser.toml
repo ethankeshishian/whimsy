@@ -1657,3 +1657,5 @@ support-files = ["whimsy_agent_send.html", "whimsy_chat_article.html"]
 
 # W32 ask-3: pins and unread in the Chats list.
 ["browser_whimsy_chat_pins.js"]
+# W32 haptics (Elaris item 5): one trackpad tap when a split divider or the sidebar's edge reaches its stop, a dropped tab lands in a folder, or a space switch lands; silent mid-drag and when whimsy.haptics.enabled is off.
+["browser_whimsy_haptics.js"]

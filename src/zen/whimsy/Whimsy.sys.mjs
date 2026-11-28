@@ -128,6 +128,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsySpaceSwitchQueue: "resource:///modules/whimsy/WhimsySpaceSwitchQueue.sys.mjs",
 });
 
+// W32 haptics (Elaris item 5): trackpad taps at stops and landings.
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyHaptics: "resource:///modules/whimsy/WhimsyHaptics.sys.mjs",
+});
+
 // wave3/private: RSS reading (unread counts, Reader View items).
 ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyLiveFolderReading: "resource:///modules/whimsy/WhimsyLiveFolderReading.sys.mjs",
@@ -489,6 +494,9 @@ const INIT_TIERS = {
   "field-editor-command": "idle",
   "open-in-browser-commands": "idle",
   "teach-hints": "idle",
+  // W32 haptics: only listens for drags, drops and space switches; nothing
+  // to feel in a window's first moments.
+  haptics: "idle",
 };
 
 function initTier(name) {
@@ -1448,6 +1456,11 @@ export const Whimsy = {
         ?.then(() => lazy.WhimsySpaceSwitchQueue.initWindow(win))
         .catch(e => console.error("Whimsy: space-switch-queue", e))
     );
+
+    // W32 haptics (Elaris item 5): a Force Touch tap when a split divider or
+    // the sidebar's edge reaches its stop, a dropped tab lands in a folder,
+    // or a space switch lands. Checks whimsy.haptics.enabled on each tap.
+    run("haptics", () => lazy.WhimsyHaptics.initWindow(win));
 
     // wave7/small: Cast to AirPlay (View > Cast..., command bar). Each part
     // checks its switch and the native player on use.
