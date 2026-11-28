@@ -1,0 +1,400 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// W32 Chromium UI: what a Chromium tab asks or says before and while it
+// loads (owner-approved designs, 2026-11-27).
+//
+//   V1 (option A): the VPN covers this tab's space, and Chromium can't use
+//   it. The tab holds the load and asks in place, once: the answer
+//   (whimsy.chromium.vpn) holds for every Chromium tab after that, and
+//   Settings, under VPN, changes it. "firefox" opens the page in Firefox
+//   and says so in a toast, each time.
+//
+//   chromium-download-copy: the engine isn't downloaded yet. Firefox's own
+//   tab-modal prompt asks; the tab shows the progress (U20 A); a failure
+//   asks again in the same prompt with Try Again.
+//
+//   C2 (option A): a video or audio the page plays fails with "format not
+//   supported" (no H.264, AAC, or MP4 in Chromium). A top-right toast offers
+//   to reopen the tab in Firefox, at most once per page.
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
+  WhimsyEngineTabs: "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs",
+  WhimsyVPN: "resource:///modules/whimsy/WhimsyVPN.sys.mjs",
+  WhimsyVPNScope: "resource:///modules/whimsy/WhimsyVPNScope.sys.mjs",
+});
+
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+const VPN_PREF = "whimsy.chromium.vpn";
+const VPN_CHOICES = ["ask", "firefox", "continue"];
+const VPN_FEATURE = "whimsy.feature.chromium-vpn-ask";
+const MEDIA_FEATURE = "whimsy.feature.chromium-media-firefox";
+
+function featureOn(pref) {
+  return Services.prefs.getBoolPref(pref, true);
+}
+
+function isNetworkURI(uri) {
+  return !!uri && ["http", "https", "ws", "wss"].some(s => uri.schemeIs(s));
+}
+
+function hostOf(uri) {
+  try {
+    return uri.displayHost || uri.asciiHost || uri.spec;
+  } catch {
+    return uri?.spec ?? "";
+  }
+}
+
+export const WhimsyChromiumPrompts = {
+  VPN_PREF,
+
+  get vpnChoice() {
+    const value = Services.prefs.getStringPref(VPN_PREF, "ask");
+    return VPN_CHOICES.includes(value) ? value : "ask";
+  },
+
+  // Whether the VPN covers this tab's network right now: it's on (or
+  // connecting), the tab has no call exception, and its space is one the
+  // VPN covers (no list means every space).
+  vpnCoversTab(tab) {
+    const { WhimsyVPN, WhimsyVPNScope } = lazy;
+    try {
+      if (!WhimsyVPN.canTurnOff()) {
+        return false;
+      }
+      if (WhimsyVPN._paused?.has(tab.linkedBrowser)) {
+        return false;
+      }
+      const ids = WhimsyVPNScope.ids;
+      if (!ids) {
+        return true;
+      }
+      return WhimsyVPNScope.selectedIds().includes(tab.userContextId || 0);
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: VPN state", e);
+      return false;
+    }
+  },
+
+  // ---- V1: the VPN ------------------------------------------------------------
+
+  // Resolves "continue" (load in Chromium), "firefox" (open in Firefox
+  // instead; the toast is already up), or "cancel" (the tab went away).
+  // A held Chromium tab (state) hides its page while it asks.
+  async vpnGate(tab, uri, { state = null } = {}) {
+    if (!featureOn(VPN_FEATURE) || !isNetworkURI(uri) || !this.vpnCoversTab(tab)) {
+      return "continue";
+    }
+    let choice = this.vpnChoice;
+    if (choice == "ask") {
+      choice = await this._askVPN(tab, uri, state);
+      if (choice == "cancel") {
+        return choice;
+      }
+      Services.prefs.setStringPref(VPN_PREF, choice);
+    }
+    if (choice == "firefox") {
+      this.showVPNToast(tab.documentGlobal);
+    }
+    return choice;
+  },
+
+  showVPNToast(win) {
+    try {
+      win?.gZenUIManager?.toasts?.open("whimsy-chromium-vpn-toast", {
+        key: "whimsy-chromium-vpn",
+        closable: false,
+      });
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: VPN toast", e);
+    }
+  },
+
+  // The in-tab question (V1 A): where the page would be, so the reason is
+  // right there.
+  _askVPN(tab, uri, state) {
+    const win = tab.documentGlobal;
+    const stack = tab.linkedBrowser?.closest(".browserStack");
+    if (!win || !stack) {
+      return Promise.resolve("cancel");
+    }
+    const doc = win.document;
+    const host = hostOf(uri);
+    // A second load while this asks replaces it (the last one wins).
+    tab._whimsyChromiumAsk?.("cancel");
+    const release = this._hold(tab, state);
+    return new Promise(resolve => {
+      const make = (tag, className, l10nId, args) => {
+        const node = doc.createElementNS(HTML_NS, tag);
+        node.className = className;
+        if (l10nId) {
+          doc.l10n.setAttributes(node, l10nId, args);
+        }
+        return node;
+      };
+      const card = make("div", "whimsy-chromium-card whimsy-chromium-vpn");
+      card.setAttribute("role", "dialog");
+      card.setAttribute("aria-labelledby", "whimsy-chromium-vpn-title");
+      card.setAttribute("aria-describedby", "whimsy-chromium-vpn-body");
+      const box = make("div", "whimsy-chromium-card-box");
+      const title = make("h4", "whimsy-chromium-card-title", "whimsy-chromium-vpn-title", { host });
+      title.id = "whimsy-chromium-vpn-title";
+      const body = make("p", "whimsy-chromium-card-body", "whimsy-chromium-vpn-body", { host });
+      body.id = "whimsy-chromium-vpn-body";
+      const buttons = make("div", "whimsy-chromium-card-buttons");
+      const button = (id, l10nId, value, primary) => {
+        const b = doc.createElementNS(HTML_NS, "moz-button");
+        b.id = id;
+        if (primary) {
+          b.setAttribute("type", "primary");
+        }
+        doc.l10n.setAttributes(b, l10nId);
+        b.addEventListener("click", () => finish(value));
+        return b;
+      };
+      const proceed = button("whimsy-chromium-vpn-continue", "whimsy-chromium-vpn-continue", "continue", false);
+      const firefox = button("whimsy-chromium-vpn-firefox", "whimsy-chromium-vpn-firefox", "firefox", true);
+      buttons.append(proceed, firefox);
+      const note = make("p", "whimsy-chromium-card-note", "whimsy-chromium-vpn-once");
+      box.append(title, body, buttons, note);
+      card.append(box);
+      stack.append(card);
+      if (tab.selected) {
+        win.requestAnimationFrame(() => firefox.focus());
+      }
+      const onClose = () => finish("cancel");
+      tab.addEventListener("TabClose", onClose, { once: true });
+      // Esc counts as no answer, as closing the tab does: the next
+      // Chromium load asks again.
+      card.addEventListener("keydown", event => {
+        if (event.key == "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          finish("cancel");
+        }
+      });
+      let done = false;
+      const finish = value => {
+        if (done) {
+          return;
+        }
+        done = true;
+        tab.removeEventListener("TabClose", onClose);
+        card.remove();
+        if (tab._whimsyChromiumAsk == finish) {
+          delete tab._whimsyChromiumAsk;
+        }
+        release(value);
+        resolve(value);
+      };
+      tab._whimsyChromiumAsk = finish;
+    });
+  },
+
+  // A Chromium tab that already shows a page keeps it hidden while it
+  // asks: nothing of it shows over or through the question.
+  _hold(tab, state) {
+    const { WhimsyEngineTabs } = lazy;
+    if (!state || state.geckoPage || !state.id) {
+      return () => {};
+    }
+    const svc = WhimsyEngineTabs._svc(state);
+    state.geckoPage = "held";
+    try {
+      svc.blur(state.id);
+      svc.setVisible(state.id, false);
+    } catch {}
+    return value => {
+      if (tab._whimsyEngineState != state || state.geckoPage != "held") {
+        return;
+      }
+      state.geckoPage = null;
+      // "firefox" ends the Chromium page; anything else shows it again.
+      if (value != "firefox" && state.id) {
+        try {
+          svc.setVisible(state.id, tab.selected);
+          if (tab.selected) {
+            svc.focus(state.id);
+          }
+        } catch {}
+      }
+    };
+  },
+
+  // ---- the engine download ----------------------------------------------------
+
+  // True once Chromium can start: it's downloaded and checked, and the
+  // keychain item is shared (so CEF never makes a second one).
+  async ensureEngine(tab) {
+    const engine = lazy.WhimsyChromiumEngine;
+    let result = await engine.ensureReady();
+    if (result.ok) {
+      return true;
+    }
+    if (result.reason != "not-installed") {
+      console.error(`WhimsyChromiumPrompts: Chromium can't start (${result.reason})`, result.error ?? "");
+      return false;
+    }
+    if (!(await this._confirm(tab, "whimsy-chromium-download-body", "whimsy-chromium-download-confirm", "whimsy-chromium-download-cancel"))) {
+      return false;
+    }
+    for (;;) {
+      let installed = false;
+      try {
+        installed = (await this._download(tab))?.installed;
+      } catch (e) {
+        console.error("WhimsyChromiumPrompts: the download failed", e);
+      }
+      if (!tab.isConnected) {
+        return false;
+      }
+      if (installed) {
+        result = await engine.ensureReady();
+        if (result.ok) {
+          return true;
+        }
+      }
+      if (!(await this._confirm(tab, "whimsy-chromium-download-failed", "whimsy-chromium-download-retry", null))) {
+        return false;
+      }
+    }
+  },
+
+  // Firefox's own tab-modal prompt, on the tab that's waiting.
+  async _confirm(tab, bodyId, acceptId, cancelId) {
+    const win = tab.documentGlobal;
+    const browsingContext = tab.linkedBrowser?.browsingContext;
+    if (!win || !browsingContext) {
+      return false;
+    }
+    const ids = ["whimsy-chromium-download-title", bodyId, acceptId, cancelId].filter(Boolean);
+    const [title, body, accept, cancel] = await win.document.l10n.formatValues(ids.map(id => ({ id })));
+    const ps = Services.prompt;
+    let flags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING + ps.BUTTON_POS_0_DEFAULT;
+    if (cancelId) {
+      flags += ps.BUTTON_POS_1 * ps.BUTTON_TITLE_IS_STRING;
+    }
+    try {
+      const result = await ps.asyncConfirmEx(
+        browsingContext,
+        Ci.nsIPrompt.MODAL_TYPE_TAB,
+        title,
+        body,
+        flags,
+        accept,
+        cancelId ? cancel : null,
+        null,
+        null,
+        false
+      );
+      return result.get("buttonNumClicked") == 0;
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: prompt", e);
+      return false;
+    }
+  },
+
+  // The progress, in the tab itself (U20 A).
+  async _download(tab) {
+    const win = tab.documentGlobal;
+    const doc = win.document;
+    const stack = tab.linkedBrowser?.closest(".browserStack");
+    const card = doc.createElementNS(HTML_NS, "div");
+    card.className = "whimsy-chromium-card whimsy-chromium-progress";
+    const box = doc.createElementNS(HTML_NS, "div");
+    box.className = "whimsy-chromium-card-box";
+    const label = doc.createElementNS(HTML_NS, "p");
+    label.className = "whimsy-chromium-card-title";
+    label.id = "whimsy-chromium-downloading";
+    label.setAttribute("role", "status");
+    doc.l10n.setAttributes(label, "whimsy-chromium-downloading", { percent: 0 });
+    const bar = doc.createElementNS(HTML_NS, "progress");
+    bar.className = "whimsy-chromium-progress-bar";
+    bar.max = 100;
+    bar.value = 0;
+    bar.setAttribute("aria-labelledby", label.id);
+    box.append(label, bar);
+    card.append(box);
+    stack?.append(card);
+    let shown = 0;
+    const onClose = () => lazy.WhimsyChromiumEngine.cancelInstall();
+    tab.addEventListener("TabClose", onClose, { once: true });
+    try {
+      return await lazy.WhimsyChromiumEngine.install({
+        onProgress: (received, total) => {
+          const percent = total > 0 ? Math.min(100, Math.floor((received / total) * 100)) : 0;
+          if (percent != shown) {
+            shown = percent;
+            bar.value = percent;
+            doc.l10n.setAttributes(label, "whimsy-chromium-downloading", { percent });
+          }
+        },
+      });
+    } finally {
+      tab.removeEventListener("TabClose", onClose);
+      card.remove();
+    }
+  },
+
+  // ---- C2: media that can't play ------------------------------------------------
+
+  // A video or audio on this page failed for its format. One toast per
+  // page: it stays until it's closed or the page goes.
+  onMediaError(tab, state, info) {
+    if (!featureOn(MEDIA_FEATURE)) {
+      return;
+    }
+    const kind = info?.kind == "audio" ? "audio" : "video";
+    const epoch = typeof info?.e == "string" ? info.e : "";
+    if (state.mediaToastEpoch && state.mediaToastEpoch == epoch) {
+      return;
+    }
+    state.mediaToastEpoch = epoch || "-";
+    const win = state.win;
+    try {
+      state.mediaToast?.close({ instant: true, reason: "closed" });
+    } catch {}
+    try {
+      const toast = win.gZenUIManager.toasts.open(`whimsy-chromium-media-${kind}`, {
+        descriptionId: "whimsy-chromium-media-detail",
+        timeout: 0,
+        closable: true,
+        browser: tab.linkedBrowser,
+        key: `whimsy-chromium-media:${state.id}`,
+        buttons: [
+          {
+            id: "whimsy-chromium-media-firefox",
+            l10nId: "whimsy-webkit-cmd-open-firefox",
+            command: () => {
+              const spike = lazy.WhimsyEngineTabs._adapterOf(state);
+              spike?.switchTab(tab, "firefox");
+            },
+          },
+        ],
+        onClose: () => {
+          if (state.mediaToast == toast) {
+            state.mediaToast = null;
+          }
+        },
+      });
+      state.mediaToast = toast;
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: media toast", e);
+    }
+  },
+
+  // The page went (a new load, a discard, a crash, or the tab left
+  // Chromium): its toast goes with it.
+  onPageGone(tab, state) {
+    const toast = state.mediaToast;
+    state.mediaToast = null;
+    state.mediaToastEpoch = null;
+    try {
+      toast?.close({ instant: true, reason: "owner" });
+    } catch {}
+  },
+};

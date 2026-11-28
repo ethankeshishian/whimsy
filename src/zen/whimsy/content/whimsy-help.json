@@ -2639,6 +2639,36 @@
       "pane": null,
       "paneId": null,
       "command": null
+    },
+    {
+      "id": "chromium-vpn-ask",
+      "name": "Chromium Tabs and the VPN",
+      "text": "Chromium tabs and the VPN: a Chromium tab in a space the VPN covers asks once whether to open the page in Firefox or load it without the VPN",
+      "section": "Privacy and security",
+      "pref": "whimsy.feature.chromium-vpn-ask",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "chromium-media-firefox",
+      "name": "Chromium Media Fallback",
+      "text": "Media fallback for Chromium tabs: when a video or audio can't play in Chromium, a toast offers to reopen the tab in Firefox",
+      "section": "Media",
+      "pref": "whimsy.feature.chromium-media-firefox",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "chromium-notifications",
+      "name": "Chromium Notifications",
+      "text": "Notifications in Chromium tabs: a site asks with Firefox's own prompt, the answer is shared with Firefox tabs, and notifications show like Firefox's",
+      "section": "Tabs and spaces",
+      "pref": "whimsy.feature.chromium-notifications",
+      "pane": null,
+      "paneId": null,
+      "command": null
     }
   ]
 }

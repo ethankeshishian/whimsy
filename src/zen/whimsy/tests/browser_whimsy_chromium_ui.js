@@ -1,0 +1,813 @@
+/* Any copyright is dedicated to the Public Domain.
+   https://creativecommons.org/publicdomain/zero/1.0/ */
+
+"use strict";
+
+// W32 Chromium UI (owner-approved designs, 2026-11-27):
+// - V1 A: in a space the VPN covers, a Chromium tab asks once, in the tab,
+//   before it loads without the VPN; the answer holds (whimsy.chromium.vpn),
+//   Settings, under VPN, changes it, and "Open in Firefox" says so in a toast.
+// - chromium-download-copy: the engine downloads on first use through
+//   Firefox's tab prompt, with the progress in the tab and Try Again.
+// - chromium-keychain-name: ensureReady (which shares the one keychain
+//   item) runs before anything starts CEF.
+// - C2 A: media Chromium can't play offers Firefox in a top-right toast.
+// - N3: Notification in a Chromium page asks with Firefox's prompt, stores
+//   the answer in Firefox's permission list, shows through the alerts
+//   service, and follows changes made elsewhere.
+
+const { WhimsyEngineTabs } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
+);
+const { WhimsyChromiumSpike } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs"
+);
+const { WhimsyChromiumPrompts } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyChromiumPrompts.sys.mjs"
+);
+const { WhimsyChromiumNotifications } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs"
+);
+const { WhimsyChromiumEngine } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs"
+);
+const { PromptTestUtils } = ChromeUtils.importESModule(
+  "resource://testing-common/PromptTestUtils.sys.mjs"
+);
+const { SitePermissions } = ChromeUtils.importESModule(
+  "resource:///modules/SitePermissions.sys.mjs"
+);
+
+requestLongerTimeout(4);
+
+const VPN_PREF = "whimsy.chromium.vpn";
+
+function svc() {
+  return WhimsyChromiumSpike.service;
+}
+
+function spike() {
+  return WhimsyChromiumSpike.spike;
+}
+
+function timeout(ms, value = "timeout") {
+  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+  return new Promise(resolve => setTimeout(() => resolve(value), ms));
+}
+
+async function evalIn(tab, script, ms = 8000) {
+  const state = WhimsyEngineTabs.stateOf(tab);
+  if (!state) {
+    return "no-state";
+  }
+  try {
+    return await Promise.race([svc().evaluate(state.id, script), timeout(ms)]);
+  } catch (e) {
+    return `error: ${e.message || e}`;
+  }
+}
+
+// Bytes that say they're an MP4 but that nothing can open.
+const NOT_A_VIDEO = "\0\0\0\x18ftypmp42\0\0\0\0mp42isom" + "\x01".repeat(512);
+
+function startLocalServer() {
+  const srv = Cc["@mozilla.org/network/server-socket;1"].createInstance(
+    Ci.nsIServerSocket
+  );
+  srv.init(-1, true, -1);
+  const port = srv.port;
+  const connections = [];
+  const respond = path => {
+    if (path.startsWith("/clip.mp4")) {
+      return { type: "video/mp4", body: NOT_A_VIDEO };
+    }
+    if (path.startsWith("/video")) {
+      return {
+        body:
+          `<!doctype html><html><head><meta charset="utf-8"><title>UI Video</title></head>` +
+          `<body><video id="v" src="/clip.mp4" muted autoplay></video></body></html>`,
+      };
+    }
+    const title = path.startsWith("/two") ? "UI Two" : "UI One";
+    return {
+      body:
+        `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>` +
+        `<body><h1>${title}</h1><button id="b">Button</button></body></html>`,
+    };
+  };
+  srv.asyncListen({
+    onSocketAccepted(_socket, transport) {
+      connections.push(transport);
+      const input = transport
+        .openInputStream(0, 0, 0)
+        .QueryInterface(Ci.nsIAsyncInputStream);
+      const output = transport.openOutputStream(0, 0, 0);
+      const scriptable = Cc[
+        "@mozilla.org/scriptableinputstream;1"
+      ].createInstance(Ci.nsIScriptableInputStream);
+      scriptable.init(input);
+      let request = "";
+      const read = () =>
+        input.asyncWait(
+          {
+            onInputStreamReady() {
+              try {
+                const avail = scriptable.available();
+                if (avail > 0) {
+                  request += scriptable.read(avail);
+                }
+              } catch {
+                return;
+              }
+              if (!request.includes("\r\n\r\n")) {
+                read();
+                return;
+              }
+              const first = request.split("\r\n")[0] || "";
+              const path = /^[A-Z]+\s+(\S+)/.exec(first)?.[1] || "/one";
+              const answer = respond(path);
+              const bytes = answer.type
+                ? answer.body
+                : String.fromCharCode(...new TextEncoder().encode(answer.body));
+              const head =
+                `HTTP/1.1 200 OK\r\nContent-Type: ${answer.type || "text/html; charset=utf-8"}\r\n` +
+                `Content-Length: ${bytes.length}\r\nConnection: close\r\n\r\n`;
+              try {
+                output.write(head, head.length);
+                output.write(bytes, bytes.length);
+                output.close();
+                input.close();
+              } catch {}
+            },
+          },
+          0,
+          0,
+          Services.tm.mainThread
+        );
+      read();
+    },
+    onStopListening() {},
+  });
+  return {
+    url: (path = "/one") => `http://127.0.0.1:${port}${path}`,
+    origin: `http://127.0.0.1:${port}`,
+    close() {
+      for (const t of connections) {
+        try {
+          t.close(Cr.NS_OK);
+        } catch {}
+      }
+      try {
+        srv.close();
+      } catch {}
+    },
+  };
+}
+
+let gServer = null;
+
+function requireChromium() {
+  const service = spike();
+  if (!service) {
+    Assert.ok(false, "the Chromium engine service is in this build");
+    return false;
+  }
+  const init = JSON.parse(service.initializeForTesting());
+  Assert.equal(init.state, "ready", `CEF started (${init.error || ""})`);
+  if (init.state != "ready") {
+    return false;
+  }
+  if (!gServer) {
+    gServer = startLocalServer();
+    registerCleanupFunction(() => gServer.close());
+  }
+  return true;
+}
+
+async function openChromiumTab(path = "/one", title = "UI One") {
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  const switched = await WhimsyChromiumSpike.switchTab(tab, "chromium", {
+    url: gServer.url(path),
+  });
+  Assert.ok(switched, `the tab switched to Chromium on ${path}`);
+  const state = WhimsyEngineTabs.stateOf(tab);
+  Assert.ok(state, "the Chromium tab has engine state");
+  await TestUtils.waitForCondition(
+    () => state?.title == title && !state.loading,
+    `Chromium loaded ${path}`
+  );
+  return tab;
+}
+
+async function removeTab(tab) {
+  if (tab?.isConnected) {
+    BrowserTestUtils.removeTab(tab);
+  }
+}
+
+// Swaps in a stand-in for a module method until the task ends.
+function stub(object, name, value) {
+  const had = Object.prototype.hasOwnProperty.call(object, name);
+  const original = object[name];
+  object[name] = value;
+  return () => {
+    if (had) {
+      object[name] = original;
+    } else {
+      delete object[name];
+    }
+  };
+}
+
+async function textOf(element) {
+  await document.l10n.translateFragment(element);
+  await document.l10n.translateRoots();
+  return (element.value || element.textContent || element.getAttribute("label") || "").trim();
+}
+
+function toastsFor(messageId) {
+  return gZenUIManager.toasts.getToasts().filter(t => t.messageId == messageId);
+}
+
+function closeToasts() {
+  for (const toast of gZenUIManager.toasts.getToasts()) {
+    try {
+      toast.close({ instant: true });
+    } catch {}
+  }
+}
+
+function vpnCard(tab) {
+  return tab.linkedBrowser.closest(".browserStack")?.querySelector(".whimsy-chromium-vpn");
+}
+
+registerCleanupFunction(() => {
+  Services.prefs.clearUserPref(VPN_PREF);
+  closeToasts();
+});
+
+// ---------------------------------------------------------------------------
+// chromium-keychain-name: ensureReady before CEF starts.
+
+add_task(async function test_engine_ready_before_cef_starts() {
+  if (!requireChromium()) {
+    return;
+  }
+  const order = [];
+  const realReady = WhimsyChromiumEngine.ensureReady;
+  const realPrepare = WhimsyChromiumSpike.prepareContexts;
+  const restore = [
+    stub(WhimsyChromiumEngine, "ensureReady", async function (...args) {
+      order.push("ensureReady");
+      return realReady.apply(this, args);
+    }),
+    stub(WhimsyChromiumSpike, "prepareContexts", function (...args) {
+      order.push("prepareContexts");
+      return realPrepare.apply(this, args);
+    }),
+  ];
+  let tab;
+  try {
+    tab = await openChromiumTab();
+    Assert.deepEqual(
+      order.slice(0, 2),
+      ["ensureReady", "prepareContexts"],
+      "the engine (and its one shared keychain item) is ready before any context starts"
+    );
+  } finally {
+    restore.forEach(r => r());
+    await removeTab(tab);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// chromium-download-copy
+
+add_task(async function test_download_prompt_progress_and_retry() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  let readyCalls = 0;
+  let installs = 0;
+  let releaseInstall;
+  const restore = [
+    stub(WhimsyChromiumEngine, "ensureReady", async () => {
+      readyCalls++;
+      return readyCalls == 1 ? { ok: false, reason: "not-installed" } : { ok: true };
+    }),
+    stub(WhimsyChromiumEngine, "install", async ({ onProgress }) => {
+      installs++;
+      if (installs == 1) {
+        throw new Error("offline");
+      }
+      onProgress(42, 100);
+      await new Promise(resolve => (releaseInstall = resolve));
+      return { installed: true };
+    }),
+  ];
+  try {
+    const modalType = Services.prompt.MODAL_TYPE_TAB;
+    const ready = WhimsyChromiumPrompts.ensureEngine(tab);
+
+    let dialog = await PromptTestUtils.waitForPrompt(tab.linkedBrowser, {
+      modalType,
+      promptType: "confirmEx",
+    });
+    Assert.equal(dialog.ui.infoTitle.textContent.trim(), "Download Chromium?", "the prompt's title");
+    Assert.equal(
+      dialog.ui.infoBody.textContent.trim(),
+      "Chromium tabs need a one-time download of about 100 MB. Whimsy keeps it updated with security fixes.",
+      "the prompt's body"
+    );
+    Assert.equal(dialog.ui.button0.label, "Download", "the first button downloads");
+    Assert.equal(dialog.ui.button1.label, "Cancel", "the second cancels");
+    await PromptTestUtils.handlePrompt(dialog, { buttonNumClick: 0 });
+
+    // The first download fails: Firefox's prompt again, with Try Again.
+    dialog = await PromptTestUtils.waitForPrompt(tab.linkedBrowser, {
+      modalType,
+      promptType: "confirmEx",
+    });
+    Assert.equal(
+      dialog.ui.infoBody.textContent.trim(),
+      "Chromium couldn’t be downloaded. Check your connection, then try again.",
+      "the failure says what happened"
+    );
+    Assert.equal(dialog.ui.button0.label, "Try Again", "and offers Try Again");
+    Assert.ok(dialog.ui.button1.hidden, "with no second button");
+    await PromptTestUtils.handlePrompt(dialog, { buttonNumClick: 0 });
+
+    // The second shows its progress in the tab.
+    const stack = tab.linkedBrowser.closest(".browserStack");
+    await TestUtils.waitForCondition(
+      () => releaseInstall && stack.querySelector(".whimsy-chromium-progress"),
+      "the progress shows in the tab"
+    );
+    const card = stack.querySelector(".whimsy-chromium-progress");
+    const label = card.querySelector("#whimsy-chromium-downloading");
+    Assert.equal(await textOf(label), "Downloading Chromium… 42%", "the progress's words");
+    Assert.equal(card.querySelector("progress").value, 42, "and its bar");
+    Assert.equal(card.querySelectorAll("button, moz-button").length, 0, "no new controls");
+    releaseInstall();
+    Assert.equal(await ready, true, "the engine is ready once it installs");
+    Assert.ok(!stack.querySelector(".whimsy-chromium-progress"), "the progress goes");
+    Assert.equal(installs, 2, "two downloads");
+    Assert.equal(readyCalls, 2, "and ready is checked again after");
+
+    // Cancel at the first question: nothing downloads.
+    readyCalls = 0;
+    installs = 0;
+    const cancelled = WhimsyChromiumPrompts.ensureEngine(tab);
+    dialog = await PromptTestUtils.waitForPrompt(tab.linkedBrowser, {
+      modalType,
+      promptType: "confirmEx",
+    });
+    await PromptTestUtils.handlePrompt(dialog, { buttonNumClick: 1 });
+    Assert.equal(await cancelled, false, "Cancel leaves Chromium off");
+    Assert.equal(installs, 0, "and downloads nothing");
+  } finally {
+    restore.forEach(r => r());
+    await removeTab(tab);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// V1: the VPN
+
+add_task(async function test_vpn_ask_continue_holds() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "ask");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  try {
+    const switching = WhimsyChromiumSpike.switchTab(tab, "chromium", { url: gServer.url("/one") });
+    await TestUtils.waitForCondition(() => vpnCard(tab), "the question shows in the tab");
+    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "nothing loads in Chromium while it asks");
+    const card = vpnCard(tab);
+    Assert.equal(
+      await textOf(card.querySelector("#whimsy-chromium-vpn-title")),
+      "Open 127.0.0.1 without VPN?",
+      "the title names the site"
+    );
+    Assert.equal(
+      await textOf(card.querySelector("#whimsy-chromium-vpn-body")),
+      "Chromium tabs can’t use the VPN, so 127.0.0.1 would see your real location. Firefox tabs keep the VPN on.",
+      "the body says why"
+    );
+    Assert.equal(
+      await textOf(card.querySelector(".whimsy-chromium-card-note")),
+      "Whimsy asks once and uses your answer for every Chromium tab. You can change it in Settings, under VPN.",
+      "the note says it asks once"
+    );
+    const buttons = [...card.querySelectorAll("moz-button")];
+    Assert.deepEqual(
+      buttons.map(b => b.id),
+      ["whimsy-chromium-vpn-continue", "whimsy-chromium-vpn-firefox"],
+      "two buttons, Continue first"
+    );
+    Assert.equal(buttons[1].getAttribute("type"), "primary", "Open in Firefox is the primary one");
+    buttons[0].click();
+    Assert.equal(await switching, true, "Continue loads the page in Chromium");
+    Assert.ok(!vpnCard(tab), "the question goes");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "continue", "the answer is kept");
+    const state = WhimsyEngineTabs.stateOf(tab);
+    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "Chromium loaded it");
+
+    // Asked once: the next load says nothing.
+    await WhimsyEngineTabs.loadURLInTab(tab, gServer.url("/two"));
+    await TestUtils.waitForCondition(() => state.title == "UI Two" && !state.loading, "the next page loads");
+    Assert.ok(!vpnCard(tab), "with no second question");
+    Assert.equal(toastsFor("whimsy-chromium-vpn-toast").length, 0, "and no toast");
+  } finally {
+    restore();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_vpn_ask_firefox_and_toast() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "ask");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  let second;
+  try {
+    const url = gServer.url("/one");
+    const switching = WhimsyChromiumSpike.switchTab(tab, "chromium", { url });
+    await TestUtils.waitForCondition(() => vpnCard(tab), "the question shows");
+    const loaded = BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-firefox").click();
+    Assert.equal(await switching, false, "Open in Firefox keeps the tab out of Chromium");
+    await loaded;
+    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "the tab is a Firefox tab");
+    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "with the page");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "firefox", "the answer is kept");
+    await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length == 1, "a toast says so");
+    const toast = toastsFor("whimsy-chromium-vpn-toast")[0];
+    await document.l10n.translateFragment(toast.element);
+    const label = toast.element.querySelector("label:not(.description)");
+    Assert.equal((label.value || label.textContent).trim(), "Opened in Firefox to keep the VPN on", "the toast's words");
+    Assert.ok(!toast.element.querySelector(".whimsy-toast-button"), "with no buttons");
+    closeToasts();
+
+    // Later Chromium tabs open in Firefox with no question, and the toast.
+    second = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+    const secondURL = gServer.url("/two");
+    const secondLoaded = BrowserTestUtils.browserLoaded(second.linkedBrowser, false, secondURL);
+    Assert.equal(
+      await WhimsyChromiumSpike.switchTab(second, "chromium", { url: secondURL }),
+      false,
+      "the second tab stays in Firefox"
+    );
+    await secondLoaded;
+    Assert.ok(!vpnCard(second), "without asking");
+    Assert.equal(toastsFor("whimsy-chromium-vpn-toast").length, 1, "and the toast shows again");
+  } finally {
+    restore();
+    closeToasts();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+    await removeTab(second);
+  }
+});
+
+add_task(async function test_vpn_escape_is_no_answer() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "ask");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  try {
+    const switching = WhimsyChromiumSpike.switchTab(tab, "chromium", { url: gServer.url("/one") });
+    await TestUtils.waitForCondition(() => vpnCard(tab), "the question shows");
+    await TestUtils.waitForCondition(
+      () => vpnCard(tab).contains(document.activeElement),
+      "the question has focus"
+    );
+    EventUtils.synthesizeKey("KEY_Escape");
+    Assert.equal(await switching, false, "Esc loads nothing");
+    Assert.ok(!vpnCard(tab), "the question goes");
+    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "the tab stays out of Chromium");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "ask", "and the next load asks again");
+
+    // Closing the tab while it asks is no answer either.
+    const again = WhimsyChromiumSpike.switchTab(tab, "chromium", { url: gServer.url("/one") });
+    await TestUtils.waitForCondition(() => vpnCard(tab), "it asks again");
+    BrowserTestUtils.removeTab(tab);
+    Assert.equal(await again, false, "a closed tab loads nothing");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "ask", "and leaves the answer unset");
+  } finally {
+    restore();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_vpn_not_covered_asks_nothing() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "ask");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => false);
+  let tab;
+  try {
+    tab = await openChromiumTab();
+    Assert.ok(!vpnCard(tab), "with the VPN off (or for other spaces), nothing asks");
+  } finally {
+    restore();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_vpn_setting_row() {
+  Services.prefs.setStringPref(VPN_PREF, "firefox");
+  await BrowserTestUtils.withNewTab("about:preferences#privacy", async browser => {
+    const doc = browser.contentDocument;
+    await TestUtils.waitForCondition(() => doc.getElementById("whimsyVpnChromium"), "the Chromium row is in the VPN card");
+    const row = doc.getElementById("whimsyVpnChromium");
+    Assert.ok(doc.getElementById("whimsyVpnGroup").contains(row), "inside the VPN section");
+    await doc.l10n.translateFragment(row);
+    Assert.equal(
+      row.querySelector(".whimsy-surface-row-label").textContent.trim(),
+      "Chromium tabs while the VPN is on",
+      "the row's label"
+    );
+    const segments = [...row.querySelectorAll(".whimsy-surface-segment")];
+    Assert.deepEqual(
+      segments.map(s => s.querySelector(".whimsy-surface-segment-label").textContent.trim()),
+      ["Ask", "Open in Firefox", "Continue Without VPN"],
+      "the three choices"
+    );
+    const checked = () => segments.find(s => s.getAttribute("aria-checked") == "true")?.dataset.value;
+    Assert.equal(checked(), "firefox", "the saved answer is selected");
+    segments[0].click();
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "ask", "Ask puts the question back");
+    Services.prefs.setStringPref(VPN_PREF, "continue");
+    await TestUtils.waitForCondition(() => checked() == "continue", "the row follows the pref");
+  });
+  Services.prefs.clearUserPref(VPN_PREF);
+});
+
+// ---------------------------------------------------------------------------
+// C2: media that can't play
+
+add_task(async function test_media_toast_offers_firefox() {
+  if (!requireChromium()) {
+    return;
+  }
+  closeToasts();
+  const tab = await openChromiumTab("/video", "UI Video");
+  try {
+    await TestUtils.waitForCondition(
+      () => toastsFor("whimsy-chromium-media-video").length == 1,
+      "a toast says the video can't play",
+      100,
+      150
+    );
+    const toast = toastsFor("whimsy-chromium-media-video")[0];
+    await document.l10n.translateFragment(toast.element);
+    const label = toast.element.querySelector("label:not(.description)");
+    Assert.equal((label.value || label.textContent).trim(), "This video can’t play in Chromium", "the toast's words");
+    Assert.equal(
+      toast.element.querySelector(".description").textContent.trim(),
+      "Firefox tabs can play it.",
+      "and its second line"
+    );
+    const buttons = toast.element.querySelectorAll(".whimsy-toast-button");
+    Assert.equal(buttons.length, 1, "one button");
+    Assert.equal(
+      buttons[0].querySelector(".whimsy-toast-button-label").textContent.trim(),
+      "Open in Firefox",
+      "Open in Firefox"
+    );
+
+    // Once per page: another failure on it adds nothing.
+    await evalIn(tab, "const v = document.createElement('video'); v.src = '/clip.mp4?again'; document.body.append(v); 'ok'");
+    await timeout(1500);
+    Assert.equal(toastsFor("whimsy-chromium-media-video").length, 1, "still one toast");
+
+    const url = gServer.url("/video");
+    const loaded = BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+    buttons[0].click();
+    await loaded;
+    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "the button reopens the tab in Firefox");
+    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "in place, on the same page");
+    await TestUtils.waitForCondition(
+      () => !toastsFor("whimsy-chromium-media-video").length,
+      "the toast goes"
+    );
+  } finally {
+    closeToasts();
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_media_toast_goes_with_the_page() {
+  if (!requireChromium()) {
+    return;
+  }
+  closeToasts();
+  const tab = await openChromiumTab("/video", "UI Video");
+  try {
+    await TestUtils.waitForCondition(
+      () => toastsFor("whimsy-chromium-media-video").length == 1,
+      "the toast shows",
+      100,
+      150
+    );
+    const state = WhimsyEngineTabs.stateOf(tab);
+    svc().loadURL(state.id, gServer.url("/one"));
+    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "a new page loads");
+    await TestUtils.waitForCondition(
+      () => !toastsFor("whimsy-chromium-media-video").length,
+      "leaving the page closes the toast"
+    );
+  } finally {
+    closeToasts();
+    await removeTab(tab);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// N3: notifications
+
+function fakeAlerts() {
+  const fake = {
+    shown: [],
+    closed: [],
+    listeners: new Map(),
+    showAlert(alert, listener) {
+      fake.shown.push({
+        name: alert.name,
+        title: alert.title,
+        text: alert.text,
+        principal: alert.principal,
+      });
+      fake.listeners.set(alert.name, listener);
+      listener.observe ? listener.observe(null, "alertshow", "") : listener(null, "alertshow", "");
+    },
+    closeAlert(name) {
+      fake.closed.push(name);
+    },
+    fire(name, topic) {
+      const listener = fake.listeners.get(name);
+      listener.observe ? listener.observe(null, topic, "") : listener(null, topic, "");
+    },
+  };
+  return fake;
+}
+
+function principalOf(tab) {
+  return WhimsyChromiumNotifications.principalFor(tab, gServer.origin);
+}
+
+add_task(async function test_notifications_permission_and_show() {
+  if (!requireChromium()) {
+    return;
+  }
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.webnotifications.requireuserinteraction", false]],
+  });
+  const fake = fakeAlerts();
+  WhimsyChromiumNotifications.alertsService = fake;
+  const tab = await openChromiumTab();
+  const principal = principalOf(tab);
+  try {
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "typeof Notification == 'function' && Notification.permission")) == "default",
+      "a Chromium page has Notification, not yet asked"
+    );
+    Assert.equal(
+      await evalIn(tab, "navigator.permissions.query({ name: 'notifications' }).then(s => s.state)"),
+      "prompt",
+      "the Permissions API agrees"
+    );
+
+    // Firefox's own prompt asks.
+    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
+    await evalIn(tab, "Notification.requestPermission().then(p => (window.__result = p)); 'asked'");
+    await shown;
+    const notification = PopupNotifications.getNotification("web-notifications", tab.linkedBrowser);
+    Assert.ok(notification, "it's Firefox's notification prompt, on this tab");
+    const hidden = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popuphidden");
+    PopupNotifications.panel.firstElementChild.button.click();
+    await hidden;
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "String(window.__result)")) == "granted",
+      "the page hears Allow"
+    );
+    Assert.equal(await evalIn(tab, "Notification.permission"), "granted", "Notification.permission follows");
+    Assert.equal(
+      SitePermissions.getForPrincipal(principal, "desktop-notification").state,
+      SitePermissions.ALLOW,
+      "the answer is in Firefox's permission list"
+    );
+
+    // A notification shows through Firefox's alerts.
+    await evalIn(
+      tab,
+      "window.__events = []; const n = new Notification('Hello', { body: 'From Chromium' });" +
+        "window.__n = n; for (const t of ['show', 'click', 'close']) { n.addEventListener(t, () => window.__events.push(t)); } 'made'"
+    );
+    await TestUtils.waitForCondition(() => fake.shown.length == 1, "the alerts service shows it");
+    Assert.equal(fake.shown[0].title, "Hello", "its title");
+    Assert.equal(fake.shown[0].text, "From Chromium", "its body");
+    Assert.equal(fake.shown[0].principal.origin, principal.origin, "for the page's origin");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "window.__events.join()")) == "show",
+      "the page hears show"
+    );
+    const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+    fake.fire(fake.shown[0].name, "alertclickcallback");
+    Assert.equal(gBrowser.selectedTab, tab, "a click selects the tab");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "window.__events.join()")) == "show,click",
+      "and the page hears click"
+    );
+    BrowserTestUtils.removeTab(other);
+    await evalIn(tab, "window.__n.close(); 'closed'");
+    await TestUtils.waitForCondition(() => fake.closed.includes(fake.shown[0].name), "close() closes the alert");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "window.__events.join()")) == "show,click,close",
+      "and the page hears close"
+    );
+
+    // Changed elsewhere (the site panel, Settings): the page follows.
+    SitePermissions.setForPrincipal(principal, "desktop-notification", SitePermissions.BLOCK);
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "Notification.permission")) == "denied",
+      "a block made in Firefox reaches the page"
+    );
+    await evalIn(tab, "new Notification('Blocked'); 'made'");
+    await timeout(500);
+    Assert.equal(fake.shown.length, 1, "and a blocked page shows nothing");
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "Notification.permission")) == "default",
+      "removing it puts the page back to default"
+    );
+  } finally {
+    WhimsyChromiumNotifications.alertsService = null;
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
+    await SpecialPowers.popPrefEnv();
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_notifications_shared_with_firefox_tabs() {
+  if (!requireChromium()) {
+    return;
+  }
+  // Allowed in a Firefox tab first: a new Chromium page starts granted.
+  const firefoxTab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  const principal = principalOf(firefoxTab);
+  SitePermissions.setForPrincipal(principal, "desktop-notification", SitePermissions.ALLOW);
+  BrowserTestUtils.removeTab(firefoxTab);
+  const tab = await openChromiumTab();
+  try {
+    Assert.equal(
+      await evalIn(tab, "Notification.permission"),
+      "granted",
+      "one permission list for both engines"
+    );
+  } finally {
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_notifications_need_a_click_to_ask() {
+  if (!requireChromium()) {
+    return;
+  }
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["dom.webnotifications.requireuserinteraction", true],
+      ["permissions.desktop-notification.postPrompt.enabled", true],
+    ],
+  });
+  const tab = await openChromiumTab();
+  try {
+    const result = await evalIn(tab, "Notification.requestPermission()");
+    Assert.equal(result, "default", "without a click the page isn't asked for");
+    Assert.ok(
+      !PopupNotifications.panel.state || PopupNotifications.panel.state == "closed",
+      "and no prompt opens over it"
+    );
+    const anchor = document.getElementById("web-notifications-notification-icon");
+    await TestUtils.waitForCondition(
+      () => anchor && BrowserTestUtils.isVisible(anchor),
+      "Firefox's crossed-out bell shows in the address bar instead"
+    );
+  } finally {
+    await SpecialPowers.popPrefEnv();
+    await removeTab(tab);
+  }
+});

@@ -75,4 +75,20 @@ interface nsIWhimsyChromiumSpike : nsISupports
   // Closes every browser, runs CefShutdown, and reports timing and helper
   // processes. CEF can't start again in this process afterwards.
   AString shutdownForTesting();
+
+  // W32 Chromium UI (N3): what Gecko's permission list says of
+  // notifications for aOrigin in aDataStoreId ("granted", "denied", or
+  // "default"), which a new document's Notification.permission starts
+  // from.
+  void setNotificationPermission(in AString aDataStoreId,
+                                 in AString aOrigin,
+                                 in AString aPermission);
+
+  // W32 Chromium UI (N3): an answer to a "notification" event, sent to the
+  // page's Notification shim only while the main frame is still the
+  // document (aEpoch) and origin (aOrigin) the event came from. aActionJson
+  // is {k: "n-state", permission}, {k: "n-result", id, permission}, or
+  // {k: "n-event", id, type: "show"|"click"|"close"|"error"}.
+  void notifyAction(in uint32_t aId, in AString aEpoch, in AString aOrigin,
+                    in AString aActionJson);
 };

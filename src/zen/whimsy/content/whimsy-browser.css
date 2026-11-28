@@ -9596,3 +9596,95 @@ browser[whimsy-webkit="true"] {
     color: ButtonFace;
   }
 }
+
+/* W32 Chromium UI: what a Chromium tab says where its page would be (V1 A,
+   the VPN question; the engine download's progress, U20 A). One grid cell
+   with the browser, over the blank page, on the theme's own surfaces; the
+   card fades up once (200ms, standard curve), and with reduced motion it
+   simply appears. The buttons are Firefox's moz-buttons. */
+.whimsy-chromium-card {
+  --whimsy-cc-surface: light-dark(rgb(249, 249, 251), rgb(28, 27, 34));
+  --whimsy-cc-text: light-dark(rgb(21, 20, 26), rgb(251, 251, 254));
+  --whimsy-cc-muted: color-mix(in srgb, var(--whimsy-cc-text) 66%, var(--whimsy-cc-surface));
+  position: relative;
+  z-index: 1;
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 32px 24px;
+  overflow: auto;
+  color: var(--whimsy-cc-text);
+  background: var(--whimsy-cc-surface);
+  border-radius: inherit;
+  font: message-box;
+  font-size: 13px;
+}
+.whimsy-chromium-card-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 400px;
+  text-align: center;
+  animation: whimsy-chromium-card-in 200ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+.whimsy-chromium-card-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.whimsy-chromium-card-body {
+  margin: 0;
+  line-height: 1.45;
+  color: var(--whimsy-cc-muted);
+}
+.whimsy-chromium-card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.whimsy-chromium-card-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--whimsy-cc-muted);
+}
+.whimsy-chromium-progress .whimsy-chromium-card-title {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.whimsy-chromium-progress-bar {
+  width: 240px;
+  height: 6px;
+  appearance: none;
+  border: none;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--whimsy-cc-text) 12%, transparent);
+
+  &::-moz-progress-bar {
+    border-radius: 3px;
+    background: AccentColor;
+    transition: width 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+@keyframes whimsy-chromium-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .whimsy-chromium-card-box {
+    animation: none;
+  }
+  .whimsy-chromium-progress-bar::-moz-progress-bar {
+    transition: none;
+  }
+}

@@ -1088,3 +1088,9 @@
 # "white" or "page" (the solid colour behind the SVG).
 - name: whimsy.svg-save.background
   value: "clear"
+
+# W32 Chromium UI (V1): what a Chromium tab does while the VPN is on:
+# "ask" (the in-tab question), "firefox" (open the page in Firefox), or
+# "continue" (load it in Chromium, without the VPN). Settings, under VPN.
+- name: whimsy.chromium.vpn
+  value: "ask"

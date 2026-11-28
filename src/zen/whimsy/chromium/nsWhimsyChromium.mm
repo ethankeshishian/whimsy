@@ -681,7 +681,21 @@ struct TabEntry {
   std::string mEpoch;
   std::string mLoginPost;
   std::string mLoginAct;
+  // W32 Chromium UI (N3): the same per-document secrets for the main
+  // frame's Notification shim (kNotifyScript).
+  std::string mNotifyPost;
+  std::string mNotifyAct;
 };
+
+// W32 Chromium UI (N3): what Gecko's permission list says of
+// notifications, per "<data store>|<origin>" ("granted", "denied", or
+// "default"), so a new document's Notification.permission is right before
+// its first script runs. Gecko keeps it current (setNotificationPermission
+// and notifyAction's n-state and n-result).
+std::map<std::string, std::string>& NotifyPermissions() {
+  static std::map<std::string, std::string> sPermissions;
+  return sPermissions;
+}
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
 // The address that names Chromium's holes among every engine's.
@@ -928,6 +942,9 @@ NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
 // Context menu: the element the last right-click hit, which the context
 // menu's rows act on (evaluateInFrame's whimsyContextTarget()).
 NSString* const kAudioPrefix = @"\u0001whimsy-audio:";
+// W32 Chromium UI (C2): a frame's media failed for want of a codec this
+// build lacks (H.264, AAC, MP4); "video" or "audio".
+NSString* const kMediaPrefix = @"\u0001whimsy-media:";
 NSString* const kFrameScript =
     @"(() => {"
      "  const own = window.__whimsyFrame;"
@@ -966,6 +983,7 @@ NSString* const kFrameScript =
      "    if (m && !media.has(m)) {"
      "      media.add(m);"
      "      for (const t of events) { m.addEventListener(t, () => report()); }"
+     "      m.addEventListener('error', () => failed(m));"
      "    }"
      "  };"
      "  for (const t of events) {"
@@ -1004,6 +1022,34 @@ NSString* const kFrameScript =
      "      return c;"
      "    } });"
      "  }"
+     "  let mediaSent = false;"
+     "  const MP4 = /\\.(mp4|m4v|m4a|mov|aac|3gp)(\\?|#|$)|mp4|aac|avc|h264|hevc|quicktime/i;"
+     "  const FORMAT = /NO_SUPPORTED_STREAMS|COULD_NOT_OPEN|DECODER_ERROR_NOT_SUPPORTED|PIPELINE_ERROR_DECODE|no supported/i;"
+     "  const failed = m => {"
+     "    if (mediaSent || !(m instanceof HTMLMediaElement)) { return; }"
+     "    const err = m.error;"
+     "    let hit = false;"
+     "    if (err && err.code === 4) {"
+     "      hit = FORMAT.test(err.message || '') ||"
+     "        MP4.test(m.currentSrc || m.src || '');"
+     "    } else if (!err && m.networkState === 3) {"
+     "      hit = [...m.querySelectorAll('source')].some(s =>"
+     "        MP4.test(s.type || '') || MP4.test(s.src || ''));"
+     "    }"
+     "    if (!hit) { return; }"
+     "    mediaSent = true;"
+     "    log('\\u0001whimsy-media:' +"
+     "      (m instanceof HTMLVideoElement ? 'video' : 'audio'));"
+     "  };"
+     "  document.addEventListener('error', e => {"
+     "    const t = e.target;"
+     "    if (t instanceof HTMLMediaElement) { failed(t); }"
+     "    else if (t instanceof HTMLSourceElement &&"
+     "             t.parentElement instanceof HTMLMediaElement) {"
+     "      const m = t.parentElement;"
+     "      setTimeout(() => failed(m), 0);"
+     "    }"
+     "  }, true);"
      "  addEventListener('pagehide', () => {"
      "    last = false;"
      "    log('\\u0001whimsy-audio:' + key + ':0');"
@@ -1291,6 +1337,220 @@ NSString* const kLoginScript =
      "    },\n"
      "    true\n"
      "  );\n"
+     "})();\n";
+
+// W32 Chromium UI (N3): Notification for Chromium pages, answered by
+// Gecko. Blink's own Notifications stay off (design.md 1); this shim
+// defines window.Notification in the main frame's world, posts requests
+// and notifications on the console with the per-document token P, and
+// takes Gecko's answers (permission, show, click, and close) on the
+// CustomEvent named by the secret A. __WHIMSY_PERMISSION__ is what
+// Gecko's permission list says of this origin when the document starts.
+NSString* const kNotifyPrefix = @"\u0001whimsy-notify:";
+NSString* const kNotifyScript =
+    @"(() => {\n"
+     "  const P = __WHIMSY_POST__;\n"
+     "  const A = __WHIMSY_ACT__;\n"
+     "  const probe = { here: false };\n"
+     "  try {\n"
+     "    window.dispatchEvent(new CustomEvent(A, { detail: { k: \"ping\", probe } }));\n"
+     "  } catch (_) {}\n"
+     "  if (probe.here) {\n"
+     "    return;\n"
+     "  }\n"
+     "  const log = console.debug.bind(console);\n"
+     "  const post = (k, m) => {\n"
+     "    try {\n"
+     "      log(__WHIMSY_PREFIX__ + P + \":\" + JSON.stringify(Object.assign({ k }, m)));\n"
+     "    } catch (_) {}\n"
+     "  };\n"
+     "  const STATES = [\"granted\", \"denied\", \"default\"];\n"
+     "  let permission = __WHIMSY_PERMISSION__;\n"
+     "  let next = 1;\n"
+     "  const requests = new Map();\n"
+     "  const live = new Map();\n"
+     "  const ids = new WeakMap();\n"
+     "  const statuses = new Set();\n"
+     "  const setPermission = p => {\n"
+     "    if (!STATES.includes(p) || p == permission) {\n"
+     "      return;\n"
+     "    }\n"
+     "    permission = p;\n"
+     "    for (const s of statuses) {\n"
+     "      s.fire();\n"
+     "    }\n"
+     "  };\n"
+     "  const fire = (n, type) => {\n"
+     "    const ev = new Event(type, { cancelable: type == \"click\" });\n"
+     "    const handler = n[\"on\" + type];\n"
+     "    if (typeof handler == \"function\") {\n"
+     "      try {\n"
+     "        handler.call(n, ev);\n"
+     "      } catch (e) {\n"
+     "        setTimeout(() => {\n"
+     "          throw e;\n"
+     "        });\n"
+     "      }\n"
+     "    }\n"
+     "    n.dispatchEvent(ev);\n"
+     "  };\n"
+     "  const text = v => (v === undefined || v === null ? \"\" : String(v));\n"
+     "  const absolute = v => {\n"
+     "    try {\n"
+     "      return v ? new URL(String(v), document.baseURI).href : \"\";\n"
+     "    } catch (_) {\n"
+     "      return \"\";\n"
+     "    }\n"
+     "  };\n"
+     "  class Notification extends EventTarget {\n"
+     "    constructor(title, options) {\n"
+     "      super();\n"
+     "      if (arguments.length < 1) {\n"
+     "        throw new TypeError(\"Notification constructor: At least 1 argument required, but only 0 passed\");\n"
+     "      }\n"
+     "      const o = options && typeof options == \"object\" ? options : {};\n"
+     "      const id = next++;\n"
+     "      ids.set(this, id);\n"
+     "      const fields = {\n"
+     "        title: text(title),\n"
+     "        body: text(o.body),\n"
+     "        icon: absolute(o.icon),\n"
+     "        tag: text(o.tag),\n"
+     "        dir: [\"ltr\", \"rtl\"].includes(o.dir) ? o.dir : \"auto\",\n"
+     "        lang: text(o.lang),\n"
+     "        data: o.data === undefined ? null : o.data,\n"
+     "        requireInteraction: !!o.requireInteraction,\n"
+     "        silent: o.silent === undefined ? null : !!o.silent,\n"
+     "        timestamp: typeof o.timestamp == \"number\" ? o.timestamp : Date.now(),\n"
+     "        badge: absolute(o.badge),\n"
+     "        image: absolute(o.image),\n"
+     "        renotify: !!o.renotify,\n"
+     "        actions: [],\n"
+     "        vibrate: [],\n"
+     "      };\n"
+     "      for (const [name, value] of Object.entries(fields)) {\n"
+     "        Object.defineProperty(this, name, { value, enumerable: true });\n"
+     "      }\n"
+     "      this.onclick = null;\n"
+     "      this.onshow = null;\n"
+     "      this.onclose = null;\n"
+     "      this.onerror = null;\n"
+     "      if (permission != \"granted\") {\n"
+     "        setTimeout(() => fire(this, \"error\"));\n"
+     "        return;\n"
+     "      }\n"
+     "      live.set(id, this);\n"
+     "      post(\"n-show\", {\n"
+     "        id,\n"
+     "        title: fields.title,\n"
+     "        body: fields.body,\n"
+     "        icon: fields.icon,\n"
+     "        tag: fields.tag,\n"
+     "        dir: fields.dir,\n"
+     "        lang: fields.lang,\n"
+     "        requireInteraction: fields.requireInteraction,\n"
+     "        silent: !!fields.silent,\n"
+     "      });\n"
+     "    }\n"
+     "    close() {\n"
+     "      const id = ids.get(this);\n"
+     "      if (live.has(id)) {\n"
+     "        post(\"n-close\", { id });\n"
+     "      }\n"
+     "    }\n"
+     "    static get permission() {\n"
+     "      return permission;\n"
+     "    }\n"
+     "    static get maxActions() {\n"
+     "      return 0;\n"
+     "    }\n"
+     "    static requestPermission(callback) {\n"
+     "      const id = next++;\n"
+     "      const gesture = !!(navigator.userActivation && navigator.userActivation.isActive);\n"
+     "      return new Promise(resolve => {\n"
+     "        requests.set(id, p => {\n"
+     "          if (typeof callback == \"function\") {\n"
+     "            try {\n"
+     "              callback(p);\n"
+     "            } catch (_) {}\n"
+     "          }\n"
+     "          resolve(p);\n"
+     "        });\n"
+     "        post(\"n-request\", { id, gesture });\n"
+     "      });\n"
+     "    }\n"
+     "  }\n"
+     "  Object.defineProperty(window, \"Notification\", {\n"
+     "    value: Notification,\n"
+     "    writable: true,\n"
+     "    configurable: true,\n"
+     "    enumerable: false,\n"
+     "  });\n"
+     "  // navigator.permissions answers for notifications from the same state.\n"
+     "  const perms = navigator.permissions;\n"
+     "  const query = perms && perms.query;\n"
+     "  if (typeof query == \"function\") {\n"
+     "    const stateOf = () => (permission == \"default\" ? \"prompt\" : permission);\n"
+     "    perms.query = function (descriptor) {\n"
+     "      if (descriptor && descriptor.name == \"notifications\") {\n"
+     "        const status = new EventTarget();\n"
+     "        let last = stateOf();\n"
+     "        Object.defineProperty(status, \"name\", { value: \"notifications\" });\n"
+     "        Object.defineProperty(status, \"state\", { get: () => stateOf() });\n"
+     "        status.onchange = null;\n"
+     "        Object.defineProperty(status, \"fire\", {\n"
+     "          value: () => {\n"
+     "            if (stateOf() == last) {\n"
+     "              return;\n"
+     "            }\n"
+     "            last = stateOf();\n"
+     "            const ev = new Event(\"change\");\n"
+     "            if (typeof status.onchange == \"function\") {\n"
+     "              try {\n"
+     "                status.onchange.call(status, ev);\n"
+     "              } catch (_) {}\n"
+     "            }\n"
+     "            status.dispatchEvent(ev);\n"
+     "          },\n"
+     "        });\n"
+     "        statuses.add(status);\n"
+     "        return Promise.resolve(status);\n"
+     "      }\n"
+     "      return query.apply(this, arguments);\n"
+     "    };\n"
+     "  }\n"
+     "  addEventListener(\n"
+     "    A,\n"
+     "    ev => {\n"
+     "      const d = ev.detail;\n"
+     "      if (!d || typeof d != \"object\") {\n"
+     "        return;\n"
+     "      }\n"
+     "      if (d.k == \"ping\" && d.probe) {\n"
+     "        d.probe.here = true;\n"
+     "      } else if (d.k == \"n-state\") {\n"
+     "        setPermission(d.permission);\n"
+     "      } else if (d.k == \"n-result\") {\n"
+     "        setPermission(d.permission);\n"
+     "        const done = requests.get(d.id);\n"
+     "        requests.delete(d.id);\n"
+     "        if (done) {\n"
+     "          done(permission);\n"
+     "        }\n"
+     "      } else if (d.k == \"n-event\") {\n"
+     "        const n = live.get(d.id);\n"
+     "        if (!n) {\n"
+     "          return;\n"
+     "        }\n"
+     "        if (d.type == \"close\" || d.type == \"error\") {\n"
+     "          live.delete(d.id);\n"
+     "        }\n"
+     "        fire(n, d.type);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  post(\"n-ready\", {});\n"
      "})();\n";
 
 // Handler switches (setHandlerEnabled); all on by default.
@@ -1621,6 +1881,39 @@ void RunLoginScript(TabEntry* aEntry, cef_frame_t* aFrame) {
   RunScriptInFrame(aFrame, script);
 }
 
+// W32 Chromium UI (N3): what Gecko last said of notifications for this
+// tab's store and origin ("default" when it hasn't said).
+NSString* NotifyPermissionFor(TabEntry* aEntry, NSString* aOrigin) {
+  if (!aEntry || !aOrigin.length) {
+    return @"default";
+  }
+  std::string key = std::string(aEntry->mStore ? aEntry->mStore.UTF8String : "") +
+                    "|" + aOrigin.UTF8String;
+  auto it = NotifyPermissions().find(key);
+  return it == NotifyPermissions().end() ? @"default" : @(it->second.c_str());
+}
+
+void RunNotifyScript(TabEntry* aEntry, cef_frame_t* aFrame, NSString* aOrigin) {
+  if (aEntry->mNotifyPost.empty() || aEntry->mNotifyAct.empty() ||
+      !aOrigin.length) {
+    return;
+  }
+  NSString* script = [[kNotifyScript
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_POST__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mNotifyPost.c_str()))]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_ACT__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mNotifyAct.c_str()))];
+  script = [[script stringByReplacingOccurrencesOfString:@"__WHIMSY_PREFIX__"
+                                              withString:JSStringLiteral(
+                                                             kNotifyPrefix)]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_PERMISSION__"
+                                withString:JSStringLiteral(NotifyPermissionFor(
+                                               aEntry, aOrigin))];
+  RunScriptInFrame(aFrame, script);
+}
+
 // Load.
 // W32 gaps: each frame gets Whimsy's frame script as soon as its document
 // commits (before most of the page's own scripts), and again when it has
@@ -1637,6 +1930,9 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
       entry->mLoginPost = RandomToken();
       entry->mLoginAct = RandomToken();
       RunLoginScript(entry, aFrame);
+      entry->mNotifyPost = RandomToken();
+      entry->mNotifyAct = RandomToken();
+      RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
   }
   Rel(aFrame);
@@ -1650,6 +1946,7 @@ void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
     RunScriptInFrame(aFrame, kFrameScript);
     if (aFrame->is_main(aFrame)) {
       RunLoginScript(entry, aFrame);
+      RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
   }
   Rel(aFrame);
@@ -1751,6 +2048,46 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
         entry->mAudioFrames.erase(key);
       }
       entry->mAudio = !entry->mAudioFrames.empty();
+    }
+    Rel(aBrowser);
+    return 1;
+  }
+  if ([msg hasPrefix:kMediaPrefix]) {
+    // Once per frame document; Gecko shows its toast once per page.
+    NSString* kind = [msg substringFromIndex:[kMediaPrefix length]];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    if (entry && ([kind isEqualToString:@"video"] ||
+                  [kind isEqualToString:@"audio"])) {
+      NotifyListener(entry->mId, @"mediaerror",
+                     ToJSON(@{@"kind" : kind,
+                              @"e" : @(entry->mEpoch.c_str())}));
+    }
+    Rel(aBrowser);
+    return 1;
+  }
+  if ([msg hasPrefix:kNotifyPrefix]) {
+    // "<mNotifyPost>:<json>", from the main frame's Notification shim.
+    NSString* rest = [msg substringFromIndex:[kNotifyPrefix length]];
+    NSRange colon = [rest rangeOfString:@":"];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    NSString* origin = entry ? MainFrameOriginOf(aBrowser) : @"";
+    if (entry && colon.location != NSNotFound && !entry->mNotifyPost.empty() &&
+        [[rest substringToIndex:colon.location]
+            isEqualToString:@(entry->mNotifyPost.c_str())] &&
+        origin.length) {
+      NSData* data = [[rest substringFromIndex:colon.location + 1]
+          dataUsingEncoding:NSUTF8StringEncoding];
+      id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                      options:0
+                                                        error:nil]
+                    : nil;
+      if ([obj isKindOfClass:[NSDictionary class]] &&
+          [((NSDictionary*)obj)[@"k"] isKindOfClass:[NSString class]]) {
+        NSMutableDictionary* payload = [[obj mutableCopy] autorelease];
+        payload[@"e"] = @(entry->mEpoch.c_str());
+        payload[@"origin"] = origin;
+        NotifyListener(entry->mId, @"notification", ToJSON(payload));
+      }
     }
     Rel(aBrowser);
     return 1;
@@ -3929,6 +4266,110 @@ nsWhimsyChromium::LoginAction(uint32_t aId, const nsAString& aEpoch,
                             " { detail: %@ })); })();",
                            JSStringLiteral(origin),
                            JSStringLiteral(@(entry->mLoginAct.c_str())),
+                           ToJSON(detail)]);
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+namespace {
+bool IsNotifyPermission(NSString* aPermission) {
+  return [aPermission isKindOfClass:[NSString class]] &&
+         ([aPermission isEqualToString:@"granted"] ||
+          [aPermission isEqualToString:@"denied"] ||
+          [aPermission isEqualToString:@"default"]);
+}
+}  // namespace
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetNotificationPermission(const nsAString& aDataStoreId,
+                                            const nsAString& aOrigin,
+                                            const nsAString& aPermission) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSString* permission = nsCocoaUtils::ToNSString(aPermission);
+  if (!origin.length || ![WebOriginOf(origin) isEqualToString:origin] ||
+      !IsNotifyPermission(permission)) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  std::string key = std::string(nsCocoaUtils::ToNSString(aDataStoreId)
+                                    .UTF8String ?: "") +
+                    "|" + origin.UTF8String;
+  if ([permission isEqualToString:@"default"]) {
+    NotifyPermissions().erase(key);
+  } else {
+    NotifyPermissions()[key] = permission.UTF8String;
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::NotifyAction(uint32_t aId, const nsAString& aEpoch,
+                               const nsAString& aOrigin,
+                               const nsAString& aActionJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSDictionary* action = DictFromJSON(aActionJson);
+  NSString* kind = action[@"k"];
+  // As loginAction: the same document and origin, checked here and again
+  // in the page (a new document has a new mNotifyAct).
+  if (aEpoch.IsEmpty() || entry->mNotifyAct.empty() ||
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch)) ||
+      !origin.length ||
+      ![origin isEqualToString:MainFrameOriginOf(entry->mBrowser)] ||
+      ![kind isKindOfClass:[NSString class]]) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  id rawId = action[@"id"];
+  NSNumber* nid = [rawId isKindOfClass:[NSNumber class]] ? rawId : nil;
+  NSDictionary* detail;
+  if ([kind isEqualToString:@"n-state"]) {
+    if (!IsNotifyPermission(action[@"permission"])) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"permission" : action[@"permission"]};
+  } else if ([kind isEqualToString:@"n-result"]) {
+    if (!nid || !IsNotifyPermission(action[@"permission"])) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"permission" : action[@"permission"]};
+  } else if ([kind isEqualToString:@"n-event"]) {
+    NSString* type = action[@"type"];
+    if (!nid || ![type isKindOfClass:[NSString class]] ||
+        ![@[ @"show", @"click", @"close", @"error" ] containsObject:type]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"type" : type};
+  } else {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (detail[@"permission"]) {
+    std::string key =
+        std::string(entry->mStore ? entry->mStore.UTF8String : "") + "|" +
+        origin.UTF8String;
+    if ([detail[@"permission"] isEqualToString:@"default"]) {
+      NotifyPermissions().erase(key);
+    } else {
+      NotifyPermissions()[key] = [detail[@"permission"] UTF8String];
+    }
+  }
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  RunScriptInFrame(
+      frame,
+      [NSString
+          stringWithFormat:@"(() => { if (location.origin !== %@) { return; }"
+                            " window.dispatchEvent(new CustomEvent(%@,"
+                            " { detail: %@ })); })();",
+                           JSStringLiteral(origin),
+                           JSStringLiteral(@(entry->mNotifyAct.c_str())),
                            ToJSON(detail)]);
   Rel(frame);
   return NS_OK;

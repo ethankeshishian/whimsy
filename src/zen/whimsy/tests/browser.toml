@@ -78,6 +78,14 @@ run-if = ["os == 'mac'"]
 tags = "whimsy-headed"
 skip-if = ["headless"] # CEF's windowed browser needs a real window
 
+# W32 Chromium UI: the VPN question (V1) and its Settings row, the engine
+# download through Firefox's prompt, the media toast (C2), and Chromium
+# notifications through Firefox's prompt and permission list (N3).
+["browser_whimsy_chromium_ui.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # CEF's windowed browser needs a real window
+
 # W32 chromium-spike (throwaway lane, never merged to dev): one task per
 # Chromium gate, logging "GATE n:" lines. Needs the CEF distribution and the
 # prebuilt helper bundles in ~/Repos/whimsy-handoff/chromium/cef-dist/.

@@ -789,6 +789,15 @@
 - name: whimsy.feature.webkit-drm
   value: true
 
+- name: whimsy.feature.chromium-vpn-ask
+  value: true
+
+- name: whimsy.feature.chromium-media-firefox
+  value: true
+
+- name: whimsy.feature.chromium-notifications
+  value: true
+
 # Arc-style Ctrl+Tab: recently used order.
 - name: browser.ctrlTab.sortByRecentlyUsed
   value: true

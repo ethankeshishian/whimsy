@@ -14,6 +14,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
+  WhimsyChromiumNotifications: "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs",
+  WhimsyChromiumPrompts: "resource:///modules/whimsy/WhimsyChromiumPrompts.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
 });
@@ -155,13 +157,36 @@ export const WhimsyChromiumSpike = {
     if (engine == "chromium") {
       const spec = url || tab.linkedBrowser?.currentURI?.spec;
       const uri = spec ? newURI(spec) : null;
-      if (!uri || !this.availableForTab(tab)) {
+      if (!uri || !this.service) {
         return false;
       }
       let state = WhimsyEngineTabs.stateOf(tab);
-      if (state && state.engine != "chromium") {
+      if (state && (state.engine != "chromium" || !this.availableForTab(tab))) {
         return false;
       }
+      // W32 Chromium UI (V1): ask before the page skips the VPN.
+      const vpn = await lazy.WhimsyChromiumPrompts.vpnGate(tab, uri, { state });
+      if (vpn != "continue") {
+        if (vpn == "firefox") {
+          await this._openInFirefox(tab, url);
+        }
+        return false;
+      }
+      if (win.closed || !tab.isConnected || WhimsyEngineTabs.stateOf(tab) != state) {
+        return false;
+      }
+      if (!state) {
+        // W32 Chromium UI: the engine downloads on first use (Firefox's
+        // prompt asks first), and ensureReady shares the keychain item
+        // before anything starts CEF, so CEF never makes its own.
+        if (!(await lazy.WhimsyChromiumPrompts.ensureEngine(tab))) {
+          return false;
+        }
+        if (win.closed || !tab.isConnected || !this.availableForTab(tab)) {
+          return false;
+        }
+      }
+      lazy.WhimsyChromiumNotifications.seed(tab, uri);
       if (!state) {
         const dataStoreId = this.dataStoreIdForTab(tab);
         this.prepareContexts();
@@ -222,6 +247,51 @@ export const WhimsyChromiumSpike = {
       info.code <= -200 &&
       info.code >= -299
     );
+  },
+
+  // V1 "firefox" for a tab that isn't (or is no longer) a Chromium tab:
+  // it loads the page as a Firefox tab.
+  async _openInFirefox(tab, url) {
+    if (WhimsyEngineTabs.stateOf(tab)) {
+      return this.switchTab(tab, "firefox", { url });
+    }
+    const browser = tab.linkedBrowser;
+    if (url && browser?.isConnected && browser.currentURI?.spec != url) {
+      browser.fixupAndLoadURIString(url, {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      });
+    }
+    return true;
+  },
+
+  // W32 Chromium UI: WhimsyEngineTabs.loadURLInTab asks before every load
+  // in a Chromium tab (the address bar, a bookmark, a command). False
+  // drops it: the tab went to Firefox, or the question was replaced.
+  async beforeLoadURL(tab, state, uri) {
+    const vpn = await lazy.WhimsyChromiumPrompts.vpnGate(tab, uri, { state });
+    if (vpn == "firefox") {
+      await this._openInFirefox(tab, uri.spec);
+      return false;
+    }
+    if (vpn == "continue") {
+      lazy.WhimsyChromiumNotifications.seed(tab, uri);
+      return true;
+    }
+    return false;
+  },
+
+  // Engine events only Chromium tabs send.
+  onEngineEvent(tab, state, type, data) {
+    if (type == "mediaerror") {
+      lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data);
+    } else if (type == "notification") {
+      lazy.WhimsyChromiumNotifications.onMessage(tab, state, data);
+    }
+  },
+
+  onPageGone(tab, state) {
+    lazy.WhimsyChromiumPrompts.onPageGone(tab, state);
+    lazy.WhimsyChromiumNotifications.onPageGone(tab, state);
   },
 
   refreshWindowUI() {},

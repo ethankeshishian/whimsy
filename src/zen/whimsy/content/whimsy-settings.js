@@ -1183,6 +1183,44 @@ var gWhimsySettings = {
   // real master switch (browser.ipProtection.enabled); the status line and
   // "Manage" button read/drive Firefox's own service and toolbar button, so
   // this never duplicates them with Whimsy UI of its own.
+  // W32 Chromium UI (V1): what a Chromium tab does while the VPN is on
+  // (whimsy.chromium.vpn). "Ask" puts the in-tab question back.
+  initVpnChromium(status) {
+    const PREF = "whimsy.chromium.vpn";
+    if (!Services.prefs.getBoolPref("whimsy.feature.chromium-vpn-ask", true) ||
+        document.getElementById("whimsyVpnChromium")) {
+      return;
+    }
+    const { WhimsySurface } = this.lazy;
+    const card = WhimsySurface.group(document);
+    card.id = "whimsyVpnChromium";
+    card.classList.add("whimsy-surface-tokens");
+    const seg = WhimsySurface.seg(document, {
+      name: "vpn-chromium",
+      options: ["ask", "firefox", "continue"].map(value => ({
+        value,
+        id: `whimsyVpnChromium-${value}`,
+        l10nId: `whimsy-vpn-chromium-${value}`,
+      })),
+      onPick: value => Services.prefs.setStringPref(PREF, value),
+    });
+    const title = WhimsySurface.row(document, {
+      l10nId: "whimsy-vpn-chromium-setting",
+      trailing: [seg.group],
+    });
+    title.label.id = "whimsyVpnChromiumLabel";
+    seg.group.setAttribute("aria-labelledby", title.label.id);
+    card.append(title.row);
+    status.after(card);
+    const sync = () => {
+      const value = Services.prefs.getStringPref(PREF, "ask");
+      seg.select(["ask", "firefox", "continue"].includes(value) ? value : "ask");
+    };
+    Services.prefs.addObserver(PREF, sync);
+    window.addEventListener("unload", () => Services.prefs.removeObserver(PREF, sync), { once: true });
+    sync();
+  },
+
   initVpn() {
     this.initPrefCheckbox("whimsyVpnEnabled", "browser.ipProtection.enabled");
     // wave9/designfix (M7): one VPN section. Firefox's own VPN group has
@@ -1200,6 +1238,7 @@ var gWhimsySettings = {
       return;
     }
     this._vpnWired = true;
+    this.initVpnChromium(status);
     const { IPProtectionService, IPProtectionStates, IPPProxyManager, IPPProxyStates, WhimsyVPN } = this.lazy;
     const win = window.browsingContext.topChromeWindow;
     // W10-50: "Open VPN panel" only works once Firefox's service has made
