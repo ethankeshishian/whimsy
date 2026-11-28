@@ -642,6 +642,12 @@
 - name: whimsy.feature.ai-agent-save-pdf
   value: true
 
+- name: whimsy.feature.ai-agent-read-only
+  value: true
+
+- name: whimsy.feature.ai-run-report
+  value: true
+
 - name: whimsy.feature.ai-task-folder
   value: true
 

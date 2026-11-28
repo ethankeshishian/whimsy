@@ -1,0 +1,35 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "nsISupports.idl"
+
+/**
+ * @brief Force Touch trackpad feedback (NSHapticFeedbackManager), for the
+ * few moments where something lines up or hits a limit. macOS only. The
+ * front end (WhimsyHaptics.sys.mjs) checks whimsy.haptics.enabled and
+ * decides when; this only plays the pattern it is given.
+ */
+[scriptable, uuid(2676f70a-47e5-471d-8cb1-d31362ea641f)]
+interface nsIWhimsyHaptics : nsISupports {
+  /** NSHapticFeedbackPatternGeneric. */
+  const unsigned long PATTERN_GENERIC = 0;
+  /** NSHapticFeedbackPatternAlignment: something lined up or reached a stop. */
+  const unsigned long PATTERN_ALIGNMENT = 1;
+  /** NSHapticFeedbackPatternLevelChange: something moved to a new level. */
+  const unsigned long PATTERN_LEVEL_CHANGE = 2;
+
+  /**
+   * @brief Plays `pattern` (one of the PATTERN_ constants) on the trackpad,
+   * timed to the next drawn frame. A trackpad without Force Touch, or no
+   * finger on it, simply feels nothing. Throws NS_ERROR_INVALID_ARG for an
+   * unknown pattern.
+   */
+  void perform(in unsigned long pattern);
+
+  /**
+   * @brief How many patterns perform() has handed to macOS since startup,
+   * so tests can see the native side was reached.
+   */
+  readonly attribute unsigned long performedCount;
+};

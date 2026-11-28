@@ -591,6 +591,9 @@ support-files = ["whimsy_claude_hidden.html", "whimsy_claude_injection.html"]
 ["browser_whimsy_claude_replay.js"]
 support-files = ["whimsy_claude.html"]
 
+# W32 Ask 8 (A): Report a problem with an agent run, scrubbed.
+["browser_whimsy_replay_report.js"]
+
 # wave5/quick: QR code for any page (page menu, command bar, private/Scratch excluded).
 ["browser_whimsy_qrcode.js"]
 
@@ -960,6 +963,8 @@ support-files = ["whimsy_cast.html", "whimsy_audio.ogg", "whimsy_cast_hls.html",
 ["browser_whimsy_security_private_captures.js"]
 # wave9/secfix M5: Whimsy:SplitLink and ZenGlance:OpenGlance ignore a principal sent by content (glance-parent-principal hotfix).
 ["browser_whimsy_security_actor_principals.js"]
+# W32 perf (P4): a labelled page framed by another site gets the page hub but never the top-only adult history reader.
+support-files = ["whimsy_page_hub_frame.html", "whimsy_adult_labelled.html"]
 # wave9/secfix M6: Year in Tabs never records private tabs; Clear History and Forget About This Site clear the longest tab.
 ["browser_whimsy_security_private_stats.js"]
 # wave9/secfix (security-full-2 M1): the paste guard checks pastes with no field, and in srcdoc/about:blank frames.
@@ -1314,6 +1319,10 @@ support-files = ["head_video_w23.js", "whimsy_video_vtt.html", "whimsy_video_vtt
 ["browser_whimsy_chat_agent.js"]
 support-files = ["whimsy_chat_article.html", "whimsy_agent_checkout.html"]
 
+# W32 Ask 7 (B): Read only, a switch per chat beside Drive and Background.
+["browser_whimsy_agent_read_only.js"]
+support-files = ["whimsy_chat_article.html"]
+
 ["browser_whimsy_chat_agent_route.js"]
 support-files = ["whimsy_chat_article.html"]
 
@@ -1652,3 +1661,9 @@ support-files = ["whimsy_minimap_long.html"]
 
 # W32 P5: Whimsy's periodic jobs share one timer (N jobs, one wakeup); the archive sweep pauses on Battery Saver and Low Power Mode; low memory puts the least recently used tab that may sleep to sleep, never pinned, Essential, or selected tabs; Firefox's TabUnloader keeps the same tabs awake and owns them while the memory watcher calls it, so one pressure event unloads at most one tab.
 ["browser_whimsy_scheduler.js"]
+# W32 haptics (Elaris item 5): one trackpad tap when a split divider or the sidebar's edge reaches its stop, a dropped tab lands in a folder, or a space switch lands; silent mid-drag and when whimsy.haptics.enabled is off.
+["browser_whimsy_haptics.js"]
+
+# W32 perf (P4, plan §4.2): the page hub creates a routed feature actor only when that feature could act (load, focus, hover, right-click).
+["browser_whimsy_page_hub.js"]
+support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]

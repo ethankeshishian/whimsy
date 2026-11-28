@@ -1617,11 +1617,55 @@ export const WhimsyQuickWindow = {
       }
       if (next?._tab) {
         event.preventDefault();
-        gBrowser.selectedTab = next._tab;
-        next.focus();
+        this.selectFromPill(win, row, next);
       }
     });
     return row;
+  },
+
+  // Selects a pill's page from the keyboard and keeps focus on the pill.
+  // A remote tab switch finishes asynchronously, and when it does tabbrowser
+  // blurs whatever has focus and focuses the page, so focusing the pill
+  // right after selecting loses it on a slow switch. The pill takes focus
+  // back on TabSwitchDone for its tab, unless focus has since gone somewhere
+  // other than the strip or the page tabbrowser moved it to.
+  selectFromPill(win, row, pill) {
+    const { gBrowser } = win;
+    const tab = pill._tab;
+    row._whimsyPendingFocus?.();
+    if (gBrowser.selectedTab == tab) {
+      pill.focus();
+      return;
+    }
+    const panels = gBrowser.tabpanels;
+    const cancel = () => {
+      panels.removeEventListener("TabSwitchDone", done);
+      win.removeEventListener("unload", cancel);
+      if (row._whimsyPendingFocus == cancel) {
+        row._whimsyPendingFocus = null;
+      }
+    };
+    const done = () => {
+      if (gBrowser.selectedTab != tab) {
+        // Another switch took over; its TabSwitchDone is the one to wait for.
+        return;
+      }
+      cancel();
+      const active = win.document.activeElement;
+      const leftAlone = !active || active == win.document.body ||
+        active == win.document.documentElement || active == tab.linkedBrowser || row.contains(active);
+      if (leftAlone && pill.isConnected && pill._tab == tab) {
+        pill.focus();
+      }
+    };
+    row._whimsyPendingFocus = cancel;
+    // Before selecting: a switch that is already done dispatches it at once.
+    panels.addEventListener("TabSwitchDone", done);
+    win.addEventListener("unload", cancel, { once: true });
+    gBrowser.selectedTab = tab;
+    if (row._whimsyPendingFocus == cancel) {
+      pill.focus();
+    }
   },
 
   makePill(win, tab) {
