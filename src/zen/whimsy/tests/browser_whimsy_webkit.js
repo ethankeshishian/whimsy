@@ -2076,13 +2076,23 @@ async function webkitRightClickAt(tab, expr) {
       );
     }
     const elsewhere = await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => true, () => false);
+    // And once the page's selection is gone.
+    let unselected = "";
+    try {
+      await within(WhimsyWebKit.evaluateInTab(tab, "(getSelection().removeAllRanges(), true)"), 5000, "WebKit cleared its selection");
+      since = Date.now();
+      await rightClick();
+      unselected = await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => "asked", () => "no ask");
+    } catch (err) {
+      unselected = `failed: ${err?.message ?? err}`;
+    }
     if (popup.state != "closed") {
       popup.hidePopup();
     }
     throw new Error(
       `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
         `selected ${gBrowser.selectedTab == tab}; at ${Math.round(r.x)},${Math.round(r.y)} (hit ${hit}, under ${under}); ` +
-        `a right-click elsewhere asked ${elsewhere}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
+        `a right-click elsewhere asked ${elsewhere}; with no selection ${unselected}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
         `steps since the click, ms: ${JSON.stringify(steps)})`
     );
   });
@@ -2303,7 +2313,14 @@ add_webkit_task(async function test_w32_gaps_personal_words_stay_in_the_page() {
   const misspelledAt = async tab => {
     await WhimsyWebKit.evaluateInTab(tab, "(document.getElementById('sp').focus(), true)");
     const popup = await webkitRightClickAt(tab, `fr.getElementById("sp")`);
-    const flagged = !!gContextMenu.onMisspelledWord;
+    // What the menu's spelling rows follow (nsContextMenu has no
+    // onMisspelledWord of its own).
+    const flagged = !!InlineSpellCheckerUI.overMisspelling;
+    Assert.equal(
+      !document.getElementById("spell-add-to-dictionary").hidden,
+      flagged,
+      "Add to Dictionary shows exactly when the word is misspelled"
+    );
     const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
       "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
     );
