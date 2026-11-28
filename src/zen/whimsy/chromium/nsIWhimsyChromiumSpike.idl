@@ -76,6 +76,11 @@ interface nsIWhimsyChromiumSpike : nsISupports
   // processes. CEF can't start again in this process afterwards.
   AString shutdownForTesting();
 
+  // W32 Chromium UI (V1): while true, a main-frame navigation the page
+  // starts in tab aId is cancelled and reported as a "vpnnavigate" event
+  // ({url, gesture}) so Gecko can ask before it skips the VPN.
+  void setNavigationGate(in uint32_t aId, in boolean aGate);
+
   // W32 Chromium UI (N3): what Gecko's permission list says of
   // notifications for aOrigin in aDataStoreId ("granted", "denied", or
   // "default"), which a new document's Notification.permission starts

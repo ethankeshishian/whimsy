@@ -180,6 +180,12 @@ export const WhimsyChromiumNotifications = {
       case "n-close":
         this._closeFor(state, Number(msg.id) || 0, msg.e);
         break;
+      case "n-list":
+        this._list(tab, state, msg, origin);
+        break;
+      case "n-close-name":
+        this._closeNamed(tab, origin, text(msg.name, 4096));
+        break;
     }
   },
 
@@ -238,9 +244,25 @@ export const WhimsyChromiumNotifications = {
     }
   },
 
+  // A service worker registration's scope, which must be this origin's.
+  _scopeOf(msg, origin) {
+    try {
+      const uri = Services.io.newURI(text(msg.scope, 4096));
+      return originOf(uri) == origin ? uri.spec : "";
+    } catch {
+      return "";
+    }
+  },
+
   _show(tab, state, msg, origin) {
     const id = Number(msg.id) || 0;
     if (!id) {
+      return;
+    }
+    const persistent = !!msg.persistent;
+    const scope = persistent ? this._scopeOf(msg, origin) : "";
+    if (persistent && !scope) {
+      this._act(state, msg, { k: "n-event", id, type: "error" });
       return;
     }
     const fail = () => this._act(state, msg, { k: "n-event", id, type: "error" });
@@ -250,19 +272,24 @@ export const WhimsyChromiumNotifications = {
       return;
     }
     const tag = text(msg.tag, 256);
+    const userContextId = tab.userContextId || 0;
     // As Firefox names a page's notifications: a tag replaces the earlier
-    // one with that tag from the same origin and profile.
-    const name = tag
-      ? `whimsy-chromium:${tab.userContextId || 0}:${origin}#${tag}`
-      : `whimsy-chromium:${tab.userContextId || 0}:${origin}#${this._next++}`;
+    // one with that tag from the same origin and profile (a service
+    // worker's, within its scope).
+    const prefix = persistent
+      ? `whimsy-chromium:${userContextId}:${origin}#sw:${scope}#`
+      : `whimsy-chromium:${userContextId}:${origin}#`;
+    const name = prefix + (tag || `${this._next++}`);
     const replaced = this._alerts.get(name);
     if (replaced) {
       this._alerts.delete(name);
-      this._act(replaced.state, replaced.msg, {
-        k: "n-event",
-        id: replaced.id,
-        type: "close",
-      });
+      if (!replaced.persistent) {
+        this._act(replaced.state, replaced.msg, {
+          k: "n-event",
+          id: replaced.id,
+          type: "close",
+        });
+      }
     }
     let icon = text(msg.icon, 4096);
     try {
@@ -273,7 +300,33 @@ export const WhimsyChromiumNotifications = {
     } catch {
       icon = "";
     }
-    const entry = { tab, state, id, msg, name };
+    const entry = {
+      tab,
+      state,
+      id,
+      msg,
+      name,
+      origin,
+      userContextId,
+      persistent,
+      scope,
+      // What getNotifications() gives back.
+      item: persistent
+        ? {
+            name,
+            title: text(msg.title),
+            body: text(msg.body, 4096),
+            icon,
+            tag,
+            dir: ["ltr", "rtl"].includes(msg.dir) ? msg.dir : "auto",
+            lang: text(msg.lang, 64),
+            data: text(msg.data, 65536) || "null",
+            requireInteraction: !!msg.requireInteraction,
+            silent: !!msg.silent,
+            timestamp: Number.isFinite(msg.timestamp) ? msg.timestamp : Date.now(),
+          }
+        : null,
+    };
     let alert;
     try {
       alert = Cc["@mozilla.org/alert-notification;1"].createInstance(
@@ -304,17 +357,24 @@ export const WhimsyChromiumNotifications = {
         return;
       }
       if (topic == "alertshow") {
-        this._event(entry, "show");
+        if (!entry.persistent) {
+          this._event(entry, "show");
+        }
       } else if (topic == "alertclickcallback") {
-        const win = tab.documentGlobal;
-        if (win && !win.closed && tab.isConnected) {
-          win.gBrowser.selectedTab = tab;
+        const target = entry.persistent ? this._tabFor(entry) : tab;
+        const win = target?.documentGlobal;
+        if (win && !win.closed && target.isConnected) {
+          win.gBrowser.selectedTab = target;
           win.focus();
         }
-        this._event(entry, "click");
+        if (!entry.persistent) {
+          this._event(entry, "click");
+        }
       } else if (topic == "alertfinished") {
         this._alerts.delete(name);
-        this._event(entry, "close");
+        if (!entry.persistent) {
+          this._event(entry, "close");
+        }
       }
     };
     this._alerts.set(name, entry);
@@ -324,7 +384,78 @@ export const WhimsyChromiumNotifications = {
       console.error("WhimsyChromiumNotifications showAlert:", e);
       this._alerts.delete(name);
       fail();
+      return;
     }
+    if (persistent) {
+      // showNotification() resolves once the notification is up.
+      this._act(state, msg, { k: "n-event", id, type: "show" });
+    }
+  },
+
+  // A service worker's notification was clicked: the tab that showed it,
+  // or another Chromium tab of that site in the same profile.
+  _tabFor(entry) {
+    const fits = tab => {
+      const state = lazy.WhimsyEngineTabs.stateOf(tab);
+      if (!tab.isConnected || state?.engine != "chromium" || (tab.userContextId || 0) != entry.userContextId) {
+        return false;
+      }
+      try {
+        return originOf(Services.io.newURI(state.url)) == entry.origin;
+      } catch {
+        return false;
+      }
+    };
+    if (fits(entry.tab)) {
+      return entry.tab;
+    }
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      const tab = win.gBrowser?.tabs.find(fits);
+      if (tab) {
+        return tab;
+      }
+    }
+    return null;
+  },
+
+  // getNotifications(): this registration's open notifications.
+  _list(tab, state, msg, origin) {
+    const id = Number(msg.id) || 0;
+    if (!id) {
+      return;
+    }
+    const scope = this._scopeOf(msg, origin);
+    const tag = text(msg.tag, 256);
+    const userContextId = tab.userContextId || 0;
+    const items = [];
+    if (scope) {
+      for (const entry of this._alerts.values()) {
+        if (
+          entry.persistent &&
+          entry.scope == scope &&
+          entry.origin == origin &&
+          entry.userContextId == userContextId &&
+          (!tag || entry.item.tag == tag)
+        ) {
+          items.push(entry.item);
+        }
+      }
+    }
+    items.sort((a, b) => a.timestamp - b.timestamp);
+    this._act(state, msg, { k: "n-list", id, items });
+  },
+
+  // close() on a notification getNotifications() gave: only this origin's,
+  // in this profile.
+  _closeNamed(tab, origin, name) {
+    const entry = this._alerts.get(name);
+    if (!entry?.persistent || entry.origin != origin || entry.userContextId != (tab.userContextId || 0)) {
+      return;
+    }
+    this._alerts.delete(name);
+    try {
+      this._alertsService?.closeAlert(name, false);
+    } catch {}
   },
 
   _event(entry, type) {
@@ -336,6 +467,7 @@ export const WhimsyChromiumNotifications = {
   _closeFor(state, id, epoch) {
     for (const [name, entry] of this._alerts) {
       if (
+        !entry.persistent &&
         entry.state == state &&
         (!id || entry.id == id) &&
         (epoch === undefined || entry.msg.e == epoch)
@@ -352,7 +484,8 @@ export const WhimsyChromiumNotifications = {
   },
 
   // The page went away (a new document, a discard, a close, or a crash):
-  // its notifications go with it, as Firefox closes a closed page's.
+  // its notifications go with it, as Firefox closes a closed page's. A
+  // service worker's stay.
   onPageGone(tab, state) {
     this._closeFor(state, 0);
   },

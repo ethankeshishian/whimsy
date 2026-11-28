@@ -685,6 +685,11 @@ struct TabEntry {
   // frame's Notification shim (kNotifyScript).
   std::string mNotifyPost;
   std::string mNotifyAct;
+  // W32 Chromium UI (V1): the VPN covers this tab and Whimsy hasn't been
+  // told to continue without it (setNavigationGate). A navigation the page
+  // starts itself is cancelled here and goes to Gecko as "vpnnavigate",
+  // which asks (or opens it in Firefox) before it loads.
+  bool mNavGate = false;
 };
 
 // W32 Chromium UI (N3): what Gecko's permission list says of
@@ -1395,11 +1400,60 @@ NSString* const kNotifyScript =
      "    n.dispatchEvent(ev);\n"
      "  };\n"
      "  const text = v => (v === undefined || v === null ? \"\" : String(v));\n"
+     "  const names = new WeakMap();\n"
+     "  const shows = new Map();\n"
+     "  const lists = new Map();\n"
+     "  let building = null;\n"
      "  const absolute = v => {\n"
      "    try {\n"
      "      return v ? new URL(String(v), document.baseURI).href : \"\";\n"
      "    } catch (_) {\n"
      "      return \"\";\n"
+     "    }\n"
+     "  };\n"
+     "  const fieldsOf = (title, options) => {\n"
+     "    const o = options && typeof options == \"object\" ? options : {};\n"
+     "    return {\n"
+     "      title: text(title),\n"
+     "      body: text(o.body),\n"
+     "      icon: absolute(o.icon),\n"
+     "      tag: text(o.tag),\n"
+     "      dir: [\"ltr\", \"rtl\"].includes(o.dir) ? o.dir : \"auto\",\n"
+     "      lang: text(o.lang),\n"
+     "      data: o.data === undefined ? null : o.data,\n"
+     "      requireInteraction: !!o.requireInteraction,\n"
+     "      silent: o.silent === undefined ? null : !!o.silent,\n"
+     "      timestamp: typeof o.timestamp == \"number\" ? o.timestamp : Date.now(),\n"
+     "      badge: absolute(o.badge),\n"
+     "      image: absolute(o.image),\n"
+     "      renotify: !!o.renotify,\n"
+     "      actions: [],\n"
+     "      vibrate: [],\n"
+     "    };\n"
+     "  };\n"
+     "  const define = (n, fields) => {\n"
+     "    for (const [name, value] of Object.entries(fields)) {\n"
+     "      Object.defineProperty(n, name, { value, enumerable: true });\n"
+     "    }\n"
+     "  };\n"
+     "  const payload = fields => ({\n"
+     "    title: fields.title,\n"
+     "    body: fields.body,\n"
+     "    icon: fields.icon,\n"
+     "    tag: fields.tag,\n"
+     "    dir: fields.dir,\n"
+     "    lang: fields.lang,\n"
+     "    requireInteraction: fields.requireInteraction,\n"
+     "    silent: !!fields.silent,\n"
+     "  });\n"
+     "  // A notification's data, as Gecko keeps it for getNotifications(): what\n"
+     "  // JSON can carry, up to 64 KB.\n"
+     "  const dataOf = value => {\n"
+     "    try {\n"
+     "      const json = JSON.stringify(value === undefined ? null : value);\n"
+     "      return json && json.length <= 65536 ? json : \"null\";\n"
+     "    } catch (_) {\n"
+     "      return \"null\";\n"
      "    }\n"
      "  };\n"
      "  class Notification extends EventTarget {\n"
@@ -1408,51 +1462,32 @@ NSString* const kNotifyScript =
      "      if (arguments.length < 1) {\n"
      "        throw new TypeError(\"Notification constructor: At least 1 argument required, but only 0 passed\");\n"
      "      }\n"
-     "      const o = options && typeof options == \"object\" ? options : {};\n"
-     "      const id = next++;\n"
-     "      ids.set(this, id);\n"
-     "      const fields = {\n"
-     "        title: text(title),\n"
-     "        body: text(o.body),\n"
-     "        icon: absolute(o.icon),\n"
-     "        tag: text(o.tag),\n"
-     "        dir: [\"ltr\", \"rtl\"].includes(o.dir) ? o.dir : \"auto\",\n"
-     "        lang: text(o.lang),\n"
-     "        data: o.data === undefined ? null : o.data,\n"
-     "        requireInteraction: !!o.requireInteraction,\n"
-     "        silent: o.silent === undefined ? null : !!o.silent,\n"
-     "        timestamp: typeof o.timestamp == \"number\" ? o.timestamp : Date.now(),\n"
-     "        badge: absolute(o.badge),\n"
-     "        image: absolute(o.image),\n"
-     "        renotify: !!o.renotify,\n"
-     "        actions: [],\n"
-     "        vibrate: [],\n"
-     "      };\n"
-     "      for (const [name, value] of Object.entries(fields)) {\n"
-     "        Object.defineProperty(this, name, { value, enumerable: true });\n"
-     "      }\n"
+     "      const fields = building ? building.fields : fieldsOf(title, options);\n"
+     "      define(this, fields);\n"
      "      this.onclick = null;\n"
      "      this.onshow = null;\n"
      "      this.onclose = null;\n"
      "      this.onerror = null;\n"
+     "      if (building) {\n"
+     "        // getNotifications(): one Gecko already shows.\n"
+     "        names.set(this, building.name);\n"
+     "        return;\n"
+     "      }\n"
+     "      const id = next++;\n"
+     "      ids.set(this, id);\n"
      "      if (permission != \"granted\") {\n"
      "        setTimeout(() => fire(this, \"error\"));\n"
      "        return;\n"
      "      }\n"
      "      live.set(id, this);\n"
-     "      post(\"n-show\", {\n"
-     "        id,\n"
-     "        title: fields.title,\n"
-     "        body: fields.body,\n"
-     "        icon: fields.icon,\n"
-     "        tag: fields.tag,\n"
-     "        dir: fields.dir,\n"
-     "        lang: fields.lang,\n"
-     "        requireInteraction: fields.requireInteraction,\n"
-     "        silent: !!fields.silent,\n"
-     "      });\n"
+     "      post(\"n-show\", Object.assign(payload(fields), { id }));\n"
      "    }\n"
      "    close() {\n"
+     "      const name = names.get(this);\n"
+     "      if (name) {\n"
+     "        post(\"n-close-name\", { name });\n"
+     "        return;\n"
+     "      }\n"
      "      const id = ids.get(this);\n"
      "      if (live.has(id)) {\n"
      "        post(\"n-close\", { id });\n"
@@ -1486,6 +1521,95 @@ NSString* const kNotifyScript =
      "    configurable: true,\n"
      "    enumerable: false,\n"
      "  });\n"
+     "  // A service worker registration's notifications (showNotification and\n"
+     "  // getNotifications), shown by Gecko like the page's own. They outlive\n"
+     "  // the page; the worker itself hears no events (it runs where no script\n"
+     "  // of Whimsy's can reach).\n"
+     "  const SWR = window.ServiceWorkerRegistration;\n"
+     "  if (SWR && SWR.prototype) {\n"
+     "    const method = (name, fn) =>\n"
+     "      Object.defineProperty(SWR.prototype, name, {\n"
+     "        value: fn,\n"
+     "        writable: true,\n"
+     "        configurable: true,\n"
+     "        enumerable: true,\n"
+     "      });\n"
+     "    method(\"showNotification\", function showNotification(title, options) {\n"
+     "      const reg = this;\n"
+     "      const argc = arguments.length;\n"
+     "      return new Promise((resolve, reject) => {\n"
+     "        const fail = m => reject(new TypeError(\"ServiceWorkerRegistration.showNotification: \" + m));\n"
+     "        if (!(reg instanceof SWR)) {\n"
+     "          fail(\"'showNotification' called on an object that does not implement interface ServiceWorkerRegistration.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (argc < 1) {\n"
+     "          fail(\"At least 1 argument required, but only 0 passed\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (!reg.active) {\n"
+     "          fail(\"No active worker.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (permission != \"granted\") {\n"
+     "          fail(\"Permission to show Notification denied.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        const fields = fieldsOf(title, options);\n"
+     "        const id = next++;\n"
+     "        shows.set(id, { resolve, fail });\n"
+     "        post(\n"
+     "          \"n-show\",\n"
+     "          Object.assign(payload(fields), {\n"
+     "            id,\n"
+     "            persistent: true,\n"
+     "            scope: text(reg.scope),\n"
+     "            data: dataOf(fields.data),\n"
+     "            timestamp: fields.timestamp,\n"
+     "          })\n"
+     "        );\n"
+     "      });\n"
+     "    });\n"
+     "    method(\"getNotifications\", function getNotifications(filter) {\n"
+     "      const reg = this;\n"
+     "      return new Promise((resolve, reject) => {\n"
+     "        if (!(reg instanceof SWR)) {\n"
+     "          reject(new TypeError(\"'getNotifications' called on an object that does not implement interface ServiceWorkerRegistration.\"));\n"
+     "          return;\n"
+     "        }\n"
+     "        const id = next++;\n"
+     "        lists.set(id, resolve);\n"
+     "        post(\"n-list\", {\n"
+     "          id,\n"
+     "          scope: text(reg.scope),\n"
+     "          tag: filter && typeof filter == \"object\" ? text(filter.tag) : \"\",\n"
+     "        });\n"
+     "      });\n"
+     "    });\n"
+     "  }\n"
+     "  const fromItem = item => {\n"
+     "    let data = null;\n"
+     "    try {\n"
+     "      data = JSON.parse(typeof item.data == \"string\" ? item.data : \"null\");\n"
+     "    } catch (_) {}\n"
+     "    const fields = fieldsOf(item.title, {\n"
+     "      body: item.body,\n"
+     "      icon: item.icon,\n"
+     "      tag: item.tag,\n"
+     "      dir: item.dir,\n"
+     "      lang: item.lang,\n"
+     "      data,\n"
+     "      requireInteraction: item.requireInteraction,\n"
+     "      silent: item.silent,\n"
+     "      timestamp: item.timestamp,\n"
+     "    });\n"
+     "    building = { fields, name: text(item.name) };\n"
+     "    try {\n"
+     "      return new Notification(fields.title);\n"
+     "    } finally {\n"
+     "      building = null;\n"
+     "    }\n"
+     "  };\n"
      "  // navigator.permissions answers for notifications from the same state.\n"
      "  const perms = navigator.permissions;\n"
      "  const query = perms && perms.query;\n"
@@ -1536,6 +1660,20 @@ NSString* const kNotifyScript =
      "        requests.delete(d.id);\n"
      "        if (done) {\n"
      "          done(permission);\n"
+     "        }\n"
+     "      } else if (d.k == \"n-list\") {\n"
+     "        const done = lists.get(d.id);\n"
+     "        lists.delete(d.id);\n"
+     "        if (done) {\n"
+     "          done(Array.isArray(d.items) ? d.items.map(fromItem) : []);\n"
+     "        }\n"
+     "      } else if (d.k == \"n-event\" && shows.has(d.id)) {\n"
+     "        const pending = shows.get(d.id);\n"
+     "        shows.delete(d.id);\n"
+     "        if (d.type == \"show\") {\n"
+     "          pending.resolve(undefined);\n"
+     "        } else {\n"
+     "          pending.fail(\"Permission to show Notification denied.\");\n"
      "        }\n"
      "      } else if (d.k == \"n-event\") {\n"
      "        const n = live.get(d.id);\n"
@@ -2172,6 +2310,33 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
 }
 
 // Request handler.
+
+// W32 Chromium UI (V1): a main-frame navigation in a tab the VPN covers
+// (mNavGate) waits for Gecko's answer. Chromium can't hold it, so it's
+// cancelled and Gecko loads it again once the answer is to continue.
+// Redirects belong to a navigation that already went through.
+int CEF_CALLBACK OnBeforeBrowse(cef_request_handler_t*,
+                                cef_browser_t* aBrowser, cef_frame_t* aFrame,
+                                cef_request_t* aRequest, int aUserGesture,
+                                int aIsRedirect) {
+  int cancel = 0;
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && entry->mNavGate && aFrame && aRequest && !aIsRedirect &&
+      aFrame->is_main(aFrame)) {
+    NSString* url = FromUserFree(aRequest->get_url(aRequest));
+    NSString* scheme = [[NSURL URLWithString:url] scheme].lowercaseString;
+    if ([@[ @"http", @"https" ] containsObject:scheme ?: @""]) {
+      cancel = 1;
+      NotifyListener(entry->mId, @"vpnnavigate",
+                     ToJSON(@{@"url" : url, @"gesture" : @(aUserGesture != 0)}));
+    }
+  }
+  Rel(aRequest);
+  Rel(aFrame);
+  Rel(aBrowser);
+  return cancel;
+}
+
 int CEF_CALLBACK GetAuthCredentials(cef_request_handler_t*,
                                     cef_browser_t* aBrowser,
                                     const cef_string_t* aOrigin, int aProxy,
@@ -2620,6 +2785,7 @@ void InitHandlers() {
   gRequest.get_auth_credentials = GetAuthCredentials;
   gRequest.on_certificate_error = OnCertificateError;
   gRequest.on_render_process_terminated = OnRenderProcessTerminated;
+  gRequest.on_before_browse = OnBeforeBrowse;
 
   InitStatic(gJSDialog);
   gJSDialog.on_jsdialog = OnJSDialog;
@@ -4282,6 +4448,16 @@ bool IsNotifyPermission(NSString* aPermission) {
 }  // namespace
 
 NS_IMETHODIMP
+nsWhimsyChromium::SetNavigationGate(uint32_t aId, bool aGate) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  entry->mNavGate = aGate;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsWhimsyChromium::SetNotificationPermission(const nsAString& aDataStoreId,
                                             const nsAString& aOrigin,
                                             const nsAString& aPermission) {
@@ -4345,6 +4521,19 @@ nsWhimsyChromium::NotifyAction(uint32_t aId, const nsAString& aEpoch,
       return NS_ERROR_INVALID_ARG;
     }
     detail = @{@"k" : kind, @"id" : nid, @"type" : type};
+  } else if ([kind isEqualToString:@"n-list"]) {
+    // getNotifications(): the open notifications this origin's service
+    // worker registration showed, as Gecko keeps them.
+    NSArray* items = action[@"items"];
+    if (!nid || ![items isKindOfClass:[NSArray class]]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    for (id item in items) {
+      if (![item isKindOfClass:[NSDictionary class]]) {
+        return NS_ERROR_INVALID_ARG;
+      }
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"items" : items};
   } else {
     return NS_ERROR_INVALID_ARG;
   }

@@ -254,6 +254,7 @@ export const WhimsyEngineTabs = {
     tab.setAttribute(state.tabAttribute, "true");
     browser.setAttribute(state.tabAttribute, "true");
     this._sessionStates.set(browser.permanentKey, state);
+    this._adapterOf(state)?.onTabCreated?.(tab, state);
 
     // Expose the engine tab's live nsIURI through browser.currentURI so
     // WhimsySiteSettings, ZenSiteDataPanel, gURLBar, and ⌘K see the live site
@@ -900,9 +901,11 @@ export const WhimsyEngineTabs = {
         });
         break;
       // W32 Chromium UI: what only the adapter handles (media that can't
-      // play, Notification shim messages).
+      // play, Notification shim messages, and navigations held for the
+      // VPN question).
       case "mediaerror":
       case "notification":
+      case "vpnnavigate":
         try {
           this._adapterOf(state)?.onEngineEvent?.(tab, state, type, parseJSON(data));
         } catch (e) {
@@ -1108,6 +1111,13 @@ export const WhimsyEngineTabs = {
     if (!state || state.id || !svc || !tab.linkedPanel) {
       return;
     }
+    // W32 Chromium UI (V1): the adapter may ask first (Chromium, before
+    // the page comes back without the VPN); it resumes the tab itself
+    // once the answer is to continue.
+    const adapter = this._adapterOf(state);
+    if (adapter?.beforeResume && !adapter.beforeResume(tab, state)) {
+      return;
+    }
     const { win } = state;
     let id = 0;
     try {
@@ -1117,6 +1127,7 @@ export const WhimsyEngineTabs = {
       return;
     }
     state.id = id;
+    this._adapterOf(state)?.onTabCreated?.(tab, state);
     this._ignorePersonalWords(svc, id);
     if (!state.uriHooked) {
       this._hookURI(state);

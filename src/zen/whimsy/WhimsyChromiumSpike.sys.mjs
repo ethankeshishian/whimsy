@@ -286,7 +286,21 @@ export const WhimsyChromiumSpike = {
       lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data);
     } else if (type == "notification") {
       lazy.WhimsyChromiumNotifications.onMessage(tab, state, data);
+    } else if (type == "vpnnavigate") {
+      lazy.WhimsyChromiumPrompts.onGatedNavigation(tab, state, data).catch(e =>
+        console.error("WhimsyChromium: held navigation", e)
+      );
     }
+  },
+
+  // W32 Chromium UI (V1): the VPN question also covers a discarded tab
+  // coming back and the page's own navigations.
+  beforeResume(tab, state) {
+    return lazy.WhimsyChromiumPrompts.beforeResume(tab, state);
+  },
+
+  onTabCreated(tab, state) {
+    lazy.WhimsyChromiumPrompts.onTabCreated(tab, state);
   },
 
   onPageGone(tab, state) {

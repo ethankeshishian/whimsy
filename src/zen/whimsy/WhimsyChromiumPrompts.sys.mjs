@@ -11,6 +11,11 @@
 //   Settings, under VPN, changes it. "firefox" opens the page in Firefox
 //   and says so in a toast, each time.
 //
+//   The same question and saved answer cover the page's own navigations
+//   (CEF holds them while the answer isn't "continue"), a discarded tab
+//   coming back, and tabs already open when the VPN turns on or starts
+//   covering their space.
+//
 //   chromium-download-copy: the engine isn't downloaded yet. Firefox's own
 //   tab-modal prompt asks; the tab shows the progress (U20 A); a failure
 //   asks again in the same prompt with Try Again.
@@ -21,10 +26,16 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  IPPProxyManager: "moz-src:///toolkit/components/ipprotection/IPPProxyManager.sys.mjs",
+  IPProtectionService: "moz-src:///toolkit/components/ipprotection/IPProtectionService.sys.mjs",
   WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
+  WhimsyChromiumNotifications: "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs",
+  WhimsyChromiumSpike: "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs",
   WhimsyEngineTabs: "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs",
   WhimsyVPN: "resource:///modules/whimsy/WhimsyVPN.sys.mjs",
   WhimsyVPNScope: "resource:///modules/whimsy/WhimsyVPNScope.sys.mjs",
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
@@ -223,6 +234,218 @@ export const WhimsyChromiumPrompts = {
         } catch {}
       }
     };
+  },
+
+  // ---- V1: Chromium tabs that are already open ------------------------------
+
+  // Whether CEF holds this tab's own navigations (a link, a form, or a
+  // script) so they ask first.
+  _gateOn(tab) {
+    return featureOn(VPN_FEATURE) && this.vpnChoice != "continue" && this.vpnCoversTab(tab);
+  },
+
+  syncGate(tab, state) {
+    if (!state?.id) {
+      return;
+    }
+    try {
+      lazy.WhimsyChromiumSpike.spike?.setNavigationGate(state.id, this._gateOn(tab));
+    } catch (e) {
+      console.error("WhimsyChromiumPrompts: navigation gate", e);
+    }
+  },
+
+  *_chromiumTabs() {
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      for (const tab of win.gBrowser?.tabs ?? []) {
+        const state = lazy.WhimsyEngineTabs.stateOf(tab);
+        if (state?.engine == "chromium") {
+          yield [tab, state];
+        }
+      }
+    }
+  },
+
+  // WhimsyEngineTabs made (or brought back) the tab's CEF browser.
+  onTabCreated(tab, state) {
+    this.watch();
+    state.vpnCovered = featureOn(VPN_FEATURE) && this.vpnCoversTab(tab);
+    this.syncGate(tab, state);
+  },
+
+  _watching: false,
+
+  // The VPN, its spaces, and the saved answer: each change reaches every
+  // open Chromium tab.
+  watch() {
+    if (this._watching) {
+      return;
+    }
+    this._watching = true;
+    const update = () => {
+      try {
+        this._onCoverageChanged();
+      } catch (e) {
+        console.error("WhimsyChromiumPrompts: VPN coverage", e);
+      }
+    };
+    const prefs = [
+      VPN_PREF,
+      VPN_FEATURE,
+      "whimsy.feature.vpn",
+      "browser.ipProtection.enabled",
+      lazy.WhimsyVPNScope.PREF,
+      lazy.WhimsyVPNScope.FEATURE,
+    ];
+    for (const pref of prefs) {
+      Services.prefs.addObserver(pref, update);
+    }
+    for (const [target, name] of [
+      [lazy.IPPProxyManager, "IPPProxyManager:StateChanged"],
+      [lazy.IPProtectionService, "IPProtectionService:StateChanged"],
+    ]) {
+      try {
+        target.addEventListener(name, update);
+      } catch (e) {
+        console.error("WhimsyChromiumPrompts: VPN events", e);
+      }
+    }
+  },
+
+  // Runs synchronously from the pref observer, so an answer of "continue"
+  // turns the gates off before the load it allowed reaches CEF.
+  _onCoverageChanged() {
+    const choice = this.vpnChoice;
+    if (choice != "ask") {
+      // The same saved answer: every open question takes it.
+      for (const win of Services.wm.getEnumerator("navigator:browser")) {
+        for (const tab of win.gBrowser?.tabs ?? []) {
+          tab._whimsyChromiumAsk?.(choice);
+        }
+      }
+    }
+    for (const [tab, state] of this._chromiumTabs()) {
+      this.syncGate(tab, state);
+      if (!state.id) {
+        // Discarded: it asks when it comes back.
+        continue;
+      }
+      const covered = featureOn(VPN_FEATURE) && this.vpnCoversTab(tab);
+      const was = state.vpnCovered;
+      state.vpnCovered = covered;
+      if (covered && !was && choice != "continue") {
+        this._recheck(tab, state);
+      }
+    }
+  },
+
+  // The VPN started covering a tab that already shows a page: it asks (or
+  // follows the saved answer) as a new load would. No answer brings the
+  // page back.
+  async _recheck(tab, state) {
+    if (tab._whimsyChromiumAsk) {
+      return;
+    }
+    let uri = null;
+    try {
+      uri = Services.io.newURI(state.url);
+    } catch {
+      return;
+    }
+    const vpn = await this.vpnGate(tab, uri, { state });
+    if (vpn == "firefox" && tab.isConnected && lazy.WhimsyEngineTabs.stateOf(tab) == state) {
+      await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", { url: state.url });
+    }
+  },
+
+  // CEF held a navigation the page made itself ("vpnnavigate").
+  async onGatedNavigation(tab, state, info) {
+    let uri = null;
+    try {
+      uri = Services.io.newURI(String(info?.url ?? ""));
+    } catch {
+      return;
+    }
+    if (!isNetworkURI(uri)) {
+      return;
+    }
+    const vpn = await this.vpnGate(tab, uri, { state });
+    if (!tab.isConnected || lazy.WhimsyEngineTabs.stateOf(tab) != state) {
+      return;
+    }
+    if (vpn == "continue") {
+      // The gate is off by now (the answer is saved, or the VPN stopped
+      // covering the tab), so this load goes straight to CEF.
+      await lazy.WhimsyEngineTabs.loadURLInTab(tab, uri.spec, { waitForLoad: false });
+    } else if (vpn == "firefox") {
+      await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", { url: uri.spec });
+    }
+  },
+
+  // WhimsyEngineTabs._resumeTab: true resumes the discarded tab now; false
+  // means the tab asks first and resumes itself (or goes to Firefox).
+  beforeResume(tab, state) {
+    if (state.vpnResumeAllowed) {
+      state.vpnResumeAllowed = false;
+      return true;
+    }
+    let uri = null;
+    try {
+      uri = Services.io.newURI(state.url);
+    } catch {
+      return true;
+    }
+    if (!featureOn(VPN_FEATURE) || !isNetworkURI(uri) || !this.vpnCoversTab(tab)) {
+      return true;
+    }
+    const choice = this.vpnChoice;
+    if (choice == "continue") {
+      return true;
+    }
+    if (choice == "ask" && tab._whimsyChromiumAsk) {
+      // Already asking for this tab.
+      return false;
+    }
+    this.vpnGate(tab, uri, { state }).then(
+      async vpn => {
+        if (!tab.isConnected || lazy.WhimsyEngineTabs.stateOf(tab) != state || state.id) {
+          return;
+        }
+        if (vpn == "continue") {
+          state.vpnResumeAllowed = true;
+          lazy.WhimsyChromiumNotifications.seed(tab, uri);
+          lazy.WhimsyEngineTabs._resumeTab(tab);
+          state.vpnResumeAllowed = false;
+        } else if (vpn == "firefox") {
+          // SessionStore first restores the discarded tab's parked page;
+          // the Firefox load goes after it.
+          await this._restored(tab);
+          if (tab.isConnected && lazy.WhimsyEngineTabs.stateOf(tab) == state && !state.id) {
+            await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", { url: state.url });
+          }
+        }
+      },
+      e => console.error("WhimsyChromiumPrompts: resume", e)
+    );
+    return false;
+  },
+
+  _restored(tab) {
+    return new Promise(resolve => {
+      let timer = null;
+      const done = () => {
+        tab.removeEventListener("SSTabRestored", done);
+        lazy.clearTimeout(timer);
+        // After the rest of this tab's selection.
+        lazy.setTimeout(resolve, 0);
+      };
+      if (!tab.hasAttribute("pending")) {
+        done();
+        return;
+      }
+      tab.addEventListener("SSTabRestored", done);
+      timer = lazy.setTimeout(done, 3000);
+    });
   },
 
   // ---- the engine download ----------------------------------------------------

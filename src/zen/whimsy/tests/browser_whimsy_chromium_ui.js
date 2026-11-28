@@ -78,6 +78,13 @@ function startLocalServer() {
   const port = srv.port;
   const connections = [];
   const respond = path => {
+    if (path.startsWith("/sw.js")) {
+      return {
+        type: "text/javascript",
+        body: "self.addEventListener('install', () => self.skipWaiting());\n" +
+          "self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));\n",
+      };
+    }
     if (path.startsWith("/clip.mp4")) {
       return { type: "video/mp4", body: NOT_A_VIDEO };
     }
@@ -526,6 +533,200 @@ add_task(async function test_vpn_not_covered_asks_nothing() {
   }
 });
 
+// The page's own navigations (a link, a form, or a script): CEF holds them
+// while the answer isn't "continue", and the same question asks.
+add_task(async function test_vpn_page_navigation_asks() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "continue");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  let tab;
+  try {
+    tab = await openChromiumTab();
+    const state = WhimsyEngineTabs.stateOf(tab);
+    Assert.ok(!vpnCard(tab), "answered Continue: nothing asks");
+
+    // The answer is cleared (Settings back to Ask): the page's next
+    // navigation asks.
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    await evalIn(tab, "location.href = '/two'; 'went'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "the page's own navigation asks");
+    Assert.equal(state.title, "UI One", "and Chromium stays on the page");
+    await TestUtils.waitForCondition(
+      () => vpnCard(tab).contains(document.activeElement),
+      "the question has focus"
+    );
+    EventUtils.synthesizeKey("KEY_Escape");
+    await TestUtils.waitForCondition(() => !vpnCard(tab), "Esc closes the question");
+    Assert.equal(
+      await evalIn(tab, "document.title"),
+      "UI One",
+      "no answer keeps the page it was on"
+    );
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "ask", "and the answer stays unset");
+
+    // Continue: the navigation goes on in Chromium.
+    await evalIn(tab, "location.href = '/two'; 'went'");
+    await TestUtils.waitForCondition(() => vpnCard(tab), "it asks again");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(
+      () => state.title == "UI Two" && !state.loading,
+      "Continue lets the navigation through"
+    );
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "continue", "and keeps the answer");
+    await evalIn(tab, "location.href = '/one'; 'went'");
+    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "later ones go straight through");
+    Assert.ok(!vpnCard(tab), "with no question");
+
+    // Firefox: the page's navigation opens in Firefox, with the toast.
+    Services.prefs.setStringPref(VPN_PREF, "firefox");
+    const url = gServer.url("/two");
+    const loaded = BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+    await evalIn(tab, "location.href = '/two'; 'went'");
+    await loaded;
+    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "the tab went to Firefox");
+    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "on the page it was going to");
+    Assert.ok(!vpnCard(tab), "without asking");
+    await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length == 1, "and the toast says so");
+  } finally {
+    restore();
+    closeToasts();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+  }
+});
+
+// A discarded Chromium tab that comes back asks before its page reloads.
+add_task(async function test_vpn_discarded_tab_asks_on_resume() {
+  if (!requireChromium()) {
+    return;
+  }
+  Services.prefs.setStringPref(VPN_PREF, "continue");
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => true);
+  let tab, other;
+  const discard = async () => {
+    gBrowser.selectedTab = other;
+    const discarded = BrowserTestUtils.waitForEvent(tab, "TabBrowserDiscarded");
+    gBrowser.discardBrowser(tab, true);
+    await discarded;
+  };
+  try {
+    tab = await openChromiumTab();
+    const state = WhimsyEngineTabs.stateOf(tab);
+    other = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+    await discard();
+    Assert.equal(state.id, 0, "the tab is discarded");
+
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    gBrowser.selectedTab = tab;
+    await TestUtils.waitForCondition(() => vpnCard(tab), "coming back asks");
+    await timeout(300);
+    Assert.equal(state.id, 0, "and nothing loads in Chromium while it asks");
+    vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(
+      () => state.id && state.title == "UI One" && !state.loading,
+      "Continue brings the page back in Chromium"
+    );
+    Assert.ok(!vpnCard(tab), "and the question goes");
+
+    // Answered Firefox: the next time it comes back, it does in Firefox.
+    await discard();
+    Services.prefs.setStringPref(VPN_PREF, "firefox");
+    const url = gServer.url("/one");
+    gBrowser.selectedTab = tab;
+    await TestUtils.waitForCondition(
+      () => !WhimsyEngineTabs.stateOf(tab) && tab.linkedBrowser.currentURI.spec == url,
+      "the discarded tab comes back in Firefox"
+    );
+    Assert.ok(!vpnCard(tab), "without asking");
+    await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length == 1, "and the toast says so");
+  } finally {
+    restore();
+    closeToasts();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(tab);
+    await removeTab(other);
+  }
+});
+
+// Chromium tabs already open when the VPN turns on (or starts covering
+// their space) ask then, with the same card and the same answer.
+add_task(async function test_vpn_turns_on_with_tabs_open() {
+  if (!requireChromium()) {
+    return;
+  }
+  const { IPPProxyManager } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/ipprotection/IPPProxyManager.sys.mjs"
+  );
+  const { WhimsyVPNScope } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyVPNScope.sys.mjs"
+  );
+  let covered = false;
+  const restore = stub(WhimsyChromiumPrompts, "vpnCoversTab", () => covered);
+  const vpnChanged = () =>
+    IPPProxyManager.dispatchEvent(new CustomEvent("IPPProxyManager:StateChanged"));
+  Services.prefs.setStringPref(VPN_PREF, "ask");
+  let first, second;
+  try {
+    first = await openChromiumTab();
+    second = await openChromiumTab("/two", "UI Two");
+    Assert.ok(!vpnCard(first) && !vpnCard(second), "with the VPN off, nothing asks");
+
+    // The VPN turns on: both tabs ask, and the page hides while they do.
+    covered = true;
+    vpnChanged();
+    await TestUtils.waitForCondition(() => vpnCard(first) && vpnCard(second), "each open Chromium tab asks");
+    Assert.equal(WhimsyEngineTabs.stateOf(second).geckoPage, "held", "its page is hidden while it asks");
+    // One answer is the answer for every tab.
+    vpnCard(second).querySelector("#whimsy-chromium-vpn-continue").click();
+    await TestUtils.waitForCondition(() => !vpnCard(first) && !vpnCard(second), "one answer closes both");
+    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "continue", "and is kept");
+    Assert.equal(WhimsyEngineTabs.stateOf(second).geckoPage, null, "the page shows again");
+    Assert.equal(await evalIn(second, "document.title"), "UI Two", "the page it was on");
+    Assert.equal(await evalIn(first, "document.title"), "UI One", "in both tabs");
+
+    // No answer brings the page back.
+    Services.prefs.setStringPref(VPN_PREF, "ask");
+    covered = false;
+    vpnChanged();
+    covered = true;
+    vpnChanged();
+    await TestUtils.waitForCondition(() => vpnCard(second), "turning on again asks again");
+    await TestUtils.waitForCondition(
+      () => vpnCard(second).contains(document.activeElement),
+      "the question has focus"
+    );
+    EventUtils.synthesizeKey("KEY_Escape");
+    await TestUtils.waitForCondition(() => !vpnCard(second), "Esc closes the question");
+    Assert.equal(WhimsyEngineTabs.stateOf(second).geckoPage, null, "and the page comes back");
+    Assert.ok(WhimsyEngineTabs.stateOf(second), "still in Chromium");
+    first._whimsyChromiumAsk?.("cancel");
+
+    // A space starts being covered, with the answer Firefox: the tab
+    // goes to Firefox with the toast, and asks nothing.
+    Services.prefs.setStringPref(VPN_PREF, "firefox");
+    covered = false;
+    vpnChanged();
+    covered = true;
+    const url = gServer.url("/two");
+    const loaded = BrowserTestUtils.browserLoaded(second.linkedBrowser, false, url);
+    await SpecialPowers.pushPrefEnv({ set: [[WhimsyVPNScope.PREF, String(second.userContextId || 0)]] });
+    await loaded;
+    Assert.ok(!WhimsyEngineTabs.stateOf(second), "the tab went to Firefox");
+    Assert.equal(second.linkedBrowser.currentURI.spec, url, "with its page");
+    Assert.ok(!vpnCard(second), "without asking");
+    await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length >= 1, "and the toast says so");
+    await SpecialPowers.popPrefEnv();
+  } finally {
+    restore();
+    closeToasts();
+    Services.prefs.clearUserPref(VPN_PREF);
+    await removeTab(first);
+    await removeTab(second);
+  }
+});
+
 add_task(async function test_vpn_setting_row() {
   Services.prefs.setStringPref(VPN_PREF, "firefox");
   await BrowserTestUtils.withNewTab("about:preferences#privacy", async browser => {
@@ -808,6 +1009,89 @@ add_task(async function test_notifications_need_a_click_to_ask() {
     );
   } finally {
     await SpecialPowers.popPrefEnv();
+    await removeTab(tab);
+  }
+});
+
+// A service worker registration's notifications: showNotification,
+// getNotifications, and close, through Firefox's alerts. They outlive
+// the page.
+add_task(async function test_notifications_from_service_worker() {
+  if (!requireChromium()) {
+    return;
+  }
+  const fake = fakeAlerts();
+  WhimsyChromiumNotifications.alertsService = fake;
+  const probe = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  const principal = principalOf(probe);
+  BrowserTestUtils.removeTab(probe);
+  SitePermissions.setForPrincipal(principal, "desktop-notification", SitePermissions.ALLOW);
+  const tab = await openChromiumTab();
+  const state = WhimsyEngineTabs.stateOf(tab);
+  const ready =
+    "navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)" +
+    ".then(r => { window.__reg = r; return 'ready'; })";
+  const list = filter =>
+    `window.__reg.getNotifications(${filter || ""}).then(l => l.map(n => n.title + ':' + n.tag + ':' + JSON.stringify(n.data)).join('|'))`;
+  try {
+    Assert.equal(await evalIn(tab, ready, 15000), "ready", "the page has an active service worker");
+    Assert.equal(
+      await evalIn(
+        tab,
+        "window.__reg.showNotification('Hello', { body: 'From the worker', tag: 'one', data: { a: 1 } }).then(v => String(v))"
+      ),
+      "undefined",
+      "showNotification resolves"
+    );
+    Assert.equal(fake.shown.length, 1, "Firefox's alerts show it");
+    Assert.equal(fake.shown[0].title, "Hello", "its title");
+    Assert.equal(fake.shown[0].text, "From the worker", "its body");
+    Assert.equal(fake.shown[0].principal.origin, principal.origin, "for the page's origin");
+    await evalIn(tab, "window.__reg.showNotification('Bye', { tag: 'two' }).then(() => 'shown')");
+    Assert.equal(fake.shown.length, 2, "a second one shows");
+
+    Assert.equal(await evalIn(tab, list()), 'Hello:one:{"a":1}|Bye:two:null', "getNotifications lists both, with data");
+    Assert.equal(await evalIn(tab, list("{ tag: 'two' }")), "Bye:two:null", "and filters by tag");
+
+    // close() on a listed one closes Firefox's alert.
+    Assert.equal(
+      await evalIn(tab, "window.__reg.getNotifications({ tag: 'one' }).then(l => { l[0].close(); return 'closed'; })"),
+      "closed",
+      "close() on a listed notification"
+    );
+    await TestUtils.waitForCondition(() => fake.closed.includes(fake.shown[0].name), "closes the alert");
+    Assert.equal(await evalIn(tab, list()), "Bye:two:null", "and it's off the list");
+
+    // They outlive the page: a new document still lists them, and a click
+    // finds the site's tab.
+    await WhimsyEngineTabs.loadURLInTab(tab, gServer.url("/two"));
+    await TestUtils.waitForCondition(() => state.title == "UI Two" && !state.loading, "a new page");
+    Assert.equal(await evalIn(tab, ready, 15000), "ready", "the worker is still there");
+    Assert.equal(await evalIn(tab, list()), "Bye:two:null", "the notification stayed");
+    Assert.ok(!fake.closed.includes(fake.shown[1].name), "the page going didn't close it");
+    const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+    fake.fire(fake.shown[1].name, "alertclickcallback");
+    Assert.equal(gBrowser.selectedTab, tab, "a click selects the site's tab");
+    BrowserTestUtils.removeTab(other);
+    fake.fire(fake.shown[1].name, "alertfinished");
+    Assert.equal(await evalIn(tab, list()), "", "a dismissed one is off the list");
+
+    // Blocked: showNotification rejects, as Firefox's does.
+    SitePermissions.setForPrincipal(principal, "desktop-notification", SitePermissions.BLOCK);
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "Notification.permission")) == "denied",
+      "the block reaches the page"
+    );
+    Assert.equal(
+      await evalIn(tab, "window.__reg.showNotification('No').then(() => 'shown', e => e.name)"),
+      "TypeError",
+      "a blocked page's showNotification rejects"
+    );
+    Assert.equal(fake.shown.length, 2, "and shows nothing");
+  } finally {
+    await evalIn(tab, "window.__reg ? window.__reg.unregister().then(() => 'gone') : 'none'");
+    WhimsyChromiumNotifications.alertsService = null;
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
     await removeTab(tab);
   }
 });
