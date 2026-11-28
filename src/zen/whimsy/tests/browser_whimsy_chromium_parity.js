@@ -281,6 +281,37 @@ function requireChromium() {
   return true;
 }
 
+// A task that closes, even when it fails, the tabs it opened and the
+// menu it left open: a failure stays in its own task instead of leaving
+// tabs (and a Chromium browser each) for the end-of-file check and the
+// tasks after it.
+function add_parity_task(fn) {
+  const wrapped = async () => {
+    const tabsBefore = new Set(gBrowser.tabs);
+    const selectedBefore = gBrowser.selectedTab;
+    try {
+      await fn();
+    } finally {
+      const menu = document.getElementById("contentAreaContextMenu");
+      if (menu && (menu.state == "open" || menu.state == "showing")) {
+        const hidden = BrowserTestUtils.waitForEvent(menu, "popuphidden");
+        menu.hidePopup();
+        await hidden;
+      }
+      if (tabsBefore.has(selectedBefore) && selectedBefore.isConnected) {
+        gBrowser.selectedTab = selectedBefore;
+      }
+      for (const tab of [...gBrowser.tabs]) {
+        if (!tabsBefore.has(tab)) {
+          BrowserTestUtils.removeTab(tab);
+        }
+      }
+    }
+  };
+  Object.defineProperty(wrapped, "name", { value: fn.name });
+  add_task(wrapped);
+}
+
 // A selected Chromium tab on aPath, loaded.
 async function openChromiumTab(path = "/one", title = "Parity One") {
   const tab = await BrowserTestUtils.openNewForegroundTab(
@@ -412,7 +443,7 @@ async function activate(popup, id) {
 // ---------------------------------------------------------------------------
 // Discards
 
-add_task(async function test_discard_frees_browser_and_restores_by_url() {
+add_parity_task(async function test_discard_frees_browser_and_restores_by_url() {
   if (!requireChromium()) {
     return;
   }
@@ -472,7 +503,7 @@ add_task(async function test_discard_frees_browser_and_restores_by_url() {
 // ---------------------------------------------------------------------------
 // The tab unloader
 
-add_task(async function test_unloader_sees_chromium_sound() {
+add_parity_task(async function test_unloader_sees_chromium_sound() {
   if (!requireChromium()) {
     return;
   }
@@ -519,7 +550,7 @@ add_task(async function test_unloader_sees_chromium_sound() {
 // ---------------------------------------------------------------------------
 // Crashes
 
-add_task(async function test_crash_shows_tabcrashed_and_restores() {
+add_parity_task(async function test_crash_shows_tabcrashed_and_restores() {
   if (!requireChromium()) {
     return;
   }
@@ -588,7 +619,7 @@ add_task(async function test_crash_shows_tabcrashed_and_restores() {
 // ---------------------------------------------------------------------------
 // The context menu
 
-add_task(async function test_right_click_shows_geckos_context_menu() {
+add_parity_task(async function test_right_click_shows_geckos_context_menu() {
   if (!requireChromium()) {
     return;
   }
@@ -776,20 +807,35 @@ async function saveThroughMenu(popup, rowId, leaf) {
         `${rowId} saved through the engine`
       );
     } catch (e) {
-      // Where it stopped: Firefox's downloads, and what Chromium said.
-      info(
-        `Downloads: ${JSON.stringify(
-          added.map(d => ({
-            path: d.target.path,
-            stopped: d.stopped,
-            succeeded: d.succeeded,
-            error: d.error?.message,
-            bytes: d.currentBytes,
-          }))
-        )}; wanted ${target}`
+      // Where it stopped, in the failure itself (the harness prints only
+      // that): Firefox's downloads, what the folder holds (a .crdownload or
+      // the final name, and how much of it), and the last of what Chromium
+      // said.
+      let files = [];
+      try {
+        for (const path of await IOUtils.getChildren(dir)) {
+          const info = await IOUtils.stat(path).catch(() => null);
+          files.push(`${PathUtils.filename(path)}:${info?.size ?? "?"}`);
+        }
+      } catch (x) {
+        files = [`unreadable: ${x}`];
+      }
+      const downloads = added.map(d => ({
+        path: d.target.path == target ? "<target>" : d.target.path,
+        stopped: d.stopped,
+        succeeded: d.succeeded,
+        error: d.error?.message,
+        bytes: d.currentBytes,
+      }));
+      const log = (stats().downloadLog || []).slice(-6).map(l => {
+        const { fullPath, ...rest } = l;
+        return fullPath == target ? { ...rest, fullPath: "<target>" } : l;
+      });
+      throw new Error(
+        `${e?.message ?? e} [folder ${JSON.stringify(files)}; downloads ${JSON.stringify(
+          downloads
+        )}; Chromium ${JSON.stringify(log)}]`
       );
-      info(`Chromium's download log: ${JSON.stringify(stats().downloadLog)}`);
-      throw e;
     }
     const download = added.find(d => d.target.path == target);
     Assert.ok(download.succeeded, `${rowId}'s download succeeded`);
@@ -814,7 +860,7 @@ function isPNG(bytes) {
   );
 }
 
-add_task(async function test_save_and_copy_use_the_engines_cookies() {
+add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
   if (!requireChromium()) {
     return;
   }
@@ -840,7 +886,7 @@ add_task(async function test_save_and_copy_use_the_engines_cookies() {
   BrowserTestUtils.removeTab(tab);
 });
 
-add_task(async function test_frame_canvas_and_password_rows() {
+add_parity_task(async function test_frame_canvas_and_password_rows() {
   if (!requireChromium()) {
     return;
   }
@@ -901,10 +947,13 @@ add_task(async function test_frame_canvas_and_password_rows() {
   Assert.ok(gContextMenu.onCanvas, "The menu knows a canvas was clicked");
   Assert.ok(visible("context-copyimage-contents"), "Copy Image shows for a canvas");
   SpecialPowers.clipboardCopyString("not an image");
+  const canvasFrame = stats().lastContextFrame;
   await activate(popup, "context-copyimage-contents");
   await TestUtils.waitForCondition(
     clipboardHasImage,
-    "Copy Image copied the canvas"
+    // Which frame the right-click named (CEF's, and the one matching the
+    // menu's frame address), should the copy read the wrong document.
+    `Copy Image copied the canvas (frame ${JSON.stringify(canvasFrame)})`
   );
   popup = await rightClickAt(`fr.getElementById("cv")`, tab);
   const opened = BrowserTestUtils.waitForNewTab(gBrowser, url =>
@@ -941,7 +990,7 @@ add_task(async function test_frame_canvas_and_password_rows() {
   BrowserTestUtils.removeTab(tab);
 });
 
-add_task(async function test_spell_languages_follow_the_menu() {
+add_parity_task(async function test_spell_languages_follow_the_menu() {
   if (!requireChromium()) {
     return;
   }
@@ -980,7 +1029,7 @@ add_task(async function test_spell_languages_follow_the_menu() {
   BrowserTestUtils.removeTab(tab);
 });
 
-add_task(async function test_web_audio_and_frame_sound() {
+add_parity_task(async function test_web_audio_and_frame_sound() {
   if (!requireChromium()) {
     return;
   }
@@ -1020,17 +1069,23 @@ add_task(async function test_web_audio_and_frame_sound() {
   BrowserTestUtils.removeTab(tab);
 });
 
-add_task(async function test_activity_names_the_renderer_process() {
+add_parity_task(async function test_activity_names_the_renderer_process() {
   if (!requireChromium()) {
     return;
   }
   const tab = await openChromiumTab();
   const state = WhimsyEngineTabs.stateOf(tab);
   let activity = null;
-  await TestUtils.waitForCondition(() => {
-    activity = JSON.parse(svc().tabActivity(state.id));
-    return activity.pid > 0;
-  }, "The tab names its content process");
+  try {
+    await TestUtils.waitForCondition(() => {
+      activity = JSON.parse(svc().tabActivity(state.id));
+      return activity.pid > 0;
+    }, "The tab names its content process");
+  } catch (e) {
+    // Which of the two sources (the frame's child id, the task manager's
+    // memory) failed to name it.
+    throw new Error(`${e?.message ?? e} (${JSON.stringify(activity?.why)})`);
+  }
   Assert.ok(activity.footprint > 0, "and that process's memory footprint");
   const proc = await Subprocess.call({
     command: "/bin/ps",
@@ -1082,7 +1137,7 @@ const fieldValues = tab =>
     "JSON.stringify([document.getElementById('u').value, document.getElementById('p').value])"
   ).then(JSON.parse);
 
-add_task(async function test_login_fill_uses_saved_logins_on_its_origin_only() {
+add_parity_task(async function test_login_fill_uses_saved_logins_on_its_origin_only() {
   if (!requireChromium()) {
     return;
   }
@@ -1230,7 +1285,7 @@ add_task(async function test_login_fill_uses_saved_logins_on_its_origin_only() {
   }
 });
 
-add_task(async function test_login_submit_offers_to_save() {
+add_parity_task(async function test_login_submit_offers_to_save() {
   if (!requireChromium()) {
     return;
   }
