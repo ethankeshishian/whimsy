@@ -80,6 +80,9 @@ const PROVIDER_NAMES = {
   ollama: "Ollama",
   openai: "ChatGPT",
   gemini: "Gemini",
+  lmstudio: "LM Studio",
+  openrouter: "OpenRouter",
+  custom: "Custom server",
   test: "Test",
 };
 

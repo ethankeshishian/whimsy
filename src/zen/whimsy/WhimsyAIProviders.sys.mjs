@@ -14,6 +14,13 @@
 //   - "openai": OpenAI's Responses API with the person's own API key, or the
 //               ChatGPT plan.
 //   - "gemini": Google's Gemini API with the person's own API key.
+//   - "lmstudio", "openrouter", "custom" (W32 ask-4): OpenAI-compatible
+//               Chat Completions servers. LM Studio is a local server and
+//               only ever talks to this Mac unless a hidden pref says
+//               otherwise; OpenRouter takes the person's own API key; a
+//               custom endpoint is any address the person types (with an
+//               optional key), so it counts as cloud. Model lists and
+//               answers from these servers are untrusted data.
 // W23: every connected provider is in one order (whimsy.ai.order), each
 // with its own switch (whimsy.ai.off); WhimsyAIRouter tries them in order,
 // skips what can't do the task, and hands off on quota with a note. The AI
@@ -45,6 +52,25 @@ const OLLAMA_ENDPOINT_PREF = "whimsy.ai.ollama.endpoint";
 const OLLAMA_MODEL_PREF = "whimsy.ai.ollama.model";
 const OPENAI_MODEL_PREF = "whimsy.ai.openai.model";
 const GEMINI_MODEL_PREF = "whimsy.ai.gemini.model";
+const LMSTUDIO_ENDPOINT_PREF = "whimsy.ai.lmstudio.endpoint";
+const LMSTUDIO_MODEL_PREF = "whimsy.ai.lmstudio.model";
+// Hidden: LM Studio is loopback-only unless this is set in about:config.
+const LMSTUDIO_REMOTE_PREF = "whimsy.ai.lmstudio.allow-remote";
+const OPENROUTER_MODEL_PREF = "whimsy.ai.openrouter.model";
+const CUSTOM_ENDPOINT_PREF = "whimsy.ai.custom.endpoint";
+const CUSTOM_MODEL_PREF = "whimsy.ai.custom.model";
+const DEFAULT_LMSTUDIO_ENDPOINT = "http://127.0.0.1:1234/v1";
+// OpenRouter's own router, picked first when the key can use it.
+const OPENROUTER_DEFAULT_MODEL = "openrouter/auto";
+// The most model ids kept from one server's list, and the longest id.
+const MAX_LISTED_MODELS = 500;
+const MAX_MODEL_ID = 200;
+// The longest /models answer read (OpenRouter's whole list is a few MB).
+const MAX_MODEL_LIST_CHARS = 16 * 1024 * 1024;
+// Tool calls a Chat Completions answer may make in one round, and the
+// longest arguments kept for one.
+const MAX_TOOL_CALLS = 32;
+const MAX_TOOL_ARGUMENTS = 1024 * 1024;
 // W10-28: Settings → AI's Enable AI (WhimsyAI.PREF).
 const AI_ENABLED_PREF = "whimsy.ai.enabled";
 // W23: set once the first connection has turned AI on, so a later
@@ -69,24 +95,36 @@ const USAGE_URLS = {
   claude: "https://platform.claude.com/usage",
   openai: "https://platform.openai.com/usage",
   gemini: "https://aistudio.google.com/usage",
+  openrouter: "https://openrouter.ai/activity",
 };
 
-export const PROVIDERS = ["apple", "claude", "ollama", "openai", "gemini"];
-// The providers that send text off the computer.
-export const CLOUD_PROVIDERS = ["claude", "openai", "gemini"];
+export const PROVIDERS = ["apple", "claude", "ollama", "openai", "gemini", "lmstudio", "openrouter", "custom"];
+// The providers that send text off the computer. A custom endpoint can be
+// anywhere, so it always counts.
+export const CLOUD_PROVIDERS = ["claude", "openai", "gemini", "openrouter", "custom"];
 // The providers whose API key Whimsy keeps (whimsy-ai-keys.json, one field
-// each, encrypted with OSKeyStore).
-export const KEY_PROVIDERS = ["claude", "openai", "gemini"];
+// each, encrypted with OSKeyStore). A custom endpoint's key is optional.
+export const KEY_PROVIDERS = ["claude", "openai", "gemini", "openrouter", "custom"];
+// The providers that speak OpenAI's Chat Completions API (W32 ask-4).
+export const COMPATIBLE_PROVIDERS = ["lmstudio", "openrouter", "custom"];
 const DEFAULT_PROVIDER = "apple";
 // Settings → AI's list of every provider, and the order an old profile's
 // connections are seeded in (whimsy.ai.order has the real order).
-export const ACCOUNT_ORDER = ["apple", "claude", "openai", "gemini", "ollama"];
+export const ACCOUNT_ORDER = ["apple", "claude", "openai", "gemini", "openrouter", "ollama", "lmstudio", "custom"];
 // Providers with a subscription path (L7b registers each one's plan).
 export const PLAN_PROVIDERS = ["openai", "claude"];
 const PLAN_GATES = { openai: "whimsy.feature.ai-openai-plan", claude: "whimsy.feature.ai-claude-plan" };
 // How a plan-capable provider is connected: "plan" or "key".
 const authPref = provider => `whimsy.ai.${provider}.auth`;
-const MODEL_PREFS = { claude: CLAUDE_MODEL_PREF, openai: OPENAI_MODEL_PREF, gemini: GEMINI_MODEL_PREF, ollama: OLLAMA_MODEL_PREF };
+const MODEL_PREFS = {
+  claude: CLAUDE_MODEL_PREF,
+  openai: OPENAI_MODEL_PREF,
+  gemini: GEMINI_MODEL_PREF,
+  ollama: OLLAMA_MODEL_PREF,
+  lmstudio: LMSTUDIO_MODEL_PREF,
+  openrouter: OPENROUTER_MODEL_PREF,
+  custom: CUSTOM_MODEL_PREF,
+};
 // Ids of models that don't write text (embeddings, speech, images, ...).
 const NOT_TEXT_MODEL = /embed|tts|whisper|dall-e|moderation|image|audio|realtime|transcribe|search|computer-use|davinci|babbage|aqa/i;
 // Latest Claude (user: "Default model: latest Claude").
@@ -102,6 +140,7 @@ export const ENDPOINTS = {
   claude: "https://api.anthropic.com/v1",
   openai: "https://api.openai.com/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta",
+  openrouter: "https://openrouter.ai/api/v1",
 };
 const KEY_FILE = "whimsy-ai-keys.json";
 // How long a request may go without a word (streams reset it).
@@ -109,7 +148,7 @@ export const REQUEST_TIMEOUT_MS = 90 * 1000;
 
 // Apple's on-device model has a 4,096-token window shared by the prompt and
 // the answer, so its inputs are cut much shorter than the others'.
-const MAX_INPUT_CHARS = { apple: 7000, claude: 60000, ollama: 24000, openai: 60000, gemini: 60000, test: 60000 };
+const MAX_INPUT_CHARS = { apple: 7000, claude: 60000, ollama: 24000, openai: 60000, gemini: 60000, lmstudio: 24000, openrouter: 60000, custom: 24000, test: 60000 };
 
 // Bump when the Swift source changes so a stale helper is rebuilt.
 // 2 (W10-07): helpers built before were quarantined, and macOS remembers
@@ -483,6 +522,21 @@ export const WhimsyAIProviders = {
           streaming: true,
         };
       }
+      case "lmstudio":
+      case "openrouter":
+      case "custom": {
+        // What a model can do is only known from OpenRouter's model list;
+        // LM Studio and custom servers get text only.
+        const can = this._compatibleDetails.get(`${id}:${name}`);
+        return {
+          ...base,
+          images: !!can?.images,
+          thinking: can?.thinking ? [...THINKING_LEVELS] : null,
+          tools: !!can?.tools,
+          streaming: true,
+          onDevice: id == "lmstudio" ? isLoopback(this.lmstudioEndpoint) : false,
+        };
+      }
       case "gemini":
         return {
           ...base,
@@ -501,6 +555,9 @@ export const WhimsyAIProviders = {
 
   // Ollama model names to their capability labels, from /api/show.
   _ollamaDetails: new Map(),
+  // "<provider>:<model id>" to { images, tools, thinking }, from OpenRouter's
+  // model list (lower-cased ids, like _ollamaDetails).
+  _compatibleDetails: new Map(),
   // Whether Claude Code streams (null: not probed yet).
   _claudePlanStreams: null,
 
@@ -528,6 +585,13 @@ export const WhimsyAIProviders = {
       } catch {
         this._ollamaDetails.delete(model.toLowerCase());
       }
+    } else if (id == "openrouter") {
+      if (!this.modelOf("openrouter")) {
+        return;
+      }
+      try {
+        await this._compatibleList("openrouter");
+      } catch {}
     } else if (this.providerId(id) == "claude" && this._usesPlan(id)) {
       try {
         this._claudePlanStreams = !!(await this.planFor(id).supportsStreamJson?.());
@@ -655,7 +719,8 @@ export const WhimsyAIProviders = {
   // Whether text leaves the computer with the current provider. Automatic
   // features (tab titles, search-page previews) skip private tabs then.
   get isCloud() {
-    return CLOUD_PROVIDERS.includes(this.providerId(this.provider));
+    const id = this.providerId(this.provider);
+    return CLOUD_PROVIDERS.includes(id) || (id == "lmstudio" && !isLoopback(this.lmstudioEndpoint));
   },
 
   get maxInputChars() {
@@ -786,7 +851,7 @@ export const WhimsyAIProviders = {
     if (!this._seeded) {
       this._seeded = true;
       this.seedOrder()
-        .then(() => Promise.all(["ollama", "claude"].filter(id => this.order.includes(id)).map(id => this.refreshCapabilities(id))))
+        .then(() => Promise.all(["ollama", "claude", "openrouter"].filter(id => this.order.includes(id)).map(id => this.refreshCapabilities(id))))
         .catch(e => console.error("Whimsy AI: the provider order", e));
     }
     const { WhimsyCommands } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCommands.sys.mjs");
@@ -837,6 +902,15 @@ export const WhimsyAIProviders = {
         return (await IOUtils.exists(this._helperPath)) ? { method: "local" } : null;
       case "ollama":
         return Services.prefs.getStringPref(OLLAMA_MODEL_PREF, "") ? { method: "local" } : null;
+      case "lmstudio":
+        if (!Services.prefs.getStringPref(LMSTUDIO_MODEL_PREF, "")) {
+          return null;
+        }
+        return isLoopback(this.lmstudioEndpoint) ? { method: "local" } : { method: "endpoint", host: hostOf(this.lmstudioEndpoint) };
+      case "custom":
+        return this.customEndpoint && Services.prefs.getStringPref(CUSTOM_MODEL_PREF, "")
+          ? { method: "endpoint", host: hostOf(this.customEndpoint), key: await this.hasKey("custom") }
+          : null;
       default:
         return KEY_PROVIDERS.includes(provider) && (await this.hasKey(provider)) ? { method: "key" } : null;
     }
@@ -881,7 +955,7 @@ export const WhimsyAIProviders = {
       Services.prefs.setStringPref(authPref(provider), "key");
     }
     if (provider != "claude" && models.length && !Services.prefs.getStringPref(MODEL_PREFS[provider], "")) {
-      Services.prefs.setStringPref(MODEL_PREFS[provider], models[0]);
+      Services.prefs.setStringPref(MODEL_PREFS[provider], provider == "openrouter" && models.includes(OPENROUTER_DEFAULT_MODEL) ? OPENROUTER_DEFAULT_MODEL : models[0]);
     }
     this._connected(provider);
     Services.obs.notifyObservers(null, "whimsy-ai-accounts-changed", provider);
@@ -976,6 +1050,79 @@ export const WhimsyAIProviders = {
     return models;
   },
 
+  /**
+   * W32 ask-4: connects LM Studio or a custom endpoint at an address (and,
+   * for a custom one, an optional key). The server has to list at least one
+   * model; nothing is saved otherwise.
+   *
+   * @returns {Promise<string[]>} The models it lists.
+   */
+  async connectEndpoint(provider, { endpoint, key = "", model = "" } = {}) {
+    if (provider != "lmstudio" && provider != "custom") {
+      throw new Error(`No address for ${provider}`);
+    }
+    const value = String(key ?? "").trim();
+    const address = this.checkEndpoint(provider, endpoint, { key: provider == "custom" && !!value });
+    const models = await this._fetchCompatibleModels(provider, address, provider == "custom" ? value : "");
+    if (!models.length) {
+      throw Object.assign(new WhimsyAIError("unavailable"), { problem: "no-models" });
+    }
+    if (provider == "custom") {
+      await this.setKey("custom", value);
+    }
+    Services.prefs.setStringPref(provider == "lmstudio" ? LMSTUDIO_ENDPOINT_PREF : CUSTOM_ENDPOINT_PREF, address);
+    const chosen = models.includes(model) ? model : models.includes(this.modelOf(provider)) ? this.modelOf(provider) : models[0];
+    Services.prefs.setStringPref(MODEL_PREFS[provider], chosen);
+    this._connected(provider);
+    Services.obs.notifyObservers(null, "whimsy-ai-accounts-changed", provider);
+    return models;
+  },
+
+  /**
+   * An address for LM Studio or a custom endpoint, cleaned up, or a
+   * WhimsyAIError("unavailable") whose problem says why not: "invalid" (not
+   * an http(s) address, or it carries a user name, query, or fragment),
+   * "not-local" (LM Studio off this Mac), or "insecure" (a key sent over
+   * plain http to another computer).
+   */
+  checkEndpoint(provider, endpoint, { key = false } = {}) {
+    const refuse = problem => Object.assign(new WhimsyAIError("unavailable"), { problem });
+    let text = String(endpoint ?? "").trim();
+    // "localhost:1234" means http://localhost:1234.
+    if (text && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+      text = `http://${text}`;
+    }
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      throw refuse("invalid");
+    }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || !url.hostname) {
+      throw refuse("invalid");
+    }
+    // LM Studio's API is under /v1.
+    if (provider == "lmstudio" && url.pathname == "/") {
+      url.pathname = "/v1";
+    }
+    const address = url.href.replace(/\/+$/, "");
+    if (provider == "lmstudio" && !isLoopback(address) && !Services.prefs.getBoolPref(LMSTUDIO_REMOTE_PREF, false)) {
+      throw refuse("not-local");
+    }
+    if (key && url.protocol == "http:" && !isLoopback(address)) {
+      throw refuse("insecure");
+    }
+    return address;
+  },
+
+  // The models LM Studio or a custom endpoint lists at an address, for its
+  // sheet (nothing is saved).
+  async endpointModels(provider, endpoint, key = "") {
+    const value = String(key ?? "").trim();
+    const address = this.checkEndpoint(provider, endpoint, { key: provider == "custom" && !!value });
+    return this._fetchCompatibleModels(provider, address, provider == "custom" ? value : "");
+  },
+
   // A provider just connected: it goes last in the order, and the first
   // connection ever turns AI on (W23: off until connected).
   _connected(provider) {
@@ -1030,6 +1177,16 @@ export const WhimsyAIProviders = {
       await this.setKey(provider, "");
       Services.prefs.clearUserPref(authPref(provider));
       Services.prefs.clearUserPref(MODEL_PREFS[provider]);
+      if (provider == "custom") {
+        Services.prefs.clearUserPref(CUSTOM_ENDPOINT_PREF);
+      }
+      if (COMPATIBLE_PROVIDERS.includes(provider)) {
+        this._forgetDetails(provider);
+      }
+    } else if (provider == "lmstudio") {
+      Services.prefs.clearUserPref(LMSTUDIO_MODEL_PREF);
+      Services.prefs.clearUserPref(LMSTUDIO_ENDPOINT_PREF);
+      this._forgetDetails(provider);
     } else if (provider == "apple") {
       await IOUtils.remove(this._helperPath, { ignoreAbsent: true });
       this._helperPromise = null;
@@ -1051,6 +1208,9 @@ export const WhimsyAIProviders = {
   async models(provider) {
     if (provider == "ollama") {
       return this.ollamaModels();
+    }
+    if (COMPATIBLE_PROVIDERS.includes(provider)) {
+      return this._compatibleList(provider);
     }
     if (this._usesPlan(provider)) {
       return (await this.planFor(provider).models?.()) ?? [];
@@ -1177,6 +1337,11 @@ export const WhimsyAIProviders = {
       case "gemini":
         yield* this._geminiStream(request);
         return;
+      case "lmstudio":
+      case "openrouter":
+      case "custom":
+        yield* this._compatibleStream(provider, request);
+        return;
       default:
         yield { type: "text", delta: String((await this._apple(request)) ?? "") };
     }
@@ -1224,6 +1389,11 @@ export const WhimsyAIProviders = {
         return this.hasKey(provider);
       case "ollama":
         return !!Services.prefs.getStringPref(OLLAMA_MODEL_PREF, "");
+      case "openrouter":
+        return !!this.modelOf("openrouter") && this.hasKey("openrouter");
+      case "lmstudio":
+      case "custom":
+        return !!(await this.connection(provider));
       default:
         if (!(await IOUtils.exists(this._helperPath))) {
           return false;
@@ -1833,6 +2003,12 @@ export const WhimsyAIProviders = {
 
   // The models a key can use, for the Settings picker.
   async listModels(provider) {
+    if (COMPATIBLE_PROVIDERS.includes(provider)) {
+      if (provider == "openrouter") {
+        await this._checkOpenRouterKey();
+      }
+      return this._compatibleList(provider);
+    }
     const key = await this.getKey(provider);
     if (!key) {
       throw new WhimsyAIError("no-key");
@@ -2016,6 +2192,239 @@ export const WhimsyAIProviders = {
     }
     const data = await response.json();
     return (data.models || []).map(m => m.name).filter(Boolean);
+  },
+
+  // ---- OpenAI-compatible servers: LM Studio, OpenRouter, custom (W32 ask-4) ----
+
+  get lmstudioEndpoint() {
+    return (Services.prefs.getStringPref(LMSTUDIO_ENDPOINT_PREF, "") || DEFAULT_LMSTUDIO_ENDPOINT).replace(/\/+$/, "");
+  },
+
+  get customEndpoint() {
+    return Services.prefs.getStringPref(CUSTOM_ENDPOINT_PREF, "").replace(/\/+$/, "");
+  },
+
+  // The API address a compatible provider uses with this key, checked again
+  // on every use (a pref edited by hand gets no further than Settings would
+  // let it).
+  _compatibleBase(provider, key = "") {
+    if (provider == "openrouter") {
+      return ENDPOINTS.openrouter;
+    }
+    const address = provider == "lmstudio" ? this.lmstudioEndpoint : this.customEndpoint;
+    if (!address) {
+      throw new WhimsyAIError("no-model");
+    }
+    return this.checkEndpoint(provider, address, { key: !!key });
+  },
+
+  async _compatibleKey(provider) {
+    if (!KEY_PROVIDERS.includes(provider)) {
+      return "";
+    }
+    const key = await this.getKey(provider);
+    if (provider == "openrouter" && !key) {
+      throw new WhimsyAIError("no-key");
+    }
+    return key;
+  },
+
+  // OpenRouter lists its models to anyone, so a key is checked on its own.
+  async _checkOpenRouterKey() {
+    const key = await this._compatibleKey("openrouter");
+    let response;
+    try {
+      response = await fetch(`${ENDPOINTS.openrouter}/key`, { headers: { authorization: `Bearer ${key}` }, credentials: "omit", redirect: "error" });
+    } catch {
+      throw new WhimsyAIError("network");
+    }
+    if (response.status == 401 || response.status == 403) {
+      throw new WhimsyAIError("bad-key");
+    }
+    if (!response.ok) {
+      throw new WhimsyAIError("failed", `openrouter key ${response.status}`);
+    }
+  },
+
+  async _compatibleList(provider) {
+    const key = await this._compatibleKey(provider);
+    return this._fetchCompatibleModels(provider, this._compatibleBase(provider, key), key);
+  },
+
+  /**
+   * GET <base>/models. The answer is untrusted: only string ids are kept,
+   * stripped of control and direction characters, at most MAX_MODEL_ID
+   * long, without duplicates or models that don't write text, and at most
+   * MAX_LISTED_MODELS of them. OpenRouter's entries also say whether a
+   * model reads images, calls tools, or reasons (for capabilities()).
+   */
+  async _fetchCompatibleModels(provider, base, key = "") {
+    let response;
+    try {
+      response = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, credentials: "omit", redirect: "error" });
+    } catch {
+      throw new WhimsyAIError(provider == "openrouter" ? "network" : "unavailable");
+    }
+    if (response.status == 401 || response.status == 403) {
+      throw new WhimsyAIError("bad-key");
+    }
+    if (!response.ok) {
+      throw new WhimsyAIError("unavailable", `${provider} models ${response.status}`);
+    }
+    let data;
+    try {
+      const text = await response.text();
+      if (text.length > MAX_MODEL_LIST_CHARS) {
+        throw new Error("too long");
+      }
+      data = JSON.parse(text);
+    } catch {
+      throw new WhimsyAIError("bad-response", `${provider} models`);
+    }
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const models = [];
+    const seen = new Set();
+    const details = new Map();
+    for (const item of list) {
+      const id = cleanModelId(item?.id);
+      if (!id || seen.has(id) || NOT_TEXT_MODEL.test(id) || /embed/i.test(String(item?.type ?? ""))) {
+        continue;
+      }
+      seen.add(id);
+      models.push(id);
+      if (provider == "openrouter") {
+        const inputs = Array.isArray(item.architecture?.input_modalities) ? item.architecture.input_modalities : [];
+        const params = Array.isArray(item.supported_parameters) ? item.supported_parameters : [];
+        details.set(`${provider}:${id.toLowerCase()}`, { images: inputs.includes("image"), tools: params.includes("tools"), thinking: params.includes("reasoning") });
+      }
+      if (models.length >= MAX_LISTED_MODELS) {
+        break;
+      }
+    }
+    if (provider == "openrouter") {
+      this._forgetDetails(provider);
+      for (const [name, can] of details) {
+        this._compatibleDetails.set(name, can);
+      }
+    }
+    return models;
+  },
+
+  _forgetDetails(provider) {
+    for (const name of [...this._compatibleDetails.keys()]) {
+      if (name.startsWith(`${provider}:`)) {
+        this._compatibleDetails.delete(name);
+      }
+    }
+  },
+
+  // POST <base>/chat/completions, streamed. Tools are offered only to a
+  // model OpenRouter says can call them, through the same bounded loop and
+  // permission rules as the other APIs. Requests never carry cookies and
+  // never follow a redirect (so a local server can't send them elsewhere).
+  async *_compatibleStream(provider, { messages, system, signal, thinking, model: chosen, tools: servers = [] }) {
+    const model = chosen || this.modelOf(provider);
+    if (!model) {
+      throw new WhimsyAIError("no-model");
+    }
+    const key = await this._compatibleKey(provider);
+    let base;
+    try {
+      base = this._compatibleBase(provider, key);
+    } catch (error) {
+      throw error?.code == "no-model" ? error : new WhimsyAIError("unavailable");
+    }
+    const can = this.capabilities(provider, model);
+    const chat = system ? [{ role: "system", content: system }] : [];
+    chat.push(...messages.map(m => chatMessage(m, can.images)));
+    const body = { model, messages: chat, stream: true };
+    if (provider == "openrouter" && can.thinking) {
+      body.reasoning = { effort: OPENAI_EFFORT[thinking] ?? "low" };
+    }
+    const toolbox = can.tools && servers?.length ? await this._toolbox(servers, signal) : null;
+    if (toolbox?.tools.length) {
+      body.tools = toolbox.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.schema } }));
+    }
+    const headers = { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) };
+    const turn = { wrote: false };
+    for (let round = 0; ; round++) {
+      let response;
+      try {
+        response = await fetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), credentials: "omit", redirect: "error", signal });
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
+        throw new WhimsyAIError(provider == "lmstudio" ? "unavailable" : "network");
+      }
+      if (!response.ok) {
+        throw await this._httpError(provider, response);
+      }
+      const out = { content: "", calls: [] };
+      yield* roundText(this._compatibleTurn(response, out), turn);
+      if (!out.calls.length || !body.tools || round >= TOOL_TURNS) {
+        return;
+      }
+      chat.push({
+        role: "assistant",
+        content: out.content || null,
+        tool_calls: out.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } })),
+      });
+      const results = await toolbox.run(out.calls.map(call => ({ id: call.id, name: call.name, input: toolInput(call.arguments) })));
+      chat.push(...results.map(result => ({ role: "tool", tool_call_id: String(result.id), content: result.content })));
+    }
+  },
+
+  // One Chat Completions answer (streamed or whole) as AIEvents; out gets
+  // its words and tool calls (pieced together from their deltas).
+  async *_compatibleTurn(response, out) {
+    const calls = new Map();
+    const chunks = isStream(response) ? lazy.sseJSON(response.body) : oneChunk(response);
+    for await (const { json } of chunks) {
+      if (json?.error) {
+        throw streamError(String(json.error?.type ?? json.error?.code ?? ""), String(json.error?.message ?? json.error));
+      }
+      const choice = Array.isArray(json?.choices) ? json.choices[0] : null;
+      if (!choice || typeof choice != "object") {
+        continue;
+      }
+      const delta = choice.delta ?? choice.message ?? {};
+      if (typeof delta.refusal == "string" && delta.refusal) {
+        throw new WhimsyAIError("refused");
+      }
+      const reasoning = delta.reasoning ?? delta.reasoning_content;
+      if (typeof reasoning == "string" && reasoning) {
+        yield { type: "thinking", text: reasoning };
+      }
+      if (typeof delta.content == "string" && delta.content) {
+        out.content += delta.content;
+        yield { type: "text", delta: delta.content };
+      }
+      for (const [i, call] of (Array.isArray(delta.tool_calls) ? delta.tool_calls : []).entries()) {
+        if (!call || typeof call != "object") {
+          continue;
+        }
+        const index = Number.isInteger(call.index) ? call.index : i;
+        if (!calls.has(index) && calls.size >= MAX_TOOL_CALLS) {
+          continue;
+        }
+        const entry = calls.get(index) ?? { id: "", name: "", arguments: "" };
+        if (typeof call.id == "string" && !entry.id) {
+          entry.id = call.id.slice(0, 200);
+        }
+        if (typeof call.function?.name == "string") {
+          entry.name = (entry.name + call.function.name).slice(0, 200);
+        }
+        if (typeof call.function?.arguments == "string" && entry.arguments.length < MAX_TOOL_ARGUMENTS) {
+          entry.arguments += call.function.arguments;
+        }
+        calls.set(index, entry);
+      }
+      if (choice.finish_reason == "content_filter") {
+        throw new WhimsyAIError("refused");
+      }
+    }
+    out.calls = [...calls.values()].filter(call => call.name).map((call, i) => ({ ...call, id: call.id || `call_${i}` }));
   },
 
   // ---- Apple on-device ----
@@ -2411,6 +2820,49 @@ export const WhimsyAIProviders = {
     }
   },
 };
+
+// Whether an address is on this Mac (127.x.x.x, localhost, or [::1]).
+export function isLoopback(address) {
+  let host;
+  try {
+    host = new URL(address).hostname;
+  } catch {
+    return false;
+  }
+  return host == "localhost" || host == "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
+// An address's host (and port), for Settings and the chat's destination.
+export function hostOf(address) {
+  try {
+    return new URL(address).host;
+  } catch {
+    return "";
+  }
+}
+
+// A model id from a server's list, or "" when it isn't a usable one.
+function cleanModelId(value) {
+  if (typeof value != "string") {
+    return "";
+  }
+  const id = value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "").trim();
+  return id.length <= MAX_MODEL_ID ? id : "";
+}
+
+// A message for Chat Completions; images go only to a model that reads them.
+function chatMessage(m, images) {
+  const parts = partsOf(m.content);
+  const text = parts.filter(part => part.type == "text").map(part => part.text).join("\n");
+  const pictures = images && m.role == "user" ? parts.filter(part => part.type == "image") : [];
+  if (!pictures.length) {
+    return { role: m.role, content: text };
+  }
+  return {
+    role: m.role,
+    content: [...(text ? [{ type: "text", text }] : []), ...pictures.map(part => ({ type: "image_url", image_url: { url: `data:${part.mediaType};base64,${part.data}` } }))],
+  };
+}
 
 // Parts of a message: [{ type: "text", text }, { type: "image", mediaType, data }].
 function partsOf(content) {

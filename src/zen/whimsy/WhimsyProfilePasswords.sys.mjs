@@ -33,6 +33,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   JSONFile: "resource://gre/modules/JSONFile.sys.mjs",
   LoginHelper: "resource://gre/modules/LoginHelper.sys.mjs",
   LoginManagerParent: "resource://gre/modules/LoginManagerParent.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsySyncedMap: "resource:///modules/whimsy/WhimsyProfileSync.sys.mjs",
 });
@@ -48,8 +49,19 @@ export const WhimsyProfilePasswords = {
   TAG,
   // formOrigin → Map(profile key → number of calls in flight)
   _active: new Map(),
-  // formOrigin → { key, time } of the last prompt shown there
-  _pending: new Map(),
+  // formOrigin → { key, time } of the last prompt shown there. W32 perf: a
+  // WhimsyCache made on first use, so an origin's entry goes once it's past
+  // PENDING_MS instead of staying for the session; memory pressure leaves
+  // it alone (it decides which profile a saved login lands in).
+  get _pending() {
+    this.__pending ??= lazy.WhimsyCache.create("login-pending-profiles", {
+      maxEntries: 1000,
+      ttlMs: PENDING_MS,
+      pressure: false,
+    });
+    return this.__pending;
+  },
+  __pending: null,
 
   get enabled() {
     return lazy.WhimsyProfiles.enabled;

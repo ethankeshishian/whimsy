@@ -198,6 +198,12 @@ support-files = ["whimsy_pagedev.html", "whimsy_pagedev.html^headers^", "whimsy_
 
 ["browser_whimsy_strip_tracking.js"]
 
+# W32 P6: WhimsyCache is bounded and gives memory back on memory-pressure; the caches moved onto it keep their behaviour.
+["browser_whimsy_cache.js"]
+
+# W32 P6: WhimsyStore writes a burst once, atomically, and flushes at quit and idle-daily.
+["browser_whimsy_store.js"]
+
 ["browser_whimsy_tab_badges.js"]
 
 ["browser_whimsy_tab_volume.js"]
@@ -540,6 +546,10 @@ support-files = ["whimsy_video.html", "whimsy_video.mp4"]
 
 # wave3/ai: the AI provider (picker, kill switch, no fallback, key storage).
 ["browser_whimsy_ai_providers.js"]
+
+# W32 ask-4: LM Studio, OpenRouter, and a custom OpenAI-compatible server
+# against a local stand-in (loopback-only LM Studio, untrusted model lists).
+["browser_whimsy_ai_compatible.js"]
 
 # W14 19: plan sign-in (Sign in with ChatGPT against a mock issuer; the Claude plan through a stand-in Claude Code).
 ["browser_whimsy_ai_plans.js"]
@@ -1672,3 +1682,6 @@ support-files = ["whimsy_agent_send.html", "whimsy_chat_article.html"]
 # W32 perf (P4, plan §4.2): the page hub creates a routed feature actor only when that feature could act (load, focus, hover, right-click).
 ["browser_whimsy_page_hub.js"]
 support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]
+
+# W32 perf (P10, plan §4.8): resting on a link on an https page opens a speculative connection to its host, never a load; passing over, private windows, and the speculative-connect prefs leave it alone.
+["browser_whimsy_warm.js"]
