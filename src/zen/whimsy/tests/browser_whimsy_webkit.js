@@ -1930,7 +1930,15 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
 
   let popup = await webkitRightClick(tab, "#heading");
   Assert.ok(gContextMenu, "Gecko's nsContextMenu built the menu");
-  for (const id of ["context-navigation", "context-reload", "context-savepage", "context-selectall"]) {
+  // Only Windows and Linux group Back, Forward, and Reload in
+  // context-navigation; macOS's menu has no such group.
+  for (const id of [
+    ...(AppConstants.platform == "macosx" ? [] : ["context-navigation"]),
+    "context-back",
+    "context-reload",
+    "context-savepage",
+    "context-selectall",
+  ]) {
     Assert.ok(visible(id), `The page menu shows ${id}`);
   }
   Assert.ok(!visible("context-openlinkintab"), "No link rows off a link");

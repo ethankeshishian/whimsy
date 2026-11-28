@@ -1933,7 +1933,10 @@ export const WhimsyEngineTabs = {
     const saver = download.saver;
     const record = { download, saver, finished: false };
     this._downloads.set(key, record);
-    // Cancelled from the downloads list: stop the engine's download too.
+    // Cancelled from the downloads list (or finalized): stop the engine's
+    // download too. The legacy saver's execute() waits for
+    // onTransferFinished, so cancel() and finalize() would wait forever
+    // without it; the engine's own "cancelled" event finds no record.
     saver.deferCanceled?.promise.then(() => {
       if (!record.finished) {
         record.finished = true;
@@ -1941,6 +1944,7 @@ export const WhimsyEngineTabs = {
         try {
           this._svc(engine)?.cancelDownload(info.dl);
         } catch {}
+        saver.onTransferFinished(Cr.NS_BINDING_ABORTED);
       }
     });
     const list = await Downloads.getList(Downloads.ALL);

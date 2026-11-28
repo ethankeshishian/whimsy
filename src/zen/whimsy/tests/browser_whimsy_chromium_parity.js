@@ -575,10 +575,12 @@ add_task(async function test_right_click_shows_geckos_context_menu() {
   );
 
   // The page: Back, Reload, Save Page As…, Select All, as on a Firefox tab.
+  // Only Windows and Linux group Back, Forward, and Reload in
+  // context-navigation; macOS's menu has no such group.
   let popup = await openContextMenuOn(tab, "#heading");
   Assert.ok(gContextMenu, "Gecko's nsContextMenu built the menu");
   for (const id of [
-    "context-navigation",
+    ...(AppConstants.platform == "macosx" ? [] : ["context-navigation"]),
     "context-back",
     "context-reload",
     "context-savepage",

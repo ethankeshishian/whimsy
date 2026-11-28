@@ -2936,6 +2936,8 @@ NSTimer* gAlertTimer = nil;
 
 NSDictionary* gShutdownReport = nil;
 
+bool IsEntryFocused(const TabEntry& aEntry);  // defined below
+
 }  // namespace
 
 NSDictionary* DoShutdown(NSString* aReason) {
@@ -2949,33 +2951,68 @@ NSDictionary* DoShutdown(NSString* aReason) {
   r[@"tabsBefore"] = @(gTabs ? gTabs->Length() : 0);
   gShuttingDown = true;
   double t0 = NowMs();
+  NSInteger doCloseBefore = [gHandlerCalls[@"DoClose"] integerValue];
+  // Downloads still running stop first, so none holds its browser open:
+  // started ones are cancelled, and an unanswered destination request
+  // (Chromium waiting on Firefox's Save dialog; those carry no tab, so
+  // tab 0) is answered with no path, which drops the download.
+  CancelPendingForTab(0);
+  // cancel() can call OnDownloadUpdated at once, which erases the record,
+  // so the callbacks are gathered (with a reference each) before any runs.
+  std::vector<cef_download_item_callback_t*> cancels;
+  for (auto& [dl, download] : gChromiumDownloads) {
+    download.mCancelled = true;
+    if (download.mCallback) {
+      download.mCallback->base.add_ref(&download.mCallback->base);
+      cancels.push_back(download.mCallback);
+    }
+  }
+  for (cef_download_item_callback_t* cb : cancels) {
+    cb->cancel(cb);
+    Rel(cb);
+  }
+  r[@"downloadsCancelled"] = @(cancels.size());
   // Each tab closes as DestroyTab closes it: ask Chromium to close the
   // browser, then take its host view out of the window at once. Chromium
-  // finishes the close (OnBeforeClose) only once its view is gone, so
-  // waiting with the views still in place never ends, and CefShutdown with
-  // live browsers trips a Chromium CHECK (SIGTRAP) as the app exits.
-  if (gTabs) {
-    for (auto& entry : *gTabs) {
-      CancelPendingForTab(entry.mId);
-      if (entry.mBrowser) {
-        if (cef_browser_host_t* host =
-                entry.mBrowser->get_host(entry.mBrowser)) {
-          host->close_browser(host, 1);
-          Rel(host);
+  // finishes the close (OnBeforeClose) only once CEF's own view deallocates,
+  // so waiting with the views still in place never ends, and CefShutdown
+  // with live browsers trips a Chromium CHECK (SIGTRAP) as the app exits.
+  //
+  // The teardown runs in its own autorelease pool. Taking a view that holds
+  // the window's first responder out of the window makes AppKit retain and
+  // autorelease it, and the pool around this shutdown observer drains only
+  // after DoShutdown returns, so the view (and with it OnBeforeClose) would
+  // outlive the wait below. DestroyTab doesn't see this because the run
+  // loop drains its pool right after it returns. Focus moves off the page
+  // first, as DestroyTab does, so the view isn't first responder at all.
+  @autoreleasepool {
+    if (gTabs) {
+      for (auto& entry : *gTabs) {
+        CancelPendingForTab(entry.mId);
+        NSView* child = entry.mChildView;
+        if (child && IsEntryFocused(entry)) {
+          [[child window] makeFirstResponder:child];
+        }
+        if (entry.mBrowser) {
+          if (cef_browser_host_t* host =
+                  entry.mBrowser->get_host(entry.mBrowser)) {
+            host->close_browser(host, 1);
+            Rel(host);
+          }
+        }
+        Rel(entry.mBrowser);
+        entry.mBrowser = nullptr;
+        [entry.mHost removeFromSuperview];
+        [entry.mHost release];
+        entry.mHost = nil;
+        [entry.mStore release];
+        entry.mStore = nil;
+        if (child) {
+          SetWindowHoles(child, &kChromiumHoleOwner, {});
         }
       }
-      Rel(entry.mBrowser);
-      entry.mBrowser = nullptr;
-      [entry.mHost removeFromSuperview];
-      [entry.mHost release];
-      entry.mHost = nil;
-      [entry.mStore release];
-      entry.mStore = nil;
-      if (entry.mChildView) {
-        SetWindowHoles(entry.mChildView, &kChromiumHoleOwner, {});
-      }
+      gTabs = nullptr;
     }
-    gTabs = nullptr;
   }
   // Browsers no tab owns (one whose tab was destroyed mid-close, or one
   // Chromium opened itself) close too.
@@ -3002,6 +3039,8 @@ NSDictionary* DoShutdown(NSString* aReason) {
   });
   r[@"closeBrowsersMs"] = @(NowMs() - t0);
   r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
+  r[@"doCloseCalls"] =
+      @([gHandlerCalls[@"DoClose"] integerValue] - doCloseBefore);
   for (auto& [bid, browser] : gLiveBrowsers) {
     Rel(browser);
   }
@@ -3026,15 +3065,26 @@ NSDictionary* DoShutdown(NSString* aReason) {
     gPumpTimer->Cancel();
     gPumpTimer = nullptr;
   }
+  // A browser that still hasn't closed can't go through CefShutdown:
+  // Chromium CHECKs that every browser is gone, which crashes the app
+  // (SIGTRAP) on its way out. The process is exiting anyway, so CEF is left
+  // running and its helpers exit when the browser process does. This is a
+  // deliberate leak, and the report says so.
+  bool skipShutdown = gOpenBrowsers > 0;
+  r[@"cefShutdownSkipped"] = @(skipShutdown);
   double s0 = NowMs();
-  gCef.shutdown();
+  if (!skipShutdown) {
+    gCef.shutdown();
+  }
   double shutdownMs = NowMs() - s0;
   gState = CefState::ShutDown;
   r[@"cefShutdownMs"] = @(shutdownMs);
-  // Helpers exit on their own once the browser process lets go.
+  // Helpers exit on their own once the browser process lets go (with
+  // CefShutdown skipped, only when this process exits).
   double h0 = NowMs();
   NSDictionary* status = HelpersSeenStatus();
-  while ([status[@"alive"] intValue] > 0 && NowMs() - h0 < 3000) {
+  while (!skipShutdown && [status[@"alive"] intValue] > 0 &&
+         NowMs() - h0 < 3000) {
     usleep(50 * 1000);
     status = HelpersSeenStatus();
   }
