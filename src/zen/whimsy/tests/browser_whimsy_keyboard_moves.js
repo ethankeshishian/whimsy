@@ -291,7 +291,7 @@ add_task(async function test_restore_on_a_taken_default_is_the_same_move() {
       const card = row.closest(".category").wrappedJSObject;
       card.expanded = true;
       await card.updateComplete;
-      const updated = ContentTaskUtils.waitForEvent(content, "CustomKeysUpdate");
+      const updated = ContentTaskUtils.waitForEvent(content, "CustomKeysUpdate", false, null, true);
       row.querySelector(".reset").click();
       await updated;
     });
