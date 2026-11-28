@@ -308,7 +308,7 @@ add_task(async function test_pills_select_close_and_follow_the_keyboard() {
     pill(0).focus();
     EventUtils.synthesizeKey("KEY_ArrowRight", {}, win);
     await TestUtils.waitForCondition(() => win.gBrowser.selectedTab == pages(win)[1], "Arrow keys move along the pills");
-    is(win.document.activeElement, pill(1), "...with focus");
+    await TestUtils.waitForCondition(() => win.document.activeElement == pill(1), "...with focus");
 
     const third = pages(win)[2];
     EventUtils.synthesizeMouseAtCenter(pill(2), { button: 1 }, win);
@@ -320,6 +320,63 @@ add_task(async function test_pills_select_close_and_follow_the_keyboard() {
     await TestUtils.waitForCondition(() => !rowShown(win), "One page left: the row goes");
     ok(!win.closed, "Mini stays open");
   } finally {
+    await BrowserTestUtils.closeWindow(win);
+  }
+});
+
+// A slow tab switch: tabbrowser moves focus to the page when the switch
+// finishes, after the arrow key has focused the next pill. Holding the
+// switch open makes that happen on every run; the pill takes focus back
+// once the switch is done.
+add_task(async function test_pill_keeps_focus_through_a_slow_switch() {
+  const win = await openMini("https://example.com/");
+  const { gBrowser } = win;
+  const getSwitcher = gBrowser._getSwitcher;
+  let held = null;
+  try {
+    const added = BrowserTestUtils.waitForNewTab(gBrowser, "https://example.org/", true);
+    WhimsyQuickWindow.openLinkTab(win, "https://example.org/");
+    await added;
+    await TestUtils.waitForCondition(() => row(win).children.length == 2, "Two pills");
+    const pill = i => row(win).children[i];
+    const first = pages(win)[0];
+    if (gBrowser.selectedTab != first) {
+      const switched = BrowserTestUtils.waitForEvent(gBrowser, "TabSwitchDone");
+      gBrowser.selectedTab = first;
+      await switched;
+    }
+    // Nothing in flight, so the next switch has to load its page's layers.
+    await TestUtils.waitForCondition(() => !gBrowser._switcher, "No tab switch in progress");
+
+    // Hold every switcher's finish (and so TabSwitchDone) until released.
+    gBrowser._getSwitcher = function () {
+      const switcher = getSwitcher.call(this);
+      if (!switcher._whimsyHeld) {
+        switcher._whimsyHeld = true;
+        const finish = switcher.finish;
+        switcher.finish = function () {
+          held ??= () => finish.call(this);
+        };
+      }
+      return switcher;
+    };
+
+    pill(0).focus();
+    EventUtils.synthesizeKey("KEY_ArrowRight", {}, win);
+    is(gBrowser.selectedTab, pages(win)[1], "The arrow key selects the next page");
+    await TestUtils.waitForCondition(() => held, "The switch reaches its finish and is held there");
+    isnot(win.document.activeElement, pill(1), "While the switch is held, tabbrowser has moved focus off the pill");
+
+    const done = BrowserTestUtils.waitForEvent(gBrowser, "TabSwitchDone");
+    gBrowser._getSwitcher = getSwitcher;
+    const release = held;
+    held = null;
+    release();
+    await done;
+    is(win.document.activeElement, pill(1), "Once the switch is done, focus is back on the pill");
+  } finally {
+    gBrowser._getSwitcher = getSwitcher;
+    held?.();
     await BrowserTestUtils.closeWindow(win);
   }
 });
