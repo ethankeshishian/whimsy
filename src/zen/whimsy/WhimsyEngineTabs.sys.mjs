@@ -883,6 +883,9 @@ export const WhimsyEngineTabs = {
           console.error("WhimsyWebKit: media request failed", e);
         });
         break;
+      case "nativemouse":
+        lazy.WhimsyEngineContextMenu._trace("native", parseJSON(data) || {});
+        break;
       // W32 parity: Gecko's own context menu (WhimsyEngineContextMenu).
       case "contextmenu":
         lazy.WhimsyEngineContextMenu.open(

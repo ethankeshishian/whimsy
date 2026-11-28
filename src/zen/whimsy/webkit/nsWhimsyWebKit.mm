@@ -811,6 +811,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
   uint32_t _tabId;
   NSView* _webView;  // unretained
   bool _observing;
+  id _mouseMonitor;
 }
 - (instancetype)initWithTabId:(uint32_t)aTabId webView:(NSView*)aWebView;
 - (void)detach;
@@ -835,6 +836,43 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
                forKeyPath:@"canGoForward"
                   options:opts
                   context:nil];
+    // Right-clicks AppKit hands this window over the page: where they land
+    // and in which run-loop mode, for the engine menu's trace.
+    uint32_t tabId = aTabId;
+    NSView* webView = aWebView;
+    _mouseMonitor = [[NSEvent
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskRightMouseDown |
+                                              NSEventMaskRightMouseUp)
+                                     handler:^NSEvent*(NSEvent* aEvent) {
+                                       if ([aEvent window] != [webView window]) {
+                                         return aEvent;
+                                       }
+                                       NSView* content =
+                                           [[aEvent window] contentView];
+                                       NSView* hit = [[content superview]
+                                           hitTest:[aEvent locationInWindow]];
+                                       bool inside = hit == webView ||
+                                                     [hit isDescendantOf:webView];
+                                       NotifyListener(
+                                           tabId, "nativemouse",
+                                           ToJSON(@{
+                                             @"type" : [aEvent type] ==
+                                                           NSEventTypeRightMouseDown
+                                                       ? @"down"
+                                                       : @"up",
+                                             @"inside" : @(inside),
+                                             @"hit" : hit ? NSStringFromClass(
+                                                                [hit class])
+                                                          : @"",
+                                             @"mode" : [[NSRunLoop currentRunLoop]
+                                                           currentMode]
+                                                 ?: @"",
+                                             @"key" : @([[aEvent window] isKeyWindow]),
+                                             @"responder" : NSStringFromClass([[[aEvent window]
+                                                 firstResponder] class])
+                                           }));
+                                       return aEvent;
+                                     }] retain];
   }
   return self;
 }
@@ -844,6 +882,11 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
     return;
   }
   _observing = false;
+  if (_mouseMonitor) {
+    [NSEvent removeMonitor:_mouseMonitor];
+    [_mouseMonitor release];
+    _mouseMonitor = nil;
+  }
   @try {
     [_webView removeObserver:self forKeyPath:@"title"];
     [_webView removeObserver:self forKeyPath:@"URL"];
