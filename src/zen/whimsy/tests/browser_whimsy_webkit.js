@@ -2037,7 +2037,7 @@ async function webkitRightClickAt(tab, expr) {
     const steps = WhimsyEngineContextMenu.lastSteps.map(s => ({ ...s, at: s.at - asked }));
     throw new Error(
       `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
-        `selected ${gBrowser.selectedTab == tab}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
+        `selected ${gBrowser.selectedTab == tab}; at ${Math.round(r.x)},${Math.round(r.y)}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
         `steps since the click, ms: ${JSON.stringify(steps)})`
     );
   });

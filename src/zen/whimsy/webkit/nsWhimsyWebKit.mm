@@ -1395,6 +1395,9 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
   NSMutableDictionary* info = [NSMutableDictionary dictionary];
   info[@"x"] = @(point.x);
   info[@"y"] = @(point.y);
+  // Which of WebKit's menu asks this is, for a test's failure message.
+  static uint32_t sMenuAsks = 0;
+  info[@"seq"] = @(++sMenuAsks);
   // What WebKit offered says what the page allows (a selection to copy, an
   // editable field to cut from and paste into).
   NSMutableSet* offered = [NSMutableSet set];
@@ -1511,31 +1514,38 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
   info[@"spellLookup"] = @{@"word" : word ?: @"", @"tag" : @(spellTag)};
   info[@"misspelledWord"] = @"";
   info[@"suggestions"] = @[];
-  if (editable && word.length && word.length < 64 &&
-      [word rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
-              .location == NSNotFound) {
-    NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
-    NSRange bad = [checker checkSpellingOfString:word
-                                      startingAt:0
-                                        language:nil
-                                            wrap:NO
-                          inSpellDocumentWithTag:spellTag
-                                       wordCount:nullptr];
-    if (bad.location != NSNotFound) {
-      info[@"misspelledWord"] = word;
-      info[@"suggestions"] =
-          [checker guessesForWordRange:NSMakeRange(0, word.length)
-                              inString:word
-                              language:nil
-                inSpellDocumentWithTag:spellTag]
-              ?: @[];
-    }
-  }
+  void (^checkSpelling)(NSMutableDictionary*, NSString*) =
+      ^(NSMutableDictionary* aInfo, NSString* aWord) {
+        if (!editable || !aWord.length || aWord.length >= 64 ||
+            [aWord rangeOfCharacterFromSet:[NSCharacterSet
+                                               whitespaceAndNewlineCharacterSet]]
+                    .location != NSNotFound) {
+          return;
+        }
+        NSSpellChecker* checker = [NSSpellChecker sharedSpellChecker];
+        NSRange bad = [checker checkSpellingOfString:aWord
+                                          startingAt:0
+                                            language:nil
+                                                wrap:NO
+                              inSpellDocumentWithTag:spellTag
+                                           wordCount:nullptr];
+        if (bad.location != NSNotFound) {
+          aInfo[@"misspelledWord"] = aWord;
+          aInfo[@"suggestions"] =
+              [checker guessesForWordRange:NSMakeRange(0, aWord.length)
+                                  inString:aWord
+                                  language:nil
+                    inSpellDocumentWithTag:spellTag]
+                  ?: @[];
+        }
+      };
+  checkSpelling(info, word);
   uint32_t tabId = _tabId;
   NSMutableDictionary* held = [[info retain] autorelease];
   NSString* probe = [NSString
       stringWithFormat:
-          @"const a = document.activeElement;"
+          @"const px = %f, py = %f;"
+           "const a = document.activeElement;"
            "const at = (globalThis.__whimsyFrame &&"
            "  globalThis.__whimsyFrame.target()) ||"
            "  document.elementFromPoint(%f, %f);"
@@ -1544,7 +1554,7 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
            "  loop: m.loop, controls: m.controls, error: !!m.error,"
            "  hasAudio: true } : null;"
            "let text = String(getSelection() || '');",
-          point.x, point.y];
+          point.x, point.y, point.x, point.y];
   RunGuardedInFrame(tabId, frame,
              [probe stringByAppendingString:
                         @"const field = a && (a.localName == 'input' ||"
@@ -1554,7 +1564,21 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
               "    text = a.value.substring(a.selectionStart, a.selectionEnd);"
               "  } catch {}"
               "}"
-              "return { text, media, charset: document.characterSet,"
+              // The word under the pointer, when WebKit's hit test
+              // gave none (it doesn't in a contenteditable element).
+              "let word = '';"
+              "try {"
+              "  const c = document.caretRangeFromPoint(px, py);"
+              "  const n = c && c.startContainer;"
+              "  if (n && n.nodeType == 3) {"
+              "    const t = n.data, w = /[\\p{L}\\p{M}'\u2019]/u;"
+              "    let s = c.startOffset, e = s;"
+              "    while (s > 0 && w.test(t[s - 1])) s--;"
+              "    while (e < t.length && w.test(t[e])) e++;"
+              "    word = t.slice(s, e);"
+              "  }"
+              "} catch {}"
+              "return { text, media, word, charset: document.characterSet,"
               "  password: !!field && a.type == 'password' };"],
              nil, ^(id aResult, NSString* aFailure) {
                if ([aResult isKindOfClass:[NSDictionary class]]) {
@@ -1568,6 +1592,13 @@ static void StartWebKitDownload(uint32_t aTabId, id aDownload,
                  held[@"isPassword"] = @([r[@"password"] boolValue]);
                  if ([r[@"media"] isKindOfClass:[NSDictionary class]]) {
                    held[@"media"] = r[@"media"];
+                 }
+                 if (![held[@"misspelledWord"] length] &&
+                     [r[@"word"] isKindOfClass:[NSString class]]) {
+                   held[@"spellLookup"] =
+                       @{@"word" : r[@"word"], @"tag" : @(spellTag),
+                         @"from" : @"page"};
+                   checkSpelling(held, r[@"word"]);
                  }
                }
                NotifyListener(tabId, "contextmenu", ToJSON(held));

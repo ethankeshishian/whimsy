@@ -232,10 +232,10 @@ export const WhimsyEngineContextMenu = {
   lastSteps: [],
 
   _trace(step, detail = {}) {
-    if (step == "asked") {
-      this.lastSteps = [];
-    }
     this.lastSteps.push({ step, at: Date.now(), ...detail });
+    if (this.lastSteps.length > 24) {
+      this.lastSteps.splice(0, this.lastSteps.length - 24);
+    }
   },
 
   // Opens Gecko's context menu for an engine page's right-click, once the
@@ -249,6 +249,9 @@ export const WhimsyEngineContextMenu = {
       editable: !!data?.isEditable,
       misspelled: str(data?.misspelledWord),
       spellLookup: data?.spellLookup,
+      x: data?.x,
+      y: data?.y,
+      seq: data?.seq,
     });
     if (!win || win.closed || !tab.selected || state.geckoPage || !svc) {
       return false;
@@ -939,7 +942,7 @@ export const WhimsyEngineContextMenu = {
     };
     const onHiding = event => {
       if (event.target == popup) {
-        this._trace("popuphiding");
+        this._trace("popuphiding", { stack: new Error().stack?.split("\n").slice(1, 6).join(" < ") });
       }
     };
     popup.addEventListener("popuphiding", onHiding);
