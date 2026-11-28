@@ -1707,6 +1707,70 @@ void RunFrameScriptInAllFrames(cef_browser_t* aBrowser) {
   gCef.list_free(ids);
 }
 
+// W32 gaps: what the last right-click said about its frame, for stats().
+NSDictionary* gLastContextFrame = nil;
+
+// W32 gaps: the frameKey of the frame a right-click hit. The frame CEF
+// passes to OnBeforeContextMenu isn't always that frame: right after a
+// frame reloads it can be the main frame. The menu's params name the
+// clicked document (frame_url, from the renderer that showed the menu), so
+// a frame whose document doesn't match it is replaced by the one frame
+// that does. When none or several match, CEF's frame stands.
+NSString* ClickedFrameKey(cef_browser_t* aBrowser, cef_frame_t* aFrame,
+                          NSString* aFrameURL) {
+  NSString* given = (aFrame && aFrame->is_valid(aFrame))
+                        ? FromUserFree(aFrame->get_identifier(aFrame))
+                        : @"";
+  NSString* givenURL = (aFrame && aFrame->is_valid(aFrame))
+                           ? FromUserFree(aFrame->get_url(aFrame))
+                           : @"";
+  NSString* chosen = given;
+  NSUInteger matches = 0;
+  // Chromium names frame_url only for a subframe: none means the main
+  // frame, which an empty key names (EvaluateIn).
+  if (![aFrameURL length] && aFrame && aFrame->is_valid(aFrame) &&
+      !aFrame->is_main(aFrame)) {
+    chosen = @"";
+  }
+  if ([aFrameURL length] && ![givenURL isEqualToString:aFrameURL] &&
+      aBrowser && gCef.list_alloc && gCef.list_free) {
+    cef_string_list_t ids = gCef.list_alloc();
+    if (ids) {
+      aBrowser->get_frame_identifiers(aBrowser, ids);
+      NSString* match = nil;
+      size_t count = gCef.list_size(ids);
+      for (size_t i = 0; i < count; i++) {
+        cef_string_t id = {};
+        if (!gCef.list_value(ids, i, &id)) {
+          continue;
+        }
+        cef_frame_t* frame = aBrowser->get_frame_by_identifier(aBrowser, &id);
+        if (frame && frame->is_valid(frame) &&
+            [FromUserFree(frame->get_url(frame)) isEqualToString:aFrameURL]) {
+          matches++;
+          match = FromCef(&id);
+        }
+        Rel(frame);
+        gCef.utf16_clear(&id);
+      }
+      gCef.list_free(ids);
+      if (matches == 1) {
+        chosen = match;
+      }
+    }
+  }
+  [gLastContextFrame release];
+  gLastContextFrame = [@{
+    @"given" : given,
+    @"givenURL" : givenURL,
+    @"frameURL" : aFrameURL ?: @"",
+    @"matches" : @(matches),
+    @"chosen" : chosen,
+    @"t" : @(NowMs()),
+  } retain];
+  return chosen;
+}
+
 // W32 logins: a fresh random token.
 std::string RandomToken() {
   uint8_t bytes[16];
@@ -2119,6 +2183,8 @@ void CEF_CALLBACK OnBeforeContextMenu(cef_context_menu_handler_t*,
         gCef.list_free(list);
       }
     }
+    NSString* frameURL = FromUserFree(p->get_frame_url(p));
+    NSString* frameKey = ClickedFrameKey(aBrowser, aFrame, frameURL);
     NotifyListener(entry->mId, @"contextmenu", ToJSON(@{
       @"x" : @(p->get_xcoord(p)),
       @"y" : @(p->get_ycoord(p)),
@@ -2128,13 +2194,12 @@ void CEF_CALLBACK OnBeforeContextMenu(cef_context_menu_handler_t*,
       @"hasImageContents" : @(p->has_image_contents(p) != 0),
       @"titleText" : FromUserFree(p->get_title_text(p)),
       @"pageURL" : FromUserFree(p->get_page_url(p)),
-      @"frameURL" : FromUserFree(p->get_frame_url(p)),
+      @"frameURL" : frameURL,
       @"charset" : FromUserFree(p->get_frame_charset(p)),
       @"inFrame" : @((types & CM_TYPEFLAG_FRAME) != 0 ||
                      (aFrame && !aFrame->is_main(aFrame))),
       // W32 gaps: the right-clicked frame, for evaluateInFrame().
-      @"frameKey" : aFrame ? FromUserFree(aFrame->get_identifier(aFrame))
-                           : @"",
+      @"frameKey" : frameKey,
       @"selectionText" : FromUserFree(p->get_selection_text(p)),
       @"isEditable" : @(p->is_editable(p) != 0),
       @"spellCheck" : @(p->is_spell_check_enabled(p) != 0),
@@ -3403,6 +3468,15 @@ bool IsRendererHelper(pid_t aPid, int aClientId) {
   return renderer && (!aClientId || client == aClientId);
 }
 
+// How the last RendererPidFor() decided, for tabActivity()'s "why" (a test
+// that finds no process says which source failed).
+NSDictionary* gRendererPidWhy = nil;
+
+void NoteRendererPidWhy(NSDictionary* aWhy) {
+  [gRendererPidWhy release];
+  gRendererPidWhy = [aWhy retain];
+}
+
 pid_t RendererPidFor(TabEntry* aEntry) {
   cef_frame_t* frame = MainFrameOf(aEntry);
   NSString* identifier =
@@ -3411,14 +3485,16 @@ pid_t RendererPidFor(TabEntry* aEntry) {
   int childId = ChildIdFromFrameIdentifier(identifier);
   if (aEntry->mRendererPid && childId == aEntry->mRendererChildId &&
       IsRendererHelper(aEntry->mRendererPid, childId)) {
+    NoteRendererPidWhy(@{@"cached" : @YES, @"childId" : @(childId)});
     return aEntry->mRendererPid;
   }
   aEntry->mRendererPid = 0;
   aEntry->mRendererChildId = 0;
   std::vector<RendererHelper> helpers = RendererHelpers();
   pid_t byId = 0;
+  int idMatches = 0;
   if (childId) {
-    int matches = 0;
+    int& matches = idMatches;
     for (const auto& helper : helpers) {
       if (helper.mClientId == childId) {
         byId = helper.mPid;
@@ -3432,8 +3508,9 @@ pid_t RendererPidFor(TabEntry* aEntry) {
   int64_t memory = TaskMemoryForBrowser(aEntry->mBrowserId);
   pid_t byMemory = 0;
   bool memoryAgrees = false;
+  int memoryMatches = 0;
   if (memory > 0) {
-    int matches = 0;
+    int& matches = memoryMatches;
     for (const auto& helper : helpers) {
       if (FootprintsAgree(helper.mFootprint, uint64_t(memory))) {
         matches++;
@@ -3457,6 +3534,24 @@ pid_t RendererPidFor(TabEntry* aEntry) {
     aEntry->mRendererPid = pid;
     aEntry->mRendererChildId = byId ? childId : 0;
   }
+  uint64_t idFootprint = 0;
+  for (const auto& helper : helpers) {
+    if (byId && helper.mPid == byId) {
+      idFootprint = helper.mFootprint;
+    }
+  }
+  NoteRendererPidWhy(@{
+    @"frameId" : identifier ?: @"",
+    @"childId" : @(childId),
+    @"renderers" : @(helpers.size()),
+    @"idMatches" : @(idMatches),
+    @"byId" : @(byId),
+    @"idFootprint" : @(idFootprint),
+    @"taskMemory" : @(memory),
+    @"memoryMatches" : @(memoryMatches),
+    @"memoryAgrees" : @(memoryAgrees),
+    @"pid" : @(pid),
+  });
   return pid;
 }
 
@@ -3904,8 +3999,10 @@ nsWhimsyChromium::SetReservedShortcuts(uint32_t aId,
   return NS_OK;
 }
 
-// Runs aScript in aFrameKey's frame (the main frame when it names none
-// this browser still has) and resolves with its result. aTargeted gives the
+// Runs aScript in aFrameKey's frame (the main frame when the key is empty)
+// and resolves with its result. A key naming a frame this browser no longer
+// has fails: the right-clicked document is gone, and the menu's rows must
+// not act on another one instead. aTargeted gives the
 // script whimsyContextTarget(): the element the last right-click there hit.
 static nsresult EvaluateIn(uint32_t aId, const nsAString& aFrameKey,
                            const nsAString& aScript, bool aTargeted,
@@ -3934,8 +4031,10 @@ static nsresult EvaluateIn(uint32_t aId, const nsAString& aFrameKey,
       Rel(frame);
       frame = nullptr;
     }
-  }
-  if (!frame) {
+    if (!frame) {
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+  } else {
     frame = MainFrameOf(entry);
   }
   if (!frame) {
@@ -4294,10 +4393,14 @@ nsWhimsyChromium::TabActivity(uint32_t aId, nsAString& aOut) {
   }
   nsAutoString json;
   json.AppendPrintf("{\"pid\":%d,\"footprint\":%llu,\"audio\":%s,"
-                    "\"capture\":%s}",
+                    "\"capture\":%s,\"why\":",
                     int(pid), (unsigned long long)footprint,
                     entry->mAudio ? "true" : "false",
                     entry->mCapture ? "true" : "false");
+  nsAutoString why;
+  nsCocoaUtils::GetStringForNSString(ToJSON(gRendererPidWhy ?: @{}), why);
+  json.Append(why);
+  json.Append(u'}');
   aOut.Assign(json);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
@@ -4478,6 +4581,7 @@ nsWhimsyChromium::StatsJson(nsAString& aOut) {
   d[@"openBrowsers"] = @(gOpenBrowsers);
   d[@"closedBrowsers"] = @(gClosedBrowsers);
   d[@"downloadLog"] = gDownloadLog ?: @[];
+  d[@"lastContextFrame"] = gLastContextFrame ?: @{};
   d[@"tabs"] = @(gTabs ? gTabs->Length() : 0);
   d[@"pending"] = @(gPending.size());
   d[@"rootCachePath"] = gRootCachePath ?: @"";
