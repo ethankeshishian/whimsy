@@ -1091,13 +1091,14 @@
 
 # W32 ask-1: Settings › AI › Agent › Pauses. Which pauses the agent stops
 # for; paying, sending, security, and "can't tell" have no pref and always
-# pause (WhimsyClaude.askPerson).
+# pause (WhimsyClaude.askPerson). Submits a form starts off, as the
+# approved mockup draws it; the rest start on.
 - name: whimsy.ai.agent.pause.delete
   value: true
 - name: whimsy.ai.agent.pause.account
   value: true
 - name: whimsy.ai.agent.pause.submit
-  value: true
+  value: false
 - name: whimsy.ai.agent.pause.new-site-data
   value: true
 - name: whimsy.ai.agent.pause.download

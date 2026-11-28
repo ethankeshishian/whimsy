@@ -180,6 +180,8 @@ add_task(async function unsure_control_pauses() {
 });
 
 add_task(async function dont_ask_again_only_for_submit_newsite_download() {
+  // Submits a form starts off (W32 ask-1); turn it on to test its pause.
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.agent.pause.submit", true]] });
   const at = (kind, extra = {}) => WhimsyAgentGuard.classify("click", { host: "example.com", url: "https://example.com/", ...extra })?.kind ?? null;
   is(at("click", { role: "button", text: "Pay $12.00" }), "pay", "Pay");
   is(at("click", { role: "link", text: "Go to checkout", href: "https://example.com/checkout" }), null, "Going to the checkout is free");
@@ -231,6 +233,7 @@ add_task(async function dont_ask_again_only_for_submit_newsite_download() {
   await own(task, "tabs_close", { tabId });
   WhimsyAgentTasks.finish(task.id);
   WhimsyAgentTasks.finish(other.id);
+  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function mcp_hold_returns_waiting_before_120s() {

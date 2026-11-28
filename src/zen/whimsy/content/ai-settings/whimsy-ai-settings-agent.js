@@ -138,7 +138,7 @@
         pause.classList.add("is-compact", "whimsy-ai-agent-pause");
         pause.dataset.pause = id;
         if (kind && switches) {
-          cleanups.push(prefToggle(pause, `whimsyAIAgentPause-${id}`, `${PAUSE_PREF}${kind}`, true));
+          cleanups.push(prefToggle(pause, `whimsyAIAgentPause-${id}`, `${PAUSE_PREF}${kind}`, kind != "submit"));
         } else {
           S.el("span", "whimsy-ai-pill", pause, "whimsy-ai-agent-always-on");
         }

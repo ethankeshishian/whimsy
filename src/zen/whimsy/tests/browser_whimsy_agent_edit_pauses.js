@@ -102,7 +102,7 @@ add_task(async function send_card_fields_are_editable() {
 add_task(async function off_switches_skip_their_pause_only() {
   const task = WhimsyAgentTasks.start({ mode: "drive" });
   const { tabId, tab, tree } = await open(task, SEND);
-  Services.prefs.setBoolPref(PAUSE + "submit", false);
+  ok(!Services.prefs.getBoolPref(PAUSE + "submit"), "Submits a form starts off");
   Services.prefs.setBoolPref(PAUSE + "delete", false);
   const booked = await own(task, "click", { tabId, ref: refIn(tree, /button "Request booking"/) });
   ok(!booked.isError && !task.pause, "With Submits a form off, a submit goes ahead without a pause");
@@ -125,13 +125,14 @@ add_task(async function off_switches_skip_their_pause_only() {
   await submitting;
   await SpecialPowers.popPrefEnv();
 
-  Services.prefs.clearUserPref(PAUSE + "submit");
+  Services.prefs.setBoolPref(PAUSE + "submit", true);
   Services.prefs.clearUserPref(PAUSE + "delete");
   const back = own(task, "click", { tabId, ref: refIn(tree, /button "Request booking"/) });
   await waitForPause(task, "submit");
-  ok(true, "Back on, submit pauses again");
+  ok(true, "Turned on, submit pauses");
   WhimsyAgentTasks.decide(task.id, "skip");
   await back;
+  Services.prefs.clearUserPref(PAUSE + "submit");
   await own(task, "tabs_close", { tabId });
   WhimsyAgentTasks.finish(task.id);
 });
@@ -206,12 +207,13 @@ add_task(async function settings_pauses_are_switches() {
     ok(!row.querySelector("moz-toggle") && row.querySelector(".whimsy-ai-pill"), `${id}: always on, with no switch`);
   }
   const toggle = doc.getElementById("whimsyAIAgentPause-submit");
-  ok(toggle?.pressed, "Submits a form starts on");
+  ok(toggle && !toggle.pressed, "Submits a form starts off");
+  ok(doc.getElementById("whimsyAIAgentPause-delete")?.pressed, "while Deletes something starts on");
   toggle.scrollIntoView({ block: "center" });
   EventUtils.synthesizeMouseAtCenter(toggle, {}, win);
-  await TestUtils.waitForCondition(() => !Services.prefs.getBoolPref(PAUSE + "submit", true), "Turning it off sets the pref");
-  Services.prefs.setBoolPref(PAUSE + "submit", true);
-  await TestUtils.waitForCondition(() => toggle.pressed, "and the switch follows the pref");
+  await TestUtils.waitForCondition(() => Services.prefs.getBoolPref(PAUSE + "submit", false), "Turning it on sets the pref");
+  Services.prefs.setBoolPref(PAUSE + "submit", false);
+  await TestUtils.waitForCondition(() => !toggle.pressed, "and the switch follows the pref");
   BrowserTestUtils.removeTab(settingsTab);
   Services.prefs.clearUserPref(PAUSE + "submit");
 });

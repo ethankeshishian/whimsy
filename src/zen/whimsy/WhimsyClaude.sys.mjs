@@ -173,8 +173,9 @@ const MAX_TAB_TITLE = 200;
 // from a page's title.
 const SAVE_PDF_FEATURE_PREF = "whimsy.feature.ai-agent-save-pdf";
 // W32 ask-1: the pauses Settings › AI › Agent can turn off, each
-// whimsy.ai.agent.pause.<kind> (on by default). Paying, sending, security,
-// and "can't tell" have no pref and always pause.
+// whimsy.ai.agent.pause.<kind> (on by default, except submit, which starts
+// off). Paying, sending, security, and "can't tell" have no pref and always
+// pause.
 const PAUSE_PREF = "whimsy.ai.agent.pause.";
 const OPTIONAL_PAUSES = new Set(["delete", "account", "submit", "new-site-data", "download", "sign-in"]);
 const SAVE_TO_PDF_PRINTER = "Mozilla Save to PDF";
@@ -1656,7 +1657,7 @@ export const WhimsyClaude = {
     // guard can't tell always pause.
     if (OPTIONAL_PAUSES.has(verdict.kind) && !verdict.handOver && !verdict.everyTime &&
         Services.prefs.getBoolPref("whimsy.feature.ai-agent-edit-pauses", true) &&
-        !Services.prefs.getBoolPref(`${PAUSE_PREF}${verdict.kind}`, true)) {
+        !Services.prefs.getBoolPref(`${PAUSE_PREF}${verdict.kind}`, verdict.kind != "submit")) {
       return;
     }
     const uri = tab.linkedBrowser.currentURI;
