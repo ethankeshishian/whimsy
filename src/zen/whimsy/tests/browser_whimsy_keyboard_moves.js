@@ -135,7 +135,9 @@ add_task(async function test_a_taken_key_moves_at_once_and_undo_puts_both_back()
 
     const prompts = countPrompts();
     EventUtils.synthesizeKey(LETTERS[1], EVENT, window);
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     prompts.stop();
     is(prompts.count, 0, "No dialog asks first");
 
@@ -202,13 +204,17 @@ add_task(async function test_notes_and_undo_last_until_another_change_or_leaving
     await waitForTable(browser);
     await startRecording(browser, A_ID);
     EventUtils.synthesizeKey(LETTERS[1], EVENT, window);
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     await TestUtils.waitForCondition(undoButton, "The Undo toast shows");
 
     // Another change: the notes and the Undo offer go.
     await startRecording(browser, B_ID);
     EventUtils.synthesizeKey(LETTERS[2], EVENT, window);
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     ok(!(await rowState(browser, A_ID)).note, "Changing another shortcut clears the notes");
     await TestUtils.waitForCondition(() => !undoButton(), "...and the Undo toast");
     isnot(WhimsyUndo.peek(window)?.type, "key-move", "...and Cmd+Z no longer undoes the move");
@@ -220,7 +226,9 @@ add_task(async function test_notes_and_undo_last_until_another_change_or_leaving
     await waitForTable(browser);
     await startRecording(browser, A_ID);
     EventUtils.synthesizeKey(LETTERS[1], EVENT, window);
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     await TestUtils.waitForCondition(undoButton, "A new move offers Undo");
   });
   await TestUtils.waitForCondition(() => !undoButton(), "Leaving the page ends the Undo offer");
@@ -257,7 +265,9 @@ add_task(async function test_a_key_that_cant_move_keeps_recording() {
 
     // Pressing another key carries on as usual.
     EventUtils.synthesizeKey(LETTERS[2], EVENT, window);
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     const after = await rowState(browser, A_ID);
     ok(!after.editing, "Another key finishes recording");
     ok(!after.note && !after.invalid, "...and the message goes");
@@ -317,7 +327,9 @@ add_task(async function test_switch_off_asks_as_firefox_does() {
     EventUtils.synthesizeKey(LETTERS[1], EVENT, window);
     await asked;
     ok(true, "With key moves off, Firefox's dialog asks first");
-    await SpecialPowers.spawn(browser, [], () => content.changeFocused);
+    await SpecialPowers.spawn(browser, [], async () => {
+      await content.changeFocused;
+    });
     is(document.getElementById(A_ID).getAttribute("key"), LETTERS[0], "Cancel changes nothing");
     is(document.getElementById(B_ID).getAttribute("key"), LETTERS[1], "...on either key");
     ok(!(await rowState(browser, A_ID)).note, "...and there's no note");
