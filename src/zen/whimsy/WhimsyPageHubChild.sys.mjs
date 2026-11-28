@@ -96,14 +96,12 @@ export const WOULD_ACT = {
     return !!link && /^https?:/i.test(link.href) && pref("whimsy.feature.hover-cards");
   },
 
-  // WhimsyScamCheckChild: its own page showing. What it finds goes to
-  // WhimsyScamCheck.onSignals, which drops it unless the scam warning and
-  // AI are on (WhimsyScamCheck.enabled); the parent still asks any page
-  // itself (WhimsyScamCheck:Check) through getActor.
-  WhimsyScamCheck: (hub, event) =>
-    event.target == hub.document &&
-    pref("whimsy.feature.ai-scam-warning") &&
-    pref("whimsy.ai.enabled", false),
+  // WhimsyScamCheckChild: its own page showing, whatever the prefs. It
+  // checks the page and then watches it for a late form for a while, and
+  // the parent decides when signals arrive; so turning AI or the scam
+  // warning on while the page is open still covers a form drawn after
+  // that. No pref gate here, or such a page would go unwatched.
+  WhimsyScamCheck: (hub, event) => event.target == hub.document,
 
   // WhimsyAdultHistoryChild: the top document, both prefs, and a rating
   // label to read.

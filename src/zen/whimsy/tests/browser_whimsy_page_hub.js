@@ -15,7 +15,12 @@ const { WhimsyFieldEditor } = ChromeUtils.importESModule("resource:///modules/wh
 
 const DIR = getRootDirectory(gTestPath).replace("chrome://mochitests/content", "https://example.com");
 const PAGE = DIR + "whimsy_page_hub.html";
-const ROUTED = ROUTES.map(([name]) => name);
+const SCAM = DIR + "whimsy_page_hub_scam.html";
+// The scam check watches every page from the moment it shows (the parent
+// decides), so it's the one routed actor every page gets; the others are
+// created only when their feature has something to do.
+const ALWAYS = ["WhimsyScamCheck"];
+const ROUTED = ROUTES.map(([name]) => name).filter(name => !ALWAYS.includes(name));
 
 // Every pref a routed feature's test reads, off unless a task turns it on.
 const QUIET = [
@@ -28,8 +33,8 @@ const QUIET = [
 ];
 
 // The routed actors that exist in the tab's top document.
-function existing(browser) {
-  return SpecialPowers.spawn(browser, [ROUTED], names =>
+function existing(browser, names = ROUTED) {
+  return SpecialPowers.spawn(browser, [names], names =>
     names.filter(name => {
       try {
         return !!content.windowGlobalChild.getExistingActor(name);
@@ -78,6 +83,7 @@ add_task(async function a_page_with_nothing_to_do_gets_no_feature_actors() {
   const tab = await open();
   const browser = tab.linkedBrowser;
   ok(await hubExists(browser), "The page hub is in the page");
+  Assert.deepEqual(await existing(browser, ALWAYS), ALWAYS, "The scam check watches the page even with its warning off");
   Assert.deepEqual(await existing(browser), [], "Loading a page creates no routed feature actor");
 
   await focus(browser, "button");
@@ -164,4 +170,39 @@ add_task(async function load_creates_the_image_text_actor_when_on() {
   const tab = await open([["whimsy.feature.image-text", true]]);
   ok((await existing(tab.linkedBrowser)).includes("WhimsyImageText"), "With image text on, a page load creates its actor");
   await close(tab);
+});
+
+// On dev before the hub, the scam check watched every page from pageshow
+// whatever the prefs, so turning AI on mid-page still caught a form the
+// page drew after that. It still does.
+add_task(async function turning_ai_on_mid_page_still_checks_a_late_form() {
+  const { WhimsyScamCheck } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyScamCheck.sys.mjs");
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["whimsy.feature.ai-hints", false],
+      ["whimsy.feature.ai-scam-warning", true],
+      ["whimsy.ai.enabled", false],
+    ],
+  });
+  WhimsyScamCheck._visitCount = () => 0;
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, SCAM);
+  const browser = tab.linkedBrowser;
+  Assert.deepEqual(await existing(browser, ALWAYS), ALWAYS, "The page is watched while AI is off");
+
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.enabled", true]] });
+  await SpecialPowers.spawn(browser, [], () => {
+    content.document.getElementById("main").insertAdjacentHTML(
+      "beforeend",
+      '<form onsubmit="return false"><label>Account email<input type="email"></label><label>Password<input type="password"></label><button>Verify now</button></form>'
+    );
+  });
+  const box = gBrowser.getNotificationBox(browser);
+  await TestUtils.waitForCondition(
+    () => box.getNotificationWithValue("whimsy-scam-warning"),
+    "The form drawn after AI came on gets the scam warning"
+  );
+  WhimsyScamCheck._visitCount = null;
+  BrowserTestUtils.removeTab(tab);
+  await SpecialPowers.popPrefEnv();
+  await SpecialPowers.popPrefEnv();
 });
