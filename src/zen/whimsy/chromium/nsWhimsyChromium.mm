@@ -154,6 +154,11 @@ NSString* gNetLogPath = nil;
 bool gContextInitialized = false;
 int gOpenBrowsers = 0;
 int gClosedBrowsers = 0;
+// Every browser CEF created and hasn't closed, by id, one reference each,
+// whether or not a tab entry owns it, so shutdown can close them all.
+std::map<int, cef_browser_t*> gLiveBrowsers;
+// Set when DoShutdown starts: no new tab or context from then on.
+bool gShuttingDown = false;
 
 NSString* RuntimeDir() {
   const char* env = getenv("WHIMSY_CHROMIUM_RUNTIME");
@@ -1595,6 +1600,11 @@ void CEF_CALLBACK OnAfterCreated(cef_life_span_handler_t*,
                                  cef_browser_t* aBrowser) {
   gOpenBrowsers++;
   EntryForBrowser(aBrowser);
+  int bid = aBrowser->get_identifier(aBrowser);
+  if (!gLiveBrowsers.count(bid)) {
+    gLiveBrowsers[bid] = aBrowser;  // keeps this call's reference
+    return;
+  }
   Rel(aBrowser);
 }
 
@@ -1610,6 +1620,11 @@ void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
                                 cef_browser_t* aBrowser) {
   gOpenBrowsers--;
   gClosedBrowsers++;
+  auto it = gLiveBrowsers.find(aBrowser->get_identifier(aBrowser));
+  if (it != gLiveBrowsers.end()) {
+    Rel(it->second);
+    gLiveBrowsers.erase(it);
+  }
   Rel(aBrowser);
 }
 
@@ -2542,7 +2557,7 @@ bool Sym(F& aOut, const char* aName) {
 
 bool EnsureCef() {
   if (gState == CefState::Ready) {
-    return true;
+    return !gShuttingDown;
   }
   if (gState != CefState::Unloaded) {
     return false;
@@ -2764,6 +2779,10 @@ cef_request_context_t* ContextFor(NSString* aStore) {
   if (it != gContexts.end()) {
     return it->second;
   }
+  if (gState != CefState::Ready || gShuttingDown) {
+    // A context made now would outlive CefShutdown.
+    return nullptr;
+  }
   cef_request_context_settings_t settings = {};
   settings.size = sizeof(settings);
   settings.persist_session_cookies = 0;
@@ -2909,26 +2928,24 @@ NSDictionary* DoShutdown(NSString* aReason) {
   r[@"reason"] = aReason;
   r[@"helpersBefore"] = HelperProcesses();
   r[@"openBrowsersBefore"] = @(gOpenBrowsers);
+  r[@"tabsBefore"] = @(gTabs ? gTabs->Length() : 0);
+  gShuttingDown = true;
   double t0 = NowMs();
+  // Each tab closes as DestroyTab closes it: ask Chromium to close the
+  // browser, then take its host view out of the window at once. Chromium
+  // finishes the close (OnBeforeClose) only once its view is gone, so
+  // waiting with the views still in place never ends, and CefShutdown with
+  // live browsers trips a Chromium CHECK (SIGTRAP) as the app exits.
   if (gTabs) {
     for (auto& entry : *gTabs) {
       CancelPendingForTab(entry.mId);
       if (entry.mBrowser) {
-        cef_browser_host_t* host = entry.mBrowser->get_host(entry.mBrowser);
-        if (host) {
+        if (cef_browser_host_t* host =
+                entry.mBrowser->get_host(entry.mBrowser)) {
           host->close_browser(host, 1);
           Rel(host);
         }
       }
-    }
-  }
-  double end = NowMs() + 2000;
-  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns,
-                     [end] { return gOpenBrowsers <= 0 || NowMs() >= end; });
-  r[@"closeBrowsersMs"] = @(NowMs() - t0);
-  r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
-  if (gTabs) {
-    for (auto& entry : *gTabs) {
       Rel(entry.mBrowser);
       entry.mBrowser = nullptr;
       [entry.mHost removeFromSuperview];
@@ -2942,6 +2959,40 @@ NSDictionary* DoShutdown(NSString* aReason) {
     }
     gTabs = nullptr;
   }
+  // Browsers no tab owns (one whose tab was destroyed mid-close, or one
+  // Chromium opened itself) close too.
+  int untracked = 0;
+  for (auto& [bid, browser] : gLiveBrowsers) {
+    if (cef_browser_host_t* host = browser->get_host(browser)) {
+      host->close_browser(host, 1);
+      Rel(host);
+      untracked++;
+    }
+  }
+  r[@"liveBrowsersClosed"] = @(untracked);
+  // Pump CEF at every turn of the spin, not only when its own timer fires,
+  // so the closes finish as soon as Chromium can finish them. Not while
+  // DoShutdown runs inside a CEF callback: CEF's pump isn't reentrant.
+  double end = NowMs() + 2000;
+  SpinEventLoopUntil("WhimsyChromium::CloseAll"_ns, [end] {
+    if (gOpenBrowsers > 0 && !gInWork && gCef.do_message_loop_work) {
+      gInWork = true;
+      gCef.do_message_loop_work();
+      gInWork = false;
+    }
+    return gOpenBrowsers <= 0 || NowMs() >= end;
+  });
+  r[@"closeBrowsersMs"] = @(NowMs() - t0);
+  r[@"openBrowsersAfterClose"] = @(gOpenBrowsers);
+  for (auto& [bid, browser] : gLiveBrowsers) {
+    Rel(browser);
+  }
+  gLiveBrowsers.clear();
+  for (auto& [dl, download] : gChromiumDownloads) {
+    Rel(download.mCallback);
+  }
+  gChromiumDownloads.clear();
+  gRequestedDownloads.clear();
   gEvalPromises.clear();
   for (auto& [key, ctx] : gContexts) {
     RelContext(ctx);
