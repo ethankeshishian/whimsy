@@ -257,12 +257,19 @@ export const WhimsySpaceExtensions = {
       }
     }
     // The content-script guard (whimsy-profiles-process.js) reads this:
-    // web content processes don't see these extension prefs.
-    try {
-      Services.ppmm.sharedData.set(SHARED_KEY, shared);
-      Services.ppmm.sharedData.flush();
-    } catch (e) {
-      console.error("Whimsy: profile restrictions for content", e);
+    // web content processes don't see these extension prefs. W32 perf (P4,
+    // D2): a flush sends all of sharedData to every process, so it's sent
+    // only when the restrictions differ from what the processes already
+    // have; a change still goes out at once.
+    const serialized = JSON.stringify(shared);
+    if (serialized != this._publishedRestrictions) {
+      try {
+        Services.ppmm.sharedData.set(SHARED_KEY, shared);
+        Services.ppmm.sharedData.flush();
+        this._publishedRestrictions = serialized;
+      } catch (e) {
+        console.error("Whimsy: profile restrictions for content", e);
+      }
     }
     for (const extensionId of previouslyManaged) {
       if (!nowManaged.has(extensionId)) {
