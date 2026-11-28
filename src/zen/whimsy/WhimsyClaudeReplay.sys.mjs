@@ -27,11 +27,46 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIStore: "resource:///modules/whimsy/WhimsyAIStore.sys.mjs",
   WhimsyClaude: "resource:///modules/whimsy/WhimsyClaude.sys.mjs",
   WhimsyPrivate: "resource:///modules/whimsy/WhimsyPrivate.sys.mjs",
+  WhimsyUpdates: "resource:///modules/whimsy/WhimsyUpdates.sys.mjs",
+  Downloads: "resource://gre/modules/Downloads.sys.mjs",
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.ai-activity";
+const REPORT_FEATURE_PREF = "whimsy.feature.ai-run-report";
+const FEEDBACK_PREF = "app.feedback.baseURL";
+const FEEDBACK_URL = "https://github.com/ethankeshishian/whimsy/issues";
+
+// W32 Ask 8: a problem report's file keeps only what debugs a run. Nothing
+// the person saw, typed, or is named by leaves: no pages, addresses,
+// titles, targets, snapshots, chat text, app names, or error text. Every
+// value is from a fixed list, a number, or checked against a narrow shape.
+const REPORT_TOOLS = new Set([
+  "tabs_list", "tabs_create", "tabs_close", "navigate", "read_page", "get_page_text", "find",
+  "click", "type", "key", "form_input", "scroll", "screenshot", "save_pdf",
+]);
+// Error codes: the first that matches a step's error text, else "other".
+const REPORT_ERRORS = [
+  ["read-only", /read only/i],
+  ["ended", /\b(ended|stopped)\b/i],
+  ["not-started", /hasn't been started|not been started/i],
+  ["timeout", /time(d)? ?out/i],
+  ["not-found", /not found|no (such|element|match)|couldn'?t find/i],
+  ["denied", /denied|not allowed|blocked|declined|refused/i],
+  ["private", /private/i],
+  ["network", /network|offline|connection/i],
+  ["unknown-tool", /unknown tool/i],
+];
+const SAFE_WORD = /^[a-z][a-z0-9-]{0,39}$/;
+// Provider ids and model names: letters, digits, dots, dashes, colons,
+// underscores, and one slash (org/model), nothing like a path or a key.
+const SAFE_MODEL = /^(?!sk-)[A-Za-z0-9][A-Za-z0-9._:-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._:-]{0,62})?$/;
+const safeWord = v => (typeof v == "string" && SAFE_WORD.test(v) ? v : undefined);
+const safeModel = v => (typeof v == "string" && SAFE_MODEL.test(v) ? v : undefined);
+function errorCode(text) {
+  return REPORT_ERRORS.find(([, re]) => re.test(text || ""))?.[0] ?? "other";
+}
 const KEEP_PREF = "whimsy.claude.replay";
 const DAYS_PREF = "whimsy.ai.activity.days";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -241,6 +276,7 @@ export const WhimsyClaudeReplay = {
         client: task?.client == "whimsy" ? "whimsy" : "outside",
         clientName: clip(task?.clientName ?? "", 60),
         mode: task?.mode ?? "drive",
+        readOnly: !!task?.readOnly || undefined,
         kind: task?.kind == "routine" ? "routine" : "",
         threadId: task?.threadId ?? null,
         title: clip(task?.title ?? "", 120),
@@ -251,6 +287,13 @@ export const WhimsyClaudeReplay = {
       runs.unshift(run);
     }
     run.threadId ??= task?.threadId ?? null;
+    // Which model ran it, for a problem report (Ask 8).
+    if (task?.provider) {
+      run.provider = String(task.provider).slice(0, 64);
+    }
+    if (task?.model) {
+      run.model = String(task.model).slice(0, 128);
+    }
     run.pauses = Math.max(run.pauses ?? 0, task?.approvals ?? 0);
     run.steps.push(entry);
     run.end = entry.t;
@@ -409,6 +452,108 @@ export const WhimsyClaudeReplay = {
     state.runs = runs.filter(run => run.id != id);
     await this.save();
     Services.obs.notifyObservers(null, "whimsy-claude-replay-changed");
+  },
+
+  // ---- Report a problem (W32 Ask 8, option A) ----
+
+  get reportAvailable() {
+    return this.enabled && Services.prefs.getBoolPref(REPORT_FEATURE_PREF, true);
+  },
+
+  /**
+   * What a problem report attaches for `run`, scrubbed: `steps` adds each
+   * step's tool, time from the start, result, and an error code; `chat`
+   * adds the chat's message roles, card types, and states (never text).
+   * Nothing is attached when neither is ticked.
+   *
+   * @param {object} run  A run from runs().
+   * @param {{steps?: boolean, chat?: boolean, messages?: object[], version?: string}} opts
+   * @returns {object|null}
+   */
+  reportData(run, { steps = false, chat = false, messages = [], version = "" } = {}) {
+    if (!run || (!steps && !(chat && run.threadId))) {
+      return null;
+    }
+    const start = Number(run.start) || 0;
+    const at = t => Math.max(0, Math.round((Number(t) || start) - start));
+    const report = {
+      whimsy: /^[0-9A-Za-z.+-]{1,40}$/.test(version) ? version : undefined,
+      firefox: Services.appinfo.version,
+      os: Services.appinfo.OS,
+      run: {
+        agent: run.client == "whimsy" ? "whimsy" : "outside",
+        mode: run.mode == "background" ? "background" : "drive",
+        readOnly: !!run.readOnly,
+        routine: run.kind == "routine",
+        provider: safeModel(run.provider),
+        model: safeModel(run.model),
+        steps: run.steps?.length ?? 0,
+        failed: (run.steps ?? []).filter(step => !step.ok).length,
+        pauses: Number(run.pauses) || 0,
+        trimmed: !!run.trimmed,
+        durationMs: at(run.end),
+      },
+    };
+    if (steps) {
+      report.steps = (run.steps ?? []).map(step => {
+        const out = { tool: REPORT_TOOLS.has(step.tool) ? step.tool : "other", atMs: at(step.t), ok: !!step.ok };
+        if (!step.ok) {
+          out.error = errorCode(step.error);
+        }
+        return out;
+      });
+    }
+    if (chat && run.threadId) {
+      report.chat = (messages ?? []).map(m => {
+        const out = { role: ["user", "assistant", "card", "system"].includes(m.role) ? m.role : "other" };
+        if (m.role == "card") {
+          out.card = safeWord(m.card) ?? "other";
+          out.state = safeWord(m.state);
+        }
+        if (Number(m.time)) {
+          out.atMs = Math.round(Number(m.time) - start);
+        }
+        return out;
+      });
+    }
+    return report;
+  },
+
+  /** The report file's exact text, as the sheet shows it and saves it. */
+  reportText(run, opts) {
+    const data = this.reportData(run, opts);
+    return data ? JSON.stringify(data, null, 2) + "\n" : "";
+  },
+
+  /** The report's inputs for `run`: the chat's messages and Whimsy's version. */
+  async reportInputs(run) {
+    const messages = run?.threadId ? await lazy.WhimsyAIStore.messages(run.threadId).catch(() => []) : [];
+    const version = (await lazy.WhimsyUpdates.readVersion().catch(() => null))?.version ?? "";
+    return { messages, version };
+  },
+
+  /**
+   * Saves `text` (from reportText) as a new file in Downloads, or `dir`.
+   * Returns its path.
+   */
+  async saveReport(text, dir = null) {
+    dir ??= await lazy.Downloads.getPreferredDownloadsDirectory();
+    const path = await IOUtils.createUniqueFile(dir, "whimsy-agent-run.json", 0o600);
+    await IOUtils.writeUTF8(path, text);
+    return path;
+  },
+
+  /** The new GitHub issue's address, carrying only the person's own text. */
+  issueURL(text) {
+    let base = Services.prefs.getStringPref(FEEDBACK_PREF, FEEDBACK_URL).replace(/\/+$/, "");
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues$/.test(base)) {
+      base = FEEDBACK_URL;
+    }
+    const url = new URL(`${base}/new`);
+    if (text?.trim()) {
+      url.searchParams.set("body", text.trim().slice(0, 4000));
+    }
+    return url.href;
   },
 
   // A run as plain text, for Copy log.

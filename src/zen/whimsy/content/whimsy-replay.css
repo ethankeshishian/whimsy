@@ -434,3 +434,119 @@ h1 {
     animation: none !important;
   }
 }
+
+/* Report a problem (W32 Ask 8, A): a small sheet over the page. */
+
+.whimsy-replay-primary {
+  border-color: transparent;
+  background: var(--replay-accent);
+  color: #fff;
+}
+
+.whimsy-replay-primary:hover {
+  background: var(--replay-accent-ink);
+}
+
+#whimsy-replay-report-sheet {
+  width: min(460px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--replay-line);
+  border-radius: var(--replay-radius);
+  background: var(--replay-surface);
+  color: var(--replay-ink);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+}
+
+#whimsy-replay-report-sheet[open] {
+  animation: whimsy-replay-sheet-in 180ms var(--replay-ease);
+}
+
+#whimsy-replay-report-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+#whimsy-replay-report-sheet form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#whimsy-replay-report-title {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+#whimsy-replay-report-what {
+  resize: vertical;
+  min-height: 80px;
+  padding: 8px 10px;
+  border: 1px solid var(--replay-line);
+  border-radius: 8px;
+  background: var(--replay-bg);
+  color: inherit;
+  font: inherit;
+}
+
+#whimsy-replay-report-what:focus-visible,
+#whimsy-replay-report-preview:focus-visible,
+.whimsy-replay-report-attachments input:focus-visible {
+  outline: 2px solid var(--replay-accent);
+  outline-offset: 2px;
+}
+
+.whimsy-replay-report-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.whimsy-replay-report-attachments label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.whimsy-replay-report-attachments label[hidden] {
+  display: none;
+}
+
+.whimsy-replay-report-attachments input {
+  margin: 0;
+  accent-color: var(--replay-accent);
+}
+
+#whimsy-replay-report-preview {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--replay-sunken);
+  font: 11px/1.4 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap;
+}
+
+.whimsy-replay-report-small {
+  font-size: 12px;
+}
+
+.whimsy-replay-report-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+@keyframes whimsy-replay-sheet-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #whimsy-replay-report-sheet[open] {
+    animation: none;
+  }
+}

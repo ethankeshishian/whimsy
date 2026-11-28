@@ -591,6 +591,9 @@ support-files = ["whimsy_claude_hidden.html", "whimsy_claude_injection.html"]
 ["browser_whimsy_claude_replay.js"]
 support-files = ["whimsy_claude.html"]
 
+# W32 Ask 8 (A): Report a problem with an agent run, scrubbed.
+["browser_whimsy_replay_report.js"]
+
 # wave5/quick: QR code for any page (page menu, command bar, private/Scratch excluded).
 ["browser_whimsy_qrcode.js"]
 
@@ -1313,6 +1316,10 @@ support-files = ["head_video_w23.js", "whimsy_video_vtt.html", "whimsy_video_vtt
 # notices, end of task, outside apps' threads) and this lane's screenshots.
 ["browser_whimsy_chat_agent.js"]
 support-files = ["whimsy_chat_article.html", "whimsy_agent_checkout.html"]
+
+# W32 Ask 7 (B): Read only, a switch per chat beside Drive and Background.
+["browser_whimsy_agent_read_only.js"]
+support-files = ["whimsy_chat_article.html"]
 
 ["browser_whimsy_chat_agent_route.js"]
 support-files = ["whimsy_chat_article.html"]
