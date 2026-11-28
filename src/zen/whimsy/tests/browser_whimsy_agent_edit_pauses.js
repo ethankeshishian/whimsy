@@ -138,6 +138,9 @@ add_task(async function off_switches_skip_their_pause_only() {
 });
 
 add_task(async function card_fields_edit_and_tag() {
+  // The chat answers only on a provider in the order, and a fresh profile's
+  // order is empty: without one, the question gets an error, not an answer.
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.order", "claude"], ["whimsy.ai.off", ""]] });
   await WhimsyAIStore._resetForTesting(PathUtils.join(PathUtils.tempDir, "whimsy-edit-pauses-" + Math.random().toString(16).slice(2)));
   WhimsyAgentTasks._resetForTesting();
   WhimsyChatAgent._resetForTesting();
@@ -145,52 +148,57 @@ add_task(async function card_fields_edit_and_tag() {
     yield { type: "text", delta: "Answer to " + request.lastUserText };
   });
   const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, ARTICLE);
-  if (!chat().isOpen) {
-    EventUtils.synthesizeKey("e", { accelKey: true });
+  try {
+    if (!chat().isOpen) {
+      EventUtils.synthesizeKey("e", { accelKey: true });
+    }
+    await TestUtils.waitForCondition(() => chat().isOpen && chat().ready, "Chat is open");
+    chat().composer.focus();
+    EventUtils.sendString("What is this page about?");
+    EventUtils.synthesizeKey("KEY_Enter");
+    await TestUtils.waitForCondition(() => chat().thread?.id && part(".whimsy-chat-msg[data-role='ai']:not([busy])"), "A saved thread");
+
+    const task = WhimsyAgentTasks.start({ client: "whimsy", mode: "drive", threadId: chat().thread.id, title: "Reply to Sam" });
+    WhimsyAgentTasks.pause(task.id, {
+      kind: "send", host: "mail.google.com",
+      preview: { title: "Send this on mail.google.com?", press: "Send", fields: [
+        { label: "To", value: "sam@acme.co", editable: true, index: 0 },
+        { label: "Message", value: "Thursday works.", editable: true, index: 2, multiline: true },
+      ] },
+    });
+    const card = await TestUtils.waitForCondition(() => part(".whimsy-agent-card[data-card='agent-pause'][data-focus]"), "The pause card is in");
+    const inputs = [...card.querySelectorAll(".whimsy-agent-edit")];
+    is(inputs.length, 2, "Each value is a field");
+    is(inputs[0].localName, "input", "a line for To");
+    is(inputs[1].localName, "textarea", "and a text area for the message");
+    is(inputs[1].value, "Thursday works.", "holding the value");
+    is(card.querySelector(".whimsy-agent-edit-note")?.getAttribute("data-l10n-id"), "whimsy-agent-chat-edit-note", "The note says it's checked again");
+    const labels = [...card.querySelectorAll(".whimsy-agent-actions > .whimsy-agent-btn")].map(b => b.getAttribute("data-l10n-id"));
+    ok(!labels.includes("whimsy-agent-chat-verb-edit-it"), "No I'll edit it: the card is where you edit");
+    const tag = card.querySelector(".whimsy-agent-tag-edited");
+    ok(tag?.hidden, "No You edited tag yet");
+
+    inputs[1].focus();
+    inputs[1].select();
+    EventUtils.sendString("Thursday at 2 works. See you then!");
+    ok(!tag.hidden, "Typing shows You edited");
+    EventUtils.synthesizeKey("KEY_Enter");
+    is(task.pause.choice, null, "Return in a field never sends");
+    const decided = WhimsyAgentTasks.wait(task, task.pause);
+    card.querySelector("[data-choice='do']").click();
+    is(await decided, "do", "Send");
+    Assert.deepEqual(task.pause.edits.map(e => e.index), [2], "Only the changed field goes back");
+    ok(task.pause.edits[0].value.startsWith("Thursday at 2 works."), "with what the person wrote");
+  } finally {
+    WhimsyAgentTasks._resetForTesting();
+    if (chat().isOpen) {
+      chat().close({ reason: "key" });
+      await TestUtils.waitForCondition(() => el().hidden, "Chat closed");
+    }
+    BrowserTestUtils.removeTab(tab);
+    WhimsyAIProviders.setTestProvider(null);
+    await SpecialPowers.popPrefEnv();
   }
-  await TestUtils.waitForCondition(() => chat().isOpen && chat().ready, "Chat is open");
-  chat().composer.focus();
-  EventUtils.sendString("What is this page about?");
-  EventUtils.synthesizeKey("KEY_Enter");
-  await TestUtils.waitForCondition(() => chat().thread?.id && part(".whimsy-chat-msg[data-role='ai']:not([busy])"), "A saved thread");
-
-  const task = WhimsyAgentTasks.start({ client: "whimsy", mode: "drive", threadId: chat().thread.id, title: "Reply to Sam" });
-  WhimsyAgentTasks.pause(task.id, {
-    kind: "send", host: "mail.google.com",
-    preview: { title: "Send this on mail.google.com?", press: "Send", fields: [
-      { label: "To", value: "sam@acme.co", editable: true, index: 0 },
-      { label: "Message", value: "Thursday works.", editable: true, index: 2, multiline: true },
-    ] },
-  });
-  const card = await TestUtils.waitForCondition(() => part(".whimsy-agent-card[data-card='agent-pause'][data-focus]"), "The pause card is in");
-  const inputs = [...card.querySelectorAll(".whimsy-agent-edit")];
-  is(inputs.length, 2, "Each value is a field");
-  is(inputs[0].localName, "input", "a line for To");
-  is(inputs[1].localName, "textarea", "and a text area for the message");
-  is(inputs[1].value, "Thursday works.", "holding the value");
-  is(card.querySelector(".whimsy-agent-edit-note")?.getAttribute("data-l10n-id"), "whimsy-agent-chat-edit-note", "The note says it's checked again");
-  const labels = [...card.querySelectorAll(".whimsy-agent-actions > .whimsy-agent-btn")].map(b => b.getAttribute("data-l10n-id"));
-  ok(!labels.includes("whimsy-agent-chat-verb-edit-it"), "No I'll edit it: the card is where you edit");
-  const tag = card.querySelector(".whimsy-agent-tag-edited");
-  ok(tag?.hidden, "No You edited tag yet");
-
-  inputs[1].focus();
-  inputs[1].select();
-  EventUtils.sendString("Thursday at 2 works. See you then!");
-  ok(!tag.hidden, "Typing shows You edited");
-  EventUtils.synthesizeKey("KEY_Enter");
-  is(task.pause.choice, null, "Return in a field never sends");
-  const decided = WhimsyAgentTasks.wait(task, task.pause);
-  card.querySelector("[data-choice='do']").click();
-  is(await decided, "do", "Send");
-  Assert.deepEqual(task.pause.edits.map(e => e.index), [2], "Only the changed field goes back");
-  ok(task.pause.edits[0].value.startsWith("Thursday at 2 works."), "with what the person wrote");
-
-  WhimsyAgentTasks._resetForTesting();
-  chat().close({ reason: "key" });
-  await TestUtils.waitForCondition(() => el().hidden, "Chat closed");
-  BrowserTestUtils.removeTab(tab);
-  WhimsyAIProviders.setTestProvider(null);
 });
 
 add_task(async function settings_pauses_are_switches() {
