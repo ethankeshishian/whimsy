@@ -359,18 +359,28 @@ add_task(async function upload_offers_only_this_profiles_downloads() {
     "resource:///modules/whimsy/WhimsyUploadParent.sys.mjs"
   );
   const made = [];
+  // Finished downloads, as the list holds them after a restart: the file is
+  // written here and the download is made already succeeded. Not start():
+  // a finished normal download waits on macOS's Spotlight server to record
+  // where it came from (DownloadPlatform's AddOriginMetadataToFile), and
+  // when that server stalls, each one takes 20 seconds.
   async function download(name, source, kind) {
     const list = await Downloads.getList(kind);
     const target = PathUtils.join(PathUtils.tempDir, name);
-    const d = await Downloads.createDownload({ source: { url: "data:text/plain,iso", ...source }, target });
-    await list.add(d);
-    await d.start();
+    await IOUtils.writeUTF8(target, "iso");
+    const d = await Downloads.createDownload({
+      source: { url: "data:text/plain,iso", ...source },
+      target,
+      succeeded: true,
+      startTime: new Date(),
+    });
     made.push([list, d, target]);
+    await list.add(d);
   }
-  await download("iso-default.txt", {}, Downloads.PUBLIC);
-  await download("iso-work.txt", { userContextId: work }, Downloads.PUBLIC);
-  await download("iso-private.txt", { isPrivate: true }, Downloads.PRIVATE);
   try {
+    await download("iso-default.txt", {}, Downloads.PUBLIC);
+    await download("iso-work.txt", { userContextId: work }, Downloads.PUBLIC);
+    await download("iso-private.txt", { isPrivate: true }, Downloads.PRIVATE);
     const names = async opts => (await WhimsyUploadParent.recentDownloads(opts)).map(d => d.name);
     const inDefault = await names({});
     ok(inDefault.includes("iso-default.txt"), "Default sees its own download");
