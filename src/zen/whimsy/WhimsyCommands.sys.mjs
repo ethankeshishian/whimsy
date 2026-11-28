@@ -45,6 +45,8 @@ const AUTO_KEY_ATTR = "whimsy-command-key";
 // W30 U6: a key that lost its default to another binding names that key here,
 // so a cheat sheet or test can see it isn't bound and why; never silently.
 const CONFLICT_ATTR = "whimsy-key-conflict";
+// W32 Elaris E4: a taken key moves instead of being refused.
+const KEY_MOVES_PREF = "whimsy.feature.key-moves";
 const GROUP_L10N_ID = "whimsy-cheatsheet-group-whimsy";
 // wave10/mini: commands whose keys work only inside one kind of window
 // (spec.scope) get their own group in about:keyboard, listed from every
@@ -521,20 +523,42 @@ export const WhimsyCommands = {
 
   /**
    * Change a command's shortcut from code (what about:keyboard does when
-   * the person types one). Refuses a shortcut another key uses, in any
-   * open browser window. Saved by CustomKeys, so it lasts across restarts
+   * the person types one). Saved by CustomKeys, so it lasts across restarts
    * and applies to every window. `binding` null clears it.
    *
-   * @returns {{ ok: boolean, conflict: Element|null }}
+   * W32 Elaris E4: a shortcut another key uses moves here, as it does in
+   * about:keyboard: that key is cleared and marked (CONFLICT_ATTR) with the
+   * key that took it. A key that can't change (internal, such as Hide
+   * Whimsy) never moves, so that shortcut is refused, as is any taken key
+   * with whimsy.feature.key-moves off. Keys of another scope (Mini
+   * Whimsy's) never fire in the same window, so they don't count.
+   *
+   * @returns {{ ok: boolean, conflict: Element|null, moved: Element|null }}
    */
   rebind(id, binding) {
     const entry = entries.get(id) ?? this.forKey(id);
     const keyId = entry?.keyId ?? id;
+    let moved = null;
     if (binding) {
-      for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      const scope = entry?.scope ?? null;
+      const taken = new Set();
+      const windows = [...Services.wm.getEnumerator("navigator:browser")];
+      for (const win of windows) {
         const conflict = this.findConflict(win.document, binding, keyId);
-        if (conflict) {
-          return { ok: false, conflict };
+        if (!conflict || (this.forKey(conflict.id)?.scope ?? null) != scope) {
+          continue;
+        }
+        const movable = Services.prefs.getBoolPref(KEY_MOVES_PREF, true);
+        if (!movable || !conflict.id || conflict.getAttribute("internal") == "true") {
+          return { ok: false, conflict, moved: null };
+        }
+        moved ??= conflict;
+        taken.add(conflict.id);
+      }
+      for (const takenId of taken) {
+        lazy.CustomKeys.clearKey(takenId);
+        for (const win of windows) {
+          win.document.getElementById(takenId)?.setAttribute(CONFLICT_ATTR, keyId);
         }
       }
       lazy.CustomKeys.changeKey(keyId, {
@@ -545,7 +569,7 @@ export const WhimsyCommands = {
     } else {
       lazy.CustomKeys.clearKey(keyId);
     }
-    return { ok: true, conflict: null };
+    return { ok: true, conflict: null, moved };
   },
 
   reset(id) {

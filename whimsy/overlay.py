@@ -1951,6 +1951,11 @@ FEATURES = [
      "detect": [("src/zen", r"(?i)fire-?button|ZenFireButton")]},
     {"id": "heavy-tabs", "title": "Find heavy tabs: the tabs using the most memory/CPU, with a close button (Opera GX)",
      "detect": [("src/zen", r"(?i)heavy-?tabs|hot-?tabs-?killer|ZenHeavyTabs")]},
+    # W32 Elaris E2/E4.
+    {"id": "sleep-reasons", "title": "Heavy Tabs says what sleeping tabs free, why each tab slept, and why a tab stays awake (Elaris)",
+     "detect": [("src/zen", r"(?i)ZenTabSleep|zen-?sleep-?reasons?")]},
+    {"id": "key-moves", "title": "Keyboard Shortcuts: a taken key moves to the action you give it, with Undo in a toast (Elaris)",
+     "detect": [("src/zen", r"(?i)ZenKeyMoves|zen-?key-?moves?")]},
     # batch6: split view extras.
     {"id": "split-link-click", "title": "Shift+click a link opens it in a split (opt-in, Zen PR#15241)",
      "detect": [("src/zen/split-view", r"(?i)shift.*click.*split|modifier.*click.*split")]},

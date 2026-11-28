@@ -621,6 +621,26 @@
       "command": null
     },
     {
+      "id": "sleep-reasons",
+      "name": "Sleep Reasons",
+      "text": "Heavy Tabs says what sleeping tabs free, why each tab slept, and why a tab stays awake (Elaris)",
+      "section": "Tabs and spaces",
+      "pref": "whimsy.feature.sleep-reasons",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "key-moves",
+      "name": "Key Moves",
+      "text": "Keyboard Shortcuts: a taken key moves to the action you give it, with Undo in a toast (Elaris)",
+      "section": "Keyboard",
+      "pref": "whimsy.feature.key-moves",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
       "id": "split-link-click",
       "name": "Split Link Click",
       "text": "Shift+click a link opens it in a split (opt-in, Zen PR#15241)",

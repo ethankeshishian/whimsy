@@ -204,18 +204,59 @@ add_task(function test_rebinding_a_default_and_back() {
   is(keyEl.getAttribute("modifiers"), "accel", "...with Cmd");
 });
 
-add_task(function test_conflicts_are_refused() {
+// W32 Elaris E4: a taken key moves to the command it's given, and the key
+// that lost it is cleared and names the new owner. A key that can't change
+// (Hide Whimsy) is still refused.
+add_task(async function test_a_taken_key_moves() {
+  const { CONFLICT_ATTR } = WhimsyCommands;
   const keyEl = document.getElementById("key_whimsyFocusSidebar");
+  const compact = document.getElementById("zen-compact-mode-toggle");
   const taken = WhimsyCommands.rebind("whimsy-focus-sidebar", { key: "S", modifiers: "accel" });
-  ok(!taken.ok, "Cmd+S is refused");
-  is(taken.conflict?.id, "zen-compact-mode-toggle", "...because compact mode has it");
-  ok(!keyEl.hasAttribute("key"), "Focus Sidebar stays unbound");
+  ok(taken.ok, "Cmd+S moves to Focus Sidebar");
+  is(taken.moved?.id, "zen-compact-mode-toggle", "...from compact mode, which had it");
+  is(keyEl.getAttribute("key"), "S", "Focus Sidebar has Cmd+S");
+  ok(!compact.hasAttribute("key"), "Compact mode loses it");
+  is(compact.getAttribute(CONFLICT_ATTR), "key_whimsyFocusSidebar", "...and names who has it");
+  WhimsyCommands.reset("whimsy-focus-sidebar");
+  CustomKeys.resetKey("zen-compact-mode-toggle");
+  compact.removeAttribute(CONFLICT_ATTR);
+  is(compact.getAttribute("key"), "S", "Resetting gives compact mode Cmd+S back");
 
+  const prev = document.getElementById("key_whimsyTabPrev");
+  const next = document.getElementById("key_whimsyTabNext");
   const own = WhimsyCommands.rebind("whimsy-tab-prev", { keycode: "VK_DOWN", modifiers: "accel,alt" });
-  ok(!own.ok, "Another Whimsy command's shortcut is refused too");
-  is(own.conflict?.id, "key_whimsyTabNext", "...naming the command that has it");
-  is(document.getElementById("key_whimsyTabPrev").getAttribute("keycode"), "VK_UP", "Previous Tab keeps its key");
+  ok(own.ok, "Another Whimsy command's shortcut moves too");
+  is(own.moved?.id, "key_whimsyTabNext", "...from the command that had it");
+  is(prev.getAttribute("keycode"), "VK_DOWN", "Previous Tab has it");
+  ok(!next.hasAttribute("keycode") && !next.hasAttribute("key"), "Next Tab has no shortcut");
+  WhimsyCommands.reset("whimsy-tab-prev");
+  WhimsyCommands.reset("whimsy-tab-next");
+  next.removeAttribute(CONFLICT_ATTR);
+  is(prev.getAttribute("keycode"), "VK_UP", "Previous Tab gets its key back");
+  is(next.getAttribute("keycode"), "VK_DOWN", "...and Next Tab its own");
 
+  if (AppConstants.platform == "macosx") {
+    const hide = document.getElementById("key_hideThisAppCmdMac");
+    const locked = WhimsyCommands.rebind("whimsy-focus-sidebar", {
+      key: hide.getAttribute("key"),
+      modifiers: "accel",
+    });
+    ok(!locked.ok, "Hide Whimsy's Cmd+H can't move");
+    is(locked.conflict?.id, "key_hideThisAppCmdMac", "...naming Hide Whimsy");
+    ok(hide.hasAttribute("key"), "Hide Whimsy keeps it");
+    ok(!keyEl.hasAttribute("key"), "Focus Sidebar stays unbound");
+  }
+
+  // With the switch off, a taken key is refused, as before.
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.key-moves", false]] });
+  const refused = WhimsyCommands.rebind("whimsy-focus-sidebar", { key: "S", modifiers: "accel" });
+  ok(!refused.ok, "With key moves off, Cmd+S is refused");
+  is(refused.conflict?.id, "zen-compact-mode-toggle", "...because compact mode has it");
+  is(compact.getAttribute("key"), "S", "...and compact mode keeps it");
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(function test_a_taken_default_is_left_unbound() {
   // A default that collides is registered unbound rather than shadowing.
   const probe = WhimsyCommands.register(window, {
     id: "whimsy-test-conflict-probe",

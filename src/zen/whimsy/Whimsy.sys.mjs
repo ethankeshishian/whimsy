@@ -65,6 +65,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyPasteTabs: "resource:///modules/whimsy/WhimsyPasteTabs.sys.mjs",
   WhimsyFireButton: "resource:///modules/whimsy/WhimsyFireButton.sys.mjs",
   WhimsyHeavyTabs: "resource:///modules/whimsy/WhimsyHeavyTabs.sys.mjs",
+  WhimsyTabSleep: "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs",
   // W11-07: Whimsy Home or Firefox Home for new windows and new tabs.
   WhimsyHome: "resource:///modules/whimsy/WhimsyHome.sys.mjs",
   WhimsySpaceArchive: "resource:///modules/whimsy/WhimsySpaceArchive.sys.mjs", // batch9: spaces
@@ -1078,6 +1079,8 @@ export const Whimsy = {
         .catch(e => console.error("Whimsy: favicon-home", e))
     );
     run("heavy-tabs", () => lazy.WhimsyHeavyTabs.initWindow(win));
+    // W32 Elaris E2: why tabs sleep (Heavy Tabs reads it).
+    run("sleep-reasons", () => lazy.WhimsyTabSleep.initWindow(win));
     run("tree-tabs", () =>
       win.gZenWorkspaces?.promiseInitialized
         ?.then(() => lazy.WhimsyTreeTabs.initWindow(win))
