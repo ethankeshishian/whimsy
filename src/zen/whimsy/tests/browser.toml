@@ -198,6 +198,12 @@ support-files = ["whimsy_pagedev.html", "whimsy_pagedev.html^headers^", "whimsy_
 
 ["browser_whimsy_strip_tracking.js"]
 
+# W32 P6: WhimsyCache is bounded and gives memory back on memory-pressure; the caches moved onto it keep their behaviour.
+["browser_whimsy_cache.js"]
+
+# W32 P6: WhimsyStore writes a burst once, atomically, and flushes at quit and idle-daily.
+["browser_whimsy_store.js"]
+
 ["browser_whimsy_tab_badges.js"]
 
 ["browser_whimsy_tab_volume.js"]
