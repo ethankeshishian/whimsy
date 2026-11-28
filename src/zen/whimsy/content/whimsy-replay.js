@@ -161,6 +161,7 @@
     $("whimsy-replay-run-meta").textContent =
       `${when.format(run.start)} – ${clock.format(run.end)}` + (run.clientName ? ` · ${run.clientName}` : "");
     $("whimsy-replay-trimmed").hidden = !run.trimmed;
+    $("whimsy-replay-report").hidden = !WhimsyClaudeReplay.reportAvailable;
     renderStrip();
     show(0);
   }
@@ -215,6 +216,46 @@
     const status = $("whimsy-replay-status");
     document.l10n.setAttributes(status, "whimsy-replay-copied");
     window.browsingContext.topChromeWindow?.gZenUIManager?.showToast?.("whimsy-replay-copied");
+  });
+
+  // ---- Report a problem (W32 Ask 8, A) ----
+  const sheet = $("whimsy-replay-report-sheet");
+  let reportRun = null;
+  let reportInputs = { messages: [], version: "" };
+  const reportOpts = () => ({
+    steps: $("whimsy-replay-report-steps").checked,
+    chat: !!reportRun?.threadId && $("whimsy-replay-report-chat").checked,
+    ...reportInputs,
+  });
+  $("whimsy-replay-report").addEventListener("click", async () => {
+    if (!run) {
+      return;
+    }
+    reportRun = run;
+    reportInputs = await WhimsyClaudeReplay.reportInputs(run);
+    $("whimsy-replay-report-what").value = "";
+    $("whimsy-replay-report-steps").checked = false;
+    $("whimsy-replay-report-chat").checked = false;
+    $("whimsy-replay-report-chat-row").hidden = !run.threadId;
+    document.l10n.setAttributes($("whimsy-replay-report-steps-label"), "whimsy-replay-report-steps", { count: run.steps.length });
+    sheet.showModal();
+    $("whimsy-replay-report-what").focus();
+  });
+  $("whimsy-replay-report-cancel").addEventListener("click", () => sheet.close());
+  sheet.addEventListener("close", () => {
+    reportRun = null;
+  });
+  $("whimsy-replay-report-open").addEventListener("click", async () => {
+    if (!reportRun) {
+      return;
+    }
+    const text = WhimsyClaudeReplay.reportText(reportRun, reportOpts());
+    const url = WhimsyClaudeReplay.issueURL($("whimsy-replay-report-what").value);
+    sheet.close();
+    if (text) {
+      await WhimsyClaudeReplay.saveReport(text);
+    }
+    window.browsingContext.topChromeWindow?.openTrustedLinkIn(url, "tab");
   });
 
   $("whimsy-replay-delete").addEventListener("click", async () => {

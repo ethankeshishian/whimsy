@@ -236,6 +236,12 @@ function sigOf(name, args) {
   return JSON.stringify([name, tabId ?? null, ref ?? null, coordinate ?? null, typed ?? null, value ?? null, keys ?? null, url ?? null, limit ?? null, cursor ?? null, query ?? null, windowId ?? null]);
 }
 
+// W32 Ask 7: the tools a Read only task may not use: they click, type,
+// press keys, set fields, or save files. Opening, reading, searching (a
+// search address), scrolling, and screenshots stay.
+const ACT_TOOLS = new Set(["click", "type", "key", "form_input", "save_pdf"]);
+const READ_ONLY_TEXT = "Read only is on in this chat: you may open, read, and search pages, but never click, type, press keys, or submit. Reply done and say this task needs Read only turned off.";
+
 const tabArg = { tabId: { type: "integer", description: "A tabId from tabs_list or tabs_create." } };
 const TOOLS = [
   {
@@ -393,6 +399,7 @@ function text(value) {
 
 export const WhimsyClaude = {
   TOOLS,
+  ACT_TOOLS,
   ToolError,
   timing,
 
@@ -835,6 +842,9 @@ export const WhimsyClaude = {
       }
       if (task.state == "planning") {
         return { content: [text("The plan hasn't been started yet.")], isError: true };
+      }
+      if (task.readOnly && ACT_TOOLS.has(name)) {
+        return { content: [text(READ_ONLY_TEXT)], isError: true };
       }
     }
     const ctx = { task, generation: task.generation, serverGeneration: state.generation, outside, sig: sigOf(name, args) };

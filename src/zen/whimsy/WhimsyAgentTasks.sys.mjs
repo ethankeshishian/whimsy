@@ -143,16 +143,20 @@ export const WhimsyAgentTasks = {
   /**
    * @param {{client?: string, clientName?: string, mode?: "drive"|"background",
    *   threadId?: string, spaceId?: string, plan?: object, namedSpaceIds?: string[],
-   *   title?: string, session?: string}} opts
+   *   title?: string, session?: string, readOnly?: boolean}} opts
    */
   start({ client = "whimsy", clientName = "", mode = "drive", threadId = null, spaceId = null, plan = null,
-    namedSpaceIds = [], title = "", session = null, sites = [], origins = [], kind = "" } = {}) {
+    namedSpaceIds = [], title = "", session = null, sites = [], origins = [], kind = "", readOnly = false } = {}) {
     this.init();
     const task = {
       id: uuid(),
       client,
       clientName: clientName || client,
       mode: mode == "background" ? "background" : "drive",
+      // W32 Ask 7: Read only (the chat's switch). In either mode the task
+      // opens, reads, and searches pages, but never clicks, types, or
+      // submits (WhimsyClaude.runTool refuses those tools).
+      readOnly: !!readOnly,
       // "routine" when a routine started it (Settings › Activity labels it so).
       kind: kind == "routine" ? "routine" : "",
       // Pauses the person approved, for Activity's "paused once, you approved".

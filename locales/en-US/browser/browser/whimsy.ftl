@@ -2093,6 +2093,17 @@ whimsy-replay-open = Open Page
 whimsy-replay-copy = Copy Log
 whimsy-replay-copied = Log copied
 whimsy-replay-delete = Delete Run
+# W32 Ask 8 (A): Report a problem with a run.
+whimsy-replay-report = Report a Problem…
+whimsy-replay-report-title = Report a problem with this run
+whimsy-replay-report-what =
+    .placeholder = What went wrong?
+whimsy-replay-report-attach = Attach
+# $count (Number) - steps in the run
+whimsy-replay-report-steps = The agent’s steps ({ $count })
+whimsy-replay-report-chat = This chat
+whimsy-replay-report-where = GitHub issues are public. Whimsy opens one with your text and saves what you attach to Downloads for you to add.
+whimsy-replay-report-open = Open GitHub Issue
 whimsy-replay-no-thumb = No snapshot for this step
 whimsy-replay-trimmed = This run was long, so its oldest steps were dropped.
 # $error (String) - why the step failed
@@ -7478,6 +7489,11 @@ whimsy-agent-chat-tag-background = { $tabs ->
    *[other] Background · { $tabs } tabs
 }
 whimsy-agent-chat-tag-reads-only = Reads only
+# W32 Ask 7 (B): the per-chat switch beside Drive and Background, and the
+# plan card when a task needs to act while it's on.
+whimsy-agent-chat-read-only-chip = Read only
+whimsy-agent-chat-needs-act = This task needs clicking and typing, and the agent is set to read only.
+whimsy-agent-chat-needs-act-b = Turn off Read only below to let it act.
 whimsy-agent-chat-tag-paused = Paused
 whimsy-agent-chat-tag-whimsy = From { -brand-short-name }
 whimsy-agent-chat-tag-approved = You approved

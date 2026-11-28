@@ -2151,6 +2151,26 @@
       "command": null
     },
     {
+      "id": "ai-agent-read-only",
+      "name": "AI Agent Read Only",
+      "text": "Agent Read only: a switch per chat beside Drive and Background; the agent opens, reads, and searches, but never clicks, types, or submits",
+      "section": "AI",
+      "pref": "whimsy.feature.ai-agent-read-only",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "ai-run-report",
+      "name": "AI Run Report",
+      "text": "Report a problem with an agent run: a GitHub issue with your text, plus a scrubbed run file in Downloads",
+      "section": "AI",
+      "pref": "whimsy.feature.ai-run-report",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
       "id": "ai-task-folder",
       "name": "AI Task Folder",
       "text": "Task folders: an agent's tabs sit in their own unpinned folder that dissolves when done",
