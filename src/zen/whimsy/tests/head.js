@@ -307,6 +307,29 @@ async function whimsyShowSelectedTab(win = window, { required = true } = {}) {
   return gBrowser.selectedTab;
 }
 
+// Closes the tabs a file opened, keeping the window's own tab. Zen's hidden
+// empty tab is in gBrowser.tabs, first in the space's strip
+// (ZenSpaceManager.makeSureEmptyTabIsFirst), so the old cleanup
+// `while (gBrowser.tabs.length > 1) removeTab(gBrowser.tabs.at(-1))` (or
+// tabs[1]) closed the harness's tab and kept only the empty one: every
+// later file in the run started with only hidden tabs selected ("No shown
+// tab to select" in the log), and hover cards' background-tab reads there
+// took 5s or more. This keeps the first real tab, unpinned and in this
+// space if there is one, selects it before the others close (so Zen
+// doesn't fall back to its empty tab), and closes the rest.
+function whimsyCloseExtraTabs(win = window) {
+  const gBrowser = win.gBrowser;
+  const real = gBrowser.tabs.filter(t => !t.closing && !t.hasAttribute("zen-empty-tab"));
+  const keep = real.find(t => !t.pinned && !t.hidden) ?? real.find(t => !t.pinned) ?? real[0];
+  if (!keep) {
+    return Promise.resolve();
+  }
+  if (gBrowser.selectedTab != keep) {
+    gBrowser.selectedTab = keep;
+  }
+  return Promise.all(real.filter(t => t != keep).reverse().map(t => BrowserTestUtils.removeTab(t)));
+}
+
 // Panels and cards anchored on the selected tab: a focused window and a
 // selected tab with a box. Returns the tab.
 async function whimsyReadyForTabPopup(win = window) {

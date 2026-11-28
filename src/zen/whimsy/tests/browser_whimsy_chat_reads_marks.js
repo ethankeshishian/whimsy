@@ -66,13 +66,11 @@ const answered = () => TestUtils.waitForCondition(() => !part(".whimsy-chat-msg[
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.enabled", true], ["whimsy.feature.ai-hints", false], ["whimsy.ai.order", "claude"], ["whimsy.ai.off", ""]] });
   WhimsyAIProviders.setTestProvider(defaultProvider);
-  registerCleanupFunction(() => {
+  registerCleanupFunction(async () => {
     if (chat().isOpen) {
       chat().close({ reason: "key" });
     }
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+    await whimsyCloseExtraTabs();
     WhimsyAIProviders.setTestProvider(null);
   });
 });
