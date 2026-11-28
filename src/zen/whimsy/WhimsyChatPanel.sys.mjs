@@ -37,6 +37,7 @@ const HTML_NS = "http://www.w3.org/1999/xhtml";
 const SHEET = "chrome://browser/content/whimsy/whimsy-chat.css";
 const ICONS = "chrome://browser/content/whimsy/icons/";
 const FEATURE_PREF = "whimsy.feature.ai-chat";
+const PINS_PREF = "whimsy.feature.ai-chat-pins";
 const AI_PREF = "whimsy.ai.enabled";
 const SIDE_PREF = "whimsy.chat.side";
 const WIDTH_PREF = "whimsy.chat.width";
@@ -253,6 +254,8 @@ class ChatPanel {
       toggle: () => this.toggle(),
       close: opts => this.close(opts),
       isOpen: () => this.isOpen,
+      // W32 ask-3: the thread the person is looking at, if any.
+      showing: () => (this.isOpen && !this.listOpen ? this.thread?.id ?? null : null),
     };
   }
 
@@ -1208,6 +1211,10 @@ class ChatPanel {
     this.setPrivate(false);
     this.cancelMemoryNote({ unlessThread: thread?.id ?? null });
     this.thread = thread;
+    // W32 ask-3: opening a chat reads it.
+    if (thread?.unread && this._open) {
+      lazy.WhimsyChatThreads.setUnread(thread.id, false).catch(e => console.error("Whimsy chat: unread", e));
+    }
     this.renderTasks();
     this.title.hidden = false;
     this.header.querySelector(".whimsy-chat-head-private").hidden = true;
@@ -1817,6 +1824,9 @@ class ChatPanel {
     }
     if (aborted) {
       await lazy.WhimsyAIStore.append(thread.id, { role: "note", kind: "stopped" });
+    } else if (saved?.role == "ai") {
+      // W32 ask-3: an answer that lands while you're elsewhere shows unread.
+      lazy.WhimsyChat.finished(thread.id).catch(e => console.error("Whimsy chat: unread", e));
     }
     // The answer counts as streaming until it's in the store: a panel that
     // (re)opens on this thread while the answer is being saved (its report
@@ -2006,6 +2016,7 @@ class ChatPanel {
         rows.push(h(doc, "p", { class: "whimsy-chat-list-none", l10n: "whimsy-chat-list-none" }));
       }
     } else {
+      group("whimsy-chat-list-pinned", result.pinned ?? []);
       group("whimsy-chat-list-this-tab", result.thisTab);
       group("whimsy-chat-list-routines", result.routines);
       group("whimsy-chat-list-earlier", result.all);
@@ -2013,8 +2024,13 @@ class ChatPanel {
         rows.push(h(doc, "p", { class: "whimsy-chat-list-none", l10n: "whimsy-chat-list-empty" }));
       }
     }
+    // A pin you just pressed keeps focus through the redraw (it moves rows).
+    const pinFocus = doc.activeElement?.closest?.(".whimsy-chat-conv-pin") && doc.activeElement.parentElement.dataset.threadId;
     this.listBody.replaceChildren(...rows);
     await doc.l10n.translateFragment(this.listBody);
+    if (pinFocus) {
+      this.listBody.querySelector(`.whimsy-chat-conv-row[data-thread-id="${CSS.escape(pinFocus)}"] > .whimsy-chat-conv-pin`)?.focus();
+    }
   }
 
   renderConv(thread, query) {
@@ -2037,20 +2053,41 @@ class ChatPanel {
     } else {
       sub = h(doc, "span", { class: "whimsy-chat-conv-sub" }, thread.detail ?? thread.firstAsk ?? "");
     }
-    return h(
+    // W32 ask-3: a dot (or its space) for unread, and one pin button at
+    // the row's end on hover.
+    const pins = Services.prefs.getBoolPref(PINS_PREF, true);
+    const unread = pins && !!thread.unread;
+    const conv = h(
       doc,
       "button",
       {
         class: "whimsy-chat-conv",
         dataset: { threadId: thread.id },
         current: thread.id == this.thread?.id,
+        unread,
         onclick: () => this.showThread(thread.id).then(() => this.composer.focus()),
       },
+      pins
+        ? unread
+          ? h(doc, "span", { class: "whimsy-chat-conv-dot", role: "img", l10n: "whimsy-chat-list-unread" })
+          : h(doc, "span", { class: "whimsy-chat-conv-dot", "aria-hidden": "true", "data-none": "" })
+        : null,
       lead,
       h(doc, "span", { class: "whimsy-chat-conv-title" }, ...marked(doc, thread.title || "", query)),
       whenLabel(doc, thread.updated ?? thread.created ?? Date.now()),
       sub
     );
+    if (!pins) {
+      return conv;
+    }
+    const pinned = !!thread.pinned;
+    const pin = h(doc, "button", {
+      class: "whimsy-chat-btn whimsy-chat-conv-pin",
+      l10n: pinned ? "whimsy-chat-list-unpin" : "whimsy-chat-list-pin",
+      "data-pinned": pinned,
+      onclick: () => lazy.WhimsyChatThreads.setPinned(thread.id, !pinned),
+    }, icon(doc, pinned ? "unpin" : "pin"));
+    return h(doc, "div", { class: "whimsy-chat-conv-row", dataset: { threadId: thread.id } }, conv, pin);
   }
 
   // ---- Tasks strip ----

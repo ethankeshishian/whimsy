@@ -288,12 +288,21 @@ export const WhimsyAgentTasks = {
       return task.pause;
     }
     const kind = reason.kind ?? "unsure";
+    let choices = reason.choices ?? (reason.handOver ? ["self", "skip"] : CHOICES[kind] ?? DEFAULT_CHOICES);
+    // W32 ask-1: when every field on the card can be changed there, the card
+    // is the one way to edit, so "I'll edit it" goes. It stays otherwise.
+    // W32 ask-2: a counted delete is Delete or Don't delete, as drawn.
+    const fields = reason.preview?.fields ?? [];
+    if (!reason.choices && !reason.handOver &&
+        ((fields.length && fields.every(f => f.editable)) || (kind == "delete" && reason.preview?.count))) {
+      choices = choices.filter(c => c != "self");
+    }
     const pause = {
       ...reason,
       id: `p${nextPause++}`,
       taskId: id,
       kind,
-      choices: reason.choices ?? (reason.handOver ? ["self", "skip"] : CHOICES[kind] ?? DEFAULT_CHOICES),
+      choices,
       allowForTask: ALLOW_KINDS.has(kind) && !!reason.host && !reason.everyTime,
       created: Date.now(),
       choice: null,
@@ -305,7 +314,7 @@ export const WhimsyAgentTasks = {
     task.updated = Date.now();
     this.card(task, { card: kind == "unlock" ? "agent-unlock" : "agent-pause", pauseId: pause.id, kind,
       preview: pause.preview ?? null, choices: pause.choices, allowForTask: pause.allowForTask, state: "open",
-      spaceId: pause.spaceId, spaceName: pause.spaceName });
+      spaceId: pause.spaceId, spaceName: pause.spaceName, ...(pause.edited ? { edited: true } : {}) });
     notify(task, "paused");
     return pause;
   },
@@ -445,7 +454,7 @@ export const WhimsyAgentTasks = {
    * The person's choice on a pause: "do", "self" (they take the step; the
    * call waits for Continue), "skip", or "stop".
    */
-  decide(id, choice, { allowForTask = false } = {}) {
+  decide(id, choice, { allowForTask = false, edits = null } = {}) {
     const task = tasks.get(id);
     const pause = task?.pause;
     if (!pause || pause.choice) {
@@ -456,6 +465,24 @@ export const WhimsyAgentTasks = {
     }
     if (!pause.choices.includes(choice)) {
       return false;
+    }
+    if (choice == "do" && Array.isArray(edits) && edits.length) {
+      // W32 ask-1: only the card's own editable fields, each changed, as text.
+      const editable = new Map((pause.preview?.fields ?? []).filter(f => f.editable).map(f => [f.index, f]));
+      const kept = [];
+      for (const edit of edits) {
+        const f = editable.get(edit?.index);
+        if (!f || typeof edit.value != "string") {
+          return false;
+        }
+        const value = edit.value.slice(0, 2000);
+        if (value != f.value) {
+          kept.push({ index: f.index, label: f.label, value });
+        }
+      }
+      if (kept.length) {
+        pause.edits = kept;
+      }
     }
     if (allowForTask && pause.allowForTask && choice == "do") {
       task.allowed.add(`${pause.kind}|${pause.host}`);
@@ -665,9 +692,18 @@ export const WhimsyAgentTasks = {
       .catch(e => console.error("Whimsy: agent card", e));
   },
 
+  /** W32 ask-2: more about a decided pause's card (a delete that ran). */
+  patchCard(task, pause, fields) {
+    if (task.threadId && pause?.msgId) {
+      lazy.WhimsyAIStore.updateMessage(task.threadId, pause.msgId, fields)
+        .catch(e => console.error("Whimsy: agent card", e));
+    }
+  },
+
   updateCard(task, pause, state) {
     if (task.threadId && pause.msgId) {
-      lazy.WhimsyAIStore.updateMessage(task.threadId, pause.msgId, { state, decided: Date.now() })
+      lazy.WhimsyAIStore.updateMessage(task.threadId, pause.msgId,
+        { state, decided: Date.now(), ...(pause.edits ? { edited: true, edits: pause.edits } : {}) })
         .catch(e => console.error("Whimsy: agent card", e));
     }
   },

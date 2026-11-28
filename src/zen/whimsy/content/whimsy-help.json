@@ -2051,6 +2051,16 @@
       "command": null
     },
     {
+      "id": "ai-chat-pins",
+      "name": "Pinned and Unread Chats",
+      "text": "Pinned and unread chats: pin a chat to the top of the Chats list, and a chat whose answer, task, or routine finished while you were elsewhere shows a dot until you open it",
+      "section": "AI",
+      "pref": "whimsy.feature.ai-chat-pins",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
       "id": "ai-ask",
       "name": "AI Ask",
       "text": "Ask AI in the command bar: type a question, press \u2318\u21a9, the answer shows under the bar",
@@ -2146,6 +2156,26 @@
       "text": "Agent saves a page as a PDF in Downloads, after you approve",
       "section": "AI",
       "pref": "whimsy.feature.ai-agent-save-pdf",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "ai-agent-edit-pauses",
+      "name": "Editable Agent Pauses",
+      "text": "Editable pauses: change what the agent is about to send or submit right on its pause card, and choose which pauses it stops for (paying, sending, and security always pause)",
+      "section": "AI",
+      "pref": "whimsy.feature.ai-agent-edit-pauses",
+      "pane": null,
+      "paneId": null,
+      "command": null
+    },
+    {
+      "id": "ai-agent-safe-deletes",
+      "name": "Safe Agent Deletes",
+      "text": "Safe deletes: before the agent deletes, its pause says how many, what it keeps, and whether the site has a trash, and the step line offers Undo when it does",
+      "section": "AI",
+      "pref": "whimsy.feature.ai-agent-safe-deletes",
       "pane": null,
       "paneId": null,
       "command": null

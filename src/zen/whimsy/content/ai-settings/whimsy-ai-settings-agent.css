@@ -23,27 +23,16 @@
   }
 }
 
-.whimsy-ai-agent-bullets {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 16px;
-  margin: 8px 0 2px;
-  padding: 0;
-  list-style: none;
-  & > li {
-    position: relative;
-    padding-inline-start: 14px;
-    font-size: 12.5px;
-    &::before {
-      content: "";
-      position: absolute;
-      inset-inline-start: 2px;
-      top: 0.55em;
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: light-dark(rgb(217, 138, 0), rgb(240, 177, 60));
-    }
+/* W32 ask-1: one row per pause, under the Pauses head's text. */
+.whimsy-ai-agent-pause {
+  padding-inline-start: 54px;
+  & > .whimsy-ai-item-text {
+    flex: 1;
+    min-width: 0;
+  }
+  & > .whimsy-ai-pill,
+  & > moz-toggle {
+    flex: none;
   }
 }
 

@@ -335,7 +335,9 @@ add_task(async function test_tools_for_a_task() {
   await ok_result(own(task, "form_input", { tabId, ref: extra, value: true }), "checkbox");
   await ok_result(own(task, "form_input", { tabId, ref: size, value: "Large" }), "select");
 
-  // Enter in a field submits its form: a submit pause first.
+  // Enter in a field submits its form: a submit pause first, with Submits
+  // a form turned on (it starts off, W32 ask-1).
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.ai.agent.pause.submit", true]] });
   await ok_result(own(task, "type", { tabId, ref: search, text: "" }), "focus the field");
   const pending = own(task, "key", { tabId, keys: "Enter" });
   const pause = await waitForPause(task, "submit");
@@ -344,6 +346,7 @@ add_task(async function test_tools_for_a_task() {
   await ok_result(pending, "Enter after Submit");
   await TestUtils.waitForCondition(() => SpecialPowers.spawn(tab.linkedBrowser, [], () =>
     content.document.getElementById("result").textContent == "submitted"), "The form was submitted");
+  await SpecialPowers.popPrefEnv();
 
   const blocked = await own(task, "navigate", { tabId, url: "about:logins" });
   ok(blocked.isError, "navigate refuses browser pages");

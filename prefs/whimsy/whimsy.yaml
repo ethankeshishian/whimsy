@@ -1112,6 +1112,23 @@
 - name: whimsy.svg-save.background
   value: "clear"
 
+# W32 ask-1: Settings › AI › Agent › Pauses. Which pauses the agent stops
+# for; paying, sending, security, and "can't tell" have no pref and always
+# pause (WhimsyClaude.askPerson). Submits a form starts off, as the
+# approved mockup draws it; the rest start on.
+- name: whimsy.ai.agent.pause.delete
+  value: true
+- name: whimsy.ai.agent.pause.account
+  value: true
+- name: whimsy.ai.agent.pause.submit
+  value: false
+- name: whimsy.ai.agent.pause.new-site-data
+  value: true
+- name: whimsy.ai.agent.pause.download
+  value: true
+- name: whimsy.ai.agent.pause.sign-in
+  value: true
+
 # W32 haptics (Elaris item 5): Force Touch trackpad taps when a split
 # divider or the sidebar's edge reaches its stop, a dropped tab lands in a
 # folder, or a space switch lands (WhimsyHaptics.sys.mjs, macOS only).

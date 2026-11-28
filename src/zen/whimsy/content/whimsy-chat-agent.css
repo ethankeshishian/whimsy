@@ -196,6 +196,18 @@
       font-weight: 600;
     }
   }
+  /* W32 ask-2: "Deleted 14 emails · 10:42 AM" with Undo at its end. */
+  &[data-deleted] .whimsy-agent-card-inner {
+    flex-direction: row;
+    align-items: center;
+    & > .whimsy-agent-card-head {
+      flex: 1;
+      min-width: 0;
+    }
+    & > .whimsy-agent-actions {
+      flex: none;
+    }
+  }
 }
 .whimsy-agent-card-inner {
   display: flex;
@@ -550,6 +562,38 @@
   }
   &[data-strong] {
     font-weight: 700;
+  }
+}
+/* W32 ask-1: a value you can change on the card. */
+.whimsy-agent-edit {
+  flex: 1;
+  min-width: 0;
+  margin: -2px 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--whimsy-chat-bg);
+  box-shadow: inset 0 0 0 1px var(--whimsy-chat-hairline);
+  color: var(--whimsy-chat-text);
+  font: inherit;
+  line-height: 1.4;
+  resize: vertical;
+  &:focus-visible {
+    outline: 2px solid var(--whimsy-chat-focus);
+    outline-offset: 0;
+  }
+}
+.whimsy-agent-edit-note {
+  margin: 0;
+  padding: 5px 10px;
+  border-top: 1px solid var(--whimsy-chat-hairline);
+}
+.whimsy-agent-tag-edited {
+  &::before {
+    content: "· ";
+  }
+  &[hidden] {
+    display: none;
   }
 }
 .whimsy-agent-redacted {
