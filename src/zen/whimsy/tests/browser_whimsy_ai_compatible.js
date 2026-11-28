@@ -411,12 +411,17 @@ add_task(async function test_settings_logos_and_get_lmstudio() {
     ok(!["lmstudio", "openrouter", "custom"].some(id => S.logo(id).includes("sparkles")), "None of them falls back to sparkles");
 
     // The failure note's buttons on a sheet, once its look has finished.
+    // A sheet that's closing stays in the page while it animates out, so
+    // only a fail note built after this open counts.
+    let lastActions = null;
     const failActions = async id => {
       S.openSheet(id);
-      return TestUtils.waitForCondition(() => {
+      lastActions = await TestUtils.waitForCondition(() => {
         const sheet = doc.getElementById("whimsyAISheet");
-        return sheet?.dataset.sheet == id && sheet.querySelector('.whimsy-ai-note[data-tone="fail"] .whimsy-ai-actions');
+        const found = sheet?.dataset.sheet == id && sheet.querySelector('.whimsy-ai-note[data-tone="fail"] .whimsy-ai-actions');
+        return found && found != lastActions ? found : null;
       }, `${id}: nothing answers`);
+      return lastActions;
     };
     const describe = actions => [...actions.children].map(b => [b.dataset.l10nId ?? b.getAttribute("data-l10n-id"), b.className]);
 
