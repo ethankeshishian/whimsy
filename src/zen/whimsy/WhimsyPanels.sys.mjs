@@ -431,6 +431,32 @@ export const WhimsyPanels = {
   },
 
   /**
+   * Where a panel about `tab` should hang. An arrow panel follows its
+   * anchor and closes itself when the anchor has no box, so a tab that
+   * isn't on screen (Zen's empty tab, a tab in a collapsed folder or a
+   * hidden sidebar) can't anchor one: fall back to the first visible
+   * of the tab strip, the sidebar, the toolbox, the address bar, and
+   * finally the window itself.
+   */
+  tabAnchor(win, tab) {
+    if (tab && !tab.hasAttribute?.("zen-empty-tab")) {
+      const shown = this.visibleAnchor(win, [tab]);
+      if (shown) {
+        return shown;
+      }
+    }
+    return (
+      this.visibleAnchor(win, [
+        "tabbrowser-arrowscrollbox",
+        "tabbrowser-tabs",
+        "navigator-toolbox",
+        "urlbar-input-container",
+        "tabbrowser-tabbox",
+      ]) ?? win.document.documentElement
+    );
+  },
+
+  /**
    * Opens a sheet. With an anchor, it hangs off it (`position`, default
    * below and start-aligned); without one, it is centred over the page
    * near the top, where the command bar sits.

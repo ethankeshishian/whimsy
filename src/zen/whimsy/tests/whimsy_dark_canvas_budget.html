@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background: white; }
+  canvas { display: block; width: 120px; height: 120px; margin: 4px; }
+</style>
+</head>
+<body>
+<!-- Past the per-refresh pixel budget for the exact flip (512 x 512). -->
+<canvas id="big" width="1024" height="1024"></canvas>
+<!-- Well within it. -->
+<canvas id="small" width="32" height="32"></canvas>
+<!-- An image-backed canvas, whose flipped frame is kept between paints. -->
+<canvas id="bitmap" width="600" height="600"></canvas>
+<script>
+  window.clearGL = (id, [r, g, b]) => {
+    const gl = document.getElementById(id).getContext("webgl", { preserveDrawingBuffer: true });
+    gl.clearColor(r / 255, g / 255, b / 255, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  };
+  window.showBitmap = async ([r, g, b]) => {
+    const canvas = document.getElementById("bitmap");
+    const data = new ImageData(canvas.width, canvas.height);
+    for (let i = 0; i < data.data.length; i += 4) {
+      data.data[i] = r;
+      data.data[i + 1] = g;
+      data.data[i + 2] = b;
+      data.data[i + 3] = 255;
+    }
+    const bitmap = await createImageBitmap(data);
+    canvas.getContext("bitmaprenderer").transferFromImageBitmap(bitmap);
+  };
+  window.drawAll = async colour => {
+    window.clearGL("big", colour);
+    window.clearGL("small", colour);
+    await window.showBitmap(colour);
+  };
+</script>
+</body>
+</html>

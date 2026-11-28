@@ -19,9 +19,9 @@ add_task(async function firefox_tab_preview_stays_off() {
 });
 
 add_task(async function card_delay_cancel_and_text_only() {
-  await SimpleTest.promiseFocus(window); // Panels open only in a focused window.
+  // A focused window, and a selected tab with a box to anchor on.
+  const anchor = await whimsyReadyForTabPopup();
   await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.history-preview", true]] });
-  const anchor = gBrowser.selectedTab;
   const card = WhimsyHoverCard.forWindow(window);
   let loads = 0;
   const load = async () => {

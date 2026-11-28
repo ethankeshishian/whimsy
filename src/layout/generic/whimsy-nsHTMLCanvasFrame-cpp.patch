@@ -56,14 +56,14 @@ diff --git a/layout/generic/nsHTMLCanvasFrame.cpp b/layout/generic/nsHTMLCanvasF
        }
 +      if (whimsy::CanvasNeedsDarkFilter(canvas, f)) {
 +        if (RefPtr<gfx::SourceSurface> filtered =
-+                whimsy::DarkFiltered(surface)) {
++                whimsy::DarkFiltered(surface, f, /* aCache */ true)) {
 +          surface = filtered;
 +        }
 +      }
  
        transform = gfxUtils::SnapTransform(
            transform, gfxRect(0, 0, canvasSizeInPx.width, canvasSizeInPx.height),
-@@ -281,8 +314,15 @@
+@@ -281,8 +314,17 @@
      if (!snapshot) {
        return;
      }
@@ -72,15 +72,17 @@ diff --git a/layout/generic/nsHTMLCanvasFrame.cpp b/layout/generic/nsHTMLCanvasF
      DrawTarget& dt = *aCtx->GetDrawTarget();
 +    const bool whimsyFiltered = whimsy::CanvasNeedsDarkFilter(canvas, f);
 +    if (whimsyFiltered) {
-+      if (RefPtr<gfx::SourceSurface> filtered =
-+              whimsy::DarkFiltered(surface)) {
++      // A snapshot borrowed from a buffer provider may alias its buffer, so
++      // its flipped copy isn't kept.
++      if (RefPtr<gfx::SourceSurface> filtered = whimsy::DarkFiltered(
++              surface, f, /* aCache */ !snapshot->mReturnTo)) {
 +        surface = filtered;
 +      }
 +    }
      gfx::Rect destRect =
          NSRectToSnappedRect(dest, presContext->AppUnitsPerDevPixel(), dt);
  
-@@ -295,7 +335,7 @@
+@@ -295,7 +337,7 @@
      }
  
      const Rect srcRect(surface->GetRect());

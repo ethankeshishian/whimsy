@@ -24,6 +24,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   // wave3/speed: the speed each site plays at.
   WhimsyVideoSpeed: "resource:///modules/whimsy/WhimsyVideoSpeed.sys.mjs",
   WhimsySurface: "resource:///modules/whimsy/WhimsySurface.sys.mjs",
+  WhimsyPanels: "resource:///modules/whimsy/WhimsyPanels.sys.mjs",
 });
 
 const MUTE_FEATURE_PREF = "whimsy.feature.background-mute";
@@ -1126,7 +1127,9 @@ export const WhimsyMedia = {
     panel.whimsyTab = tab;
     panel.whimsyUpdate();
     panel.whimsyUpdateEq();
-    const target = anchor?.getBoundingClientRect().width ? anchor : tab;
+    // A tab with no box (Zen's empty tab, a collapsed folder, a hidden
+    // sidebar) would close the panel as soon as it opened.
+    const target = anchor?.getBoundingClientRect().width ? anchor : lazy.WhimsyPanels.tabAnchor(win, tab);
     if (!anchor && panel.state == "closed") {
       const doc = win.document;
       const previous = doc.activeElement;
