@@ -1,0 +1,30 @@
+diff --git a/browser/components/customkeys/CustomKeysParent.sys.mjs b/browser/components/customkeys/CustomKeysParent.sys.mjs
+index ff432fa..8540c26 100644
+--- a/browser/components/customkeys/CustomKeysParent.sys.mjs
++++ b/browser/components/customkeys/CustomKeysParent.sys.mjs
+@@ -11,6 +11,7 @@ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
+   ZenKeyboardShortcuts:
+     "resource:///modules/zen/kbs/ZenKeyboardShortcuts.sys.mjs",
++  WhimsyKeyMoves: "resource:///modules/whimsy/WhimsyKeyMoves.sys.mjs",
+ });
+ 
+ const KEY_NAMES_TO_CODES = {
+@@ -223,7 +224,17 @@ export class CustomKeysParent extends JSWindowActorParent {
+     return prettyMods + prettyKey;
+   }
+ 
++  didDestroy() {
++    // Whimsy: a key move's Undo is offered while the page is open.
++    lazy.WhimsyKeyMoves.forget(this);
++  }
++
+   async receiveMessage(message) {
++    // Whimsy: a taken key moves (WhimsyKeyMoves.sys.mjs).
++    const whimsy = lazy.WhimsyKeyMoves.receiveMessage(this, message);
++    if (whimsy !== undefined) {
++      return whimsy;
++    }
+     switch (message.name) {
+       case "CustomKeys:CaptureKey": {
+         if (message.data) {

@@ -1,0 +1,22 @@
+diff --git a/browser/components/customkeys/content/customkeys.css b/browser/components/customkeys/content/customkeys.css
+index 42cf2de..9ba0b8b 100644
+--- a/browser/components/customkeys/content/customkeys.css
++++ b/browser/components/customkeys/content/customkeys.css
+@@ -183,3 +183,17 @@ moz-box-group {
+     flex: 1 1 auto;
+   }
+ }
++
++/* Whimsy (W32 Elaris E4): a taken key moved here, or the key pressed
++   can't change. The note sits under the row's label. */
++
++.whimsy-key-note {
++  display: block;
++  font-size: var(--font-size-small);
++  color: var(--text-color-deemphasized);
++}
++
++.whimsy-key-note.error {
++  color: var(--text-color-error);
++}
++

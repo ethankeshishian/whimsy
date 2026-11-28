@@ -183,6 +183,12 @@
 - name: whimsy.feature.heavy-tabs
   value: true
 
+- name: whimsy.feature.sleep-reasons
+  value: true
+
+- name: whimsy.feature.key-moves
+  value: true
+
 - name: whimsy.feature.split-link-click
   value: true
 

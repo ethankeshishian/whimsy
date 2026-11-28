@@ -222,6 +222,7 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyStats.sys.mjs",
     "WhimsySurface.sys.mjs",
     "WhimsyTabMove.sys.mjs",
+    "WhimsyTabSleep.sys.mjs",
     "WhimsyTabs.sys.mjs",
     "WhimsyTeach.sys.mjs",
     "WhimsyTeachHints.sys.mjs",
@@ -343,6 +344,7 @@ EXTRA_JS_MODULES.whimsy += [
 # W27: Press Esc twice to leave full screen
 EXTRA_JS_MODULES.whimsy += [
     "WhimsyFullscreenEscape.sys.mjs",
+    "WhimsyKeyMoves.sys.mjs",
     "WhimsyKeysToPage.sys.mjs",
 ]
 

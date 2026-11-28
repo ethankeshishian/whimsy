@@ -1497,6 +1497,35 @@ whimsy-heavy-tabs-title = Heavy Tabs
 whimsy-heavy-tabs-subtitle = Memory use, updated every few seconds
 whimsy-heavy-tabs-measuring = Measuring…
 whimsy-heavy-tabs-empty = No tabs to measure right now.
+# W32 Elaris E2: what sleeping tabs free, and why a tab slept or stays
+# awake. $size is a size such as "1.4 GB"; $host is the tab's site.
+whimsy-heavy-tabs-freed = Sleeping tabs free about { $size }
+whimsy-heavy-tabs-sleeping = Sleeping
+whimsy-heavy-tabs-sleeping-count = { $count ->
+    [one] 1 tab
+   *[other] { $count } tabs
+}
+whimsy-heavy-tabs-slept-memory = Slept when memory ran low
+whimsy-heavy-tabs-slept-you = You put it to sleep
+whimsy-heavy-tabs-slept-space = You put its space to sleep
+whimsy-heavy-tabs-awake = Stays awake: { $reason ->
+    [sound] playing sound
+    [call] in a call
+    [screen] sharing the screen
+    [pip] Picture-in-Picture
+    [essential] Essential
+    [pinned] pinned
+    [agent] the agent is using it
+    [routine] a routine is using it
+    [live-folder] live folder
+   *[typing] unsent text
+}
+whimsy-heavy-tabs-row-awake = { $host } · { whimsy-heavy-tabs-awake }
+whimsy-heavy-tabs-row-slept = { $host } · { $reason ->
+    [memory] { whimsy-heavy-tabs-slept-memory }
+    [space] { whimsy-heavy-tabs-slept-space }
+   *[you] { whimsy-heavy-tabs-slept-you }
+}
 whimsy-split-favorites-title = Favorite Splits
 whimsy-split-favorites-empty-state = No favorite splits yet. Open a split, then choose “Favorite This Split…” from a pane’s ⋯ menu.
 whimsy-cookie-editor-title = Cookies
@@ -4153,6 +4182,20 @@ whimsy-snooze-undo-toast =
 # The button on every Whimsy toast whose action can be undone (Snooze,
 # Hide Space, the archive sweep). The shortcut is shown beside it.
 whimsy-undo-toast-action = Undo
+
+## W32 Elaris E4: Settings > Keyboard Shortcuts (about:keyboard). A key
+## another action has moves to the one you give it, with Undo in a toast.
+## $shortcut is a key such as ⌘D; $action is an action's name.
+
+# Under the row that took the key. $action - the action that had it
+whimsy-customkeys-moved-from = Moved from “{ $action }”
+# Under the row that lost the key, and the Undo toast. $action - the action
+# that has the key
+whimsy-customkeys-moved-to = { $shortcut } moved to “{ $action }”
+# Under the row being recorded when the key pressed can't move (such as
+# Hide Whimsy). $action - the action that keeps it
+whimsy-customkeys-locked = { $shortcut } is “{ $action }”, which can’t be changed. Press another key.
+
 # W16-9: a closed pinned tab that had moved off its pinned page, reopened
 # with Cmd+Shift+T where it was. The button (or Cmd+Shift+T again) takes it
 # back to its pinned page.

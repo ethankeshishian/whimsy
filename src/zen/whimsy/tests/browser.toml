@@ -237,6 +237,8 @@ support-files = ["whimsy_archive.sjs"]
 ["browser_whimsy_fire_button.js"]
 
 ["browser_whimsy_heavy_tabs.js"]
+# W32 Elaris E2: why tabs sleep or stay awake, and what sleeping frees.
+["browser_whimsy_heavy_tabs_sleep.js"]
 # batch9: spaces
 ["browser_whimsy_archive_space.js"]
 
@@ -988,6 +990,8 @@ support-files = ["whimsy_highlight.html"]
 
 # W10-39: about:keyboard lists every other bound key (any window, Mini included), so a taken shortcut shows as a conflict and can be reassigned.
 ["browser_whimsy_keyboard_conflicts.js"]
+# W32 Elaris E4: a taken key moves, with Undo in a toast.
+["browser_whimsy_keyboard_moves.js"]
 
 # wave9/menus: design-full-4 menu/command fixes (Scratch menu, no move into Scratch, one Expand Current Split, Delete Essential, keywords, Move Tab to Space N, New Note page-only, Watch variants, Mini Whimsy in File, Redo icon).
 ["browser_whimsy_menus_review.js"]
