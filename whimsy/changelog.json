@@ -1,6 +1,37 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1643",
+      "date": "2026-11-29",
+      "title": "Chromium tabs, and your own AI server",
+      "new": [
+        "Chromium tabs join Firefox and WebKit tabs. Pick Chromium in the site panel's Engine control or with Open in Chromium in ⌘K, and choose which sites always open in it in Settings › Tab Management › Engines for Sites. Whimsy downloads Chromium (about 100 MB) the first time you use it and keeps it updated with security fixes, and Remove Chromium frees the space.",
+        "Connect LM Studio on this Mac, OpenRouter with an API key, or any OpenAI-compatible server in Settings › AI. Each row says where page text goes, and a key is never sent over plain http to another computer.",
+        "Read only, a switch in each chat beside Drive and Background, lets the agent open, read, and search but never click, type, or submit.",
+        "Report a Problem on an agent run opens a GitHub issue with your text and saves a scrubbed run file to Downloads, and you see exactly what's in it first.",
+        "Pin chats to the top of the Chats list, and a chat whose answer, task, or routine finished while you were elsewhere shows a dot until you open it.",
+        "The trackpad gives a light tap when a split divider or the sidebar's edge reaches its stop, a tab drops into a folder, or you land on another space."
+      ],
+      "improved": [
+        "Chromium tabs share Firefox's right-click menu, prompts, notifications, and permissions, fill your saved logins, and recover from crashes. They don't call Google in the background.",
+        "While the VPN is on, Chromium tabs, which can't use it, ask once whether to open sites in Firefox or continue without the VPN. You can change the answer in Settings, under VPN.",
+        "Video or audio that can't play in a Chromium tab offers to open the tab in Firefox.",
+        "You can change what the agent is about to send or submit right on its pause card, and choose which pauses it stops for in Settings › AI. Paying, sending, and security changes always pause, and before the agent deletes it says how many, what it keeps, and whether you can Undo from the chat.",
+        "Heavy Tabs shows how much memory sleeping tabs free, why each tab slept or stays awake, and a Sleeping group.",
+        "In Keyboard Shortcuts, giving an action a key another action has moves the key at once, with Undo in a toast.",
+        "WebKit tabs use Firefox's right-click menu, including Save Link As and Copy Image with the site's cookies, the This Frame submenu, canvas images, Reveal Password, and spelling languages. Words in your Firefox dictionary count as spelled right without macOS learning them for every app.",
+        "Links open sooner: on secure pages, resting the pointer on a link starts connecting to its site.",
+        "Whimsy uses less power and memory in the background. Background jobs share one timer, upkeep waits while Battery Saver or Low Power Mode is on, page features load only when a page needs them, and caches shrink when memory runs low. When memory runs low, the tab you used least recently sleeps first, and pinned tabs and Essentials never do."
+      ],
+      "fixed": [
+        "Hover cards for background tabs show their description sooner, and scrolling the page beside a card no longer closes it.",
+        "In Mini Whimsy, the arrow keys keep focus on the tab pills even when a page is slow to switch.",
+        "The volume panel no longer closes the moment it opens for an empty or hidden tab.",
+        "In WebKit tabs, cancelling a download no longer leaves it stuck, a quick right-click no longer leaves a menu stuck, and right-clicking a misspelled word in a text field offers suggestions.",
+        "A sign-in prompt that opened just as a tab switched to WebKit no longer closes before your login reaches the page."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1487",
       "date": "2026-11-27",
       "title": "WebKit tabs save your passwords",
