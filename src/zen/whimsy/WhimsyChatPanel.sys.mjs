@@ -82,7 +82,7 @@ const PROVIDER_NAMES = {
   gemini: "Gemini",
   lmstudio: "LM Studio",
   openrouter: "OpenRouter",
-  custom: "Custom server",
+  custom: "OpenAI-compatible server",
   test: "Test",
 };
 
