@@ -19,6 +19,7 @@ DEFINES["CEF_API_VERSION"] = 15800
 DEFINES["WHIMSY_CEF_DIST"] = '"%s"' % cef_dist
 
 XPIDL_SOURCES += [
+    "nsIWhimsyChromiumRuntime.idl",
     "nsIWhimsyChromiumSpike.idl",
 ]
 
@@ -26,10 +27,12 @@ XPIDL_MODULE = "whimsy_chromium"
 
 EXPORTS.mozilla.whimsy += [
     "nsWhimsyChromium.h",
+    "nsWhimsyChromiumRuntime.h",
 ]
 
 SOURCES += [
     "nsWhimsyChromium.mm",
+    "nsWhimsyChromiumRuntime.mm",
 ]
 
 XPCOM_MANIFESTS += [
