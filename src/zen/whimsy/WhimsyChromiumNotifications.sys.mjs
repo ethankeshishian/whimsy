@@ -3,19 +3,20 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // W32 Chromium UI (N3): web notifications in Chromium tabs go through
-// Firefox. A page's Notification.requestPermission() asks with Firefox's
-// own notification prompt (PermissionUI's DesktopNotificationPermissionPrompt,
-// so the post-prompt icon, "Never Allow", and the site panel all work as
-// they do in a Firefox tab), the answer lives in Firefox's permission list
-// (one store for every engine), and a notification shows through Firefox's
-// alerts service. Blink's own Notifications stay off; the page's
+// Firefox. A page's Notification.requestPermission() asks with Chromium's
+// own bubble (N3 A, WhimsyChromiumPermissionBubble: Allow and Block, and
+// the "Notifications blocked" chip when a request is blocked), with
+// Firefox's prompt rules (an answer in the list stands, and without a
+// click the page isn't asked), the answer lives in Firefox's permission
+// list (one store for every engine, so the site panel and Settings change
+// it), and a notification shows through Firefox's alerts service. Blink's own Notifications stay off; the page's
 // Notification comes from nsWhimsyChromium's kNotifyScript.
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
-  PermissionUI: "resource:///modules/PermissionUI.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SitePermissions: "resource:///modules/SitePermissions.sys.mjs",
+  WhimsyChromiumPermissionBubble: "resource:///modules/whimsy/WhimsyChromiumPermissionBubble.sys.mjs",
   WhimsyChromiumSpike: "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs",
   WhimsyEngineTabs: "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs",
 });
@@ -208,40 +209,84 @@ export const WhimsyChromiumNotifications = {
       answer("denied");
       return;
     }
-    const principal = this.principalFor(tab, origin);
-    const request = {
-      QueryInterface: ChromeUtils.generateQI(["nsIContentPermissionRequest"]),
-      element: tab.linkedBrowser,
-      principal,
-      topLevelPrincipal: principal,
-      hasValidTransientUserGestureActivation: !!msg.gesture,
-      isRequestDelegatedToUnsafeThirdParty: false,
-      ignoreAllowSitePermission: false,
-      getDelegatePrincipal() {
-        return principal;
-      },
-      allow() {
-        answer("granted");
-      },
-      cancel: () => {
-        // Dismissed, blocked, or no gesture (Firefox then shows its
-        // post-prompt icon, whose Allow reaches the page as n-state).
-        answer(this.permissionFor(tab, origin) == "denied" ? "denied" : "default");
-      },
-      notifyShown() {},
-    };
+    const Bubble = lazy.WhimsyChromiumPermissionBubble;
+    const { SitePermissions } = lazy;
+    let stored = SitePermissions.UNKNOWN;
     try {
-      const prompt = new lazy.PermissionUI.DesktopNotificationPermissionPrompt(
-        request
-      );
-      Promise.resolve(prompt.prompt()).catch(e => {
-        console.error("WhimsyChromiumNotifications prompt:", e);
-        request.cancel();
-      });
-    } catch (e) {
-      console.error("WhimsyChromiumNotifications prompt:", e);
-      request.cancel();
+      stored = SitePermissions.getForPrincipal(
+        this.principalFor(tab, origin),
+        PERMISSION,
+        tab.linkedBrowser
+      ).state;
+    } catch {}
+    // An answer in the list stands, as Firefox's prompt does.
+    if (stored == SitePermissions.BLOCK) {
+      answer("denied");
+      Bubble.showBlocked(tab, state, "notifications");
+      return;
     }
+    if (stored == SitePermissions.ALLOW) {
+      answer("granted");
+      return;
+    }
+    // Without a click (or over a tab in the background) the page isn't
+    // asked: the chip shows, and a click on it asks.
+    const requiresClick = Services.prefs.getBoolPref("dom.webnotifications.requireuserinteraction", true);
+    if ((requiresClick && !msg.gesture) || tab.documentGlobal?.gBrowser?.selectedTab != tab) {
+      answer("default");
+      if (Services.prefs.getBoolPref("permissions.desktop-notification.postPrompt.enabled", true)) {
+        Bubble.showBlocked(tab, state, "notifications", {
+          onAsk: () => this._ask(tab, state, origin, null),
+        });
+      }
+      return;
+    }
+    this._ask(tab, state, origin, answer);
+  },
+
+  // Asks in the bubble and stores the answer as Firefox's prompt does:
+  // Allow and Block for good (Block for the session in a private window),
+  // a dismissal nothing. The page hears it through `answer`, or, asked
+  // again from the chip, through the list's change (observe).
+  async _ask(tab, state, origin, answer) {
+    const Bubble = lazy.WhimsyChromiumPermissionBubble;
+    const { SitePermissions } = lazy;
+    let host = origin;
+    try {
+      host = Services.io.newURI(origin).displayHostPort;
+    } catch {}
+    let choice = "dismiss";
+    try {
+      choice = await Bubble.ask(tab, { kind: "notifications", host });
+    } catch (e) {
+      console.error("WhimsyChromiumNotifications bubble:", e);
+    }
+    if (choice == "dismiss" || lazy.WhimsyEngineTabs.stateOf(tab) != state) {
+      answer?.("default");
+      return;
+    }
+    const principal = this.principalFor(tab, origin);
+    if (choice == "allow") {
+      SitePermissions.setForPrincipal(
+        principal,
+        PERMISSION,
+        SitePermissions.ALLOW,
+        SitePermissions.SCOPE_PERSISTENT
+      );
+      Bubble.clearBlocked(tab, state);
+      answer?.("granted");
+      return;
+    }
+    const isPrivate = lazy.PrivateBrowsingUtils.isBrowserPrivate(tab.linkedBrowser);
+    SitePermissions.setForPrincipal(
+      principal,
+      PERMISSION,
+      SitePermissions.BLOCK,
+      isPrivate ? SitePermissions.SCOPE_SESSION : SitePermissions.SCOPE_PERSISTENT,
+      tab.linkedBrowser
+    );
+    answer?.("denied");
+    Bubble.showBlocked(tab, state, "notifications");
   },
 
   // A service worker registration's scope, which must be this origin's.
@@ -491,6 +536,7 @@ export const WhimsyChromiumNotifications = {
   // service worker's stay.
   onPageGone(tab, state) {
     this._closeFor(state, 0);
+    lazy.WhimsyChromiumPermissionBubble.onPageGone(tab, state);
   },
 
   // Firefox's permission list changed (the prompt, the site panel, or
@@ -526,6 +572,10 @@ export const WhimsyChromiumNotifications = {
           }
         }
         const value = this.permissionFor(tab, origin);
+        if (value == "granted") {
+          // Allowed from the site panel or Settings: the chip goes.
+          lazy.WhimsyChromiumPermissionBubble.clearBlocked(tab, state);
+        }
         try {
           this._spike()?.setNotificationPermission(
             lazy.WhimsyChromiumSpike.dataStoreIdForTab(tab),

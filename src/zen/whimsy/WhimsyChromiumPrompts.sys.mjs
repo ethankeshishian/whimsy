@@ -20,9 +20,13 @@
 //   tab-modal prompt asks; the tab shows the progress (U20 A); a failure
 //   asks again in the same prompt with Try Again.
 //
-//   C2 (option A): a video or audio the page plays fails with "format not
-//   supported" (no H.264, AAC, or MP4 in Chromium). A top-right toast offers
-//   to reopen the tab in Firefox, at most once per page.
+//   C2 (W32 codec switch, owner-approved 2026-11-27): a video or audio the
+//   page plays fails with "format not supported" (no H.264, AAC, or MP4 in
+//   Chromium). The tab switches to Firefox by itself, through the same
+//   switch as Open in Firefox, and a toast says so, as the WebKit DRM
+//   switch does. The trigger is the media error itself, never a list of
+//   sites. A tab switches a site once: brought back to Chromium, that site
+//   stays there for the tab (kept with the tab's session).
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -43,6 +47,9 @@ const VPN_PREF = "whimsy.chromium.vpn";
 const VPN_CHOICES = ["ask", "firefox", "continue"];
 const VPN_FEATURE = "whimsy.feature.chromium-vpn-ask";
 const MEDIA_FEATURE = "whimsy.feature.chromium-media-firefox";
+const MEDIA_TOAST = "whimsy-chromium-media-firefox-toast";
+// The most sites one tab remembers (kept with its session).
+const MEDIA_HOSTS_MAX = 64;
 
 function featureOn(pref) {
   return Services.prefs.getBoolPref(pref, true);
@@ -624,59 +631,93 @@ export const WhimsyChromiumPrompts = {
 
   // ---- C2: media that can't play ------------------------------------------------
 
-  // A video or audio on this page failed for its format. One toast per
-  // page: it stays until it's closed or the page goes.
-  onMediaError(tab, state, info) {
-    if (!featureOn(MEDIA_FEATURE)) {
-      return;
+  // A video or audio on this page failed for its format: the tab switches
+  // to Firefox, once per page, and once per site for the tab. Resolves
+  // whether it switched.
+  async onMediaError(tab, state, info) {
+    if (!featureOn(MEDIA_FEATURE) || !tab || !state?.id) {
+      return false;
     }
-    const kind = info?.kind == "audio" ? "audio" : "video";
+    if (tab._whimsyChromiumMediaSwitching || lazy.WhimsyEngineTabs.stateOf(tab) != state) {
+      return false;
+    }
     const epoch = typeof info?.e == "string" ? info.e : "";
-    if (state.mediaToastEpoch && state.mediaToastEpoch == epoch) {
-      return;
+    if (epoch) {
+      // A report from a page that's already gone.
+      let current = "";
+      try {
+        current = lazy.WhimsyChromiumSpike.service?.currentEpoch(state.id) ?? "";
+      } catch {}
+      if (current && current != epoch) {
+        return false;
+      }
     }
-    state.mediaToastEpoch = epoch || "-";
-    const win = state.win;
+    if (state.mediaSwitchEpoch && state.mediaSwitchEpoch == (epoch || "-")) {
+      return false;
+    }
+    const host = this._mediaHostOf(state.url);
+    if (!host) {
+      return false;
+    }
+    // You brought this site back to Chromium: it stays there.
+    if (tab._whimsyChromiumMediaHosts?.has(host)) {
+      return false;
+    }
+    state.mediaSwitchEpoch = epoch || "-";
+    tab._whimsyChromiumMediaSwitching = true;
+    let switched = false;
     try {
-      state.mediaToast?.close({ instant: true, reason: "closed" });
-    } catch {}
-    try {
-      const toast = win.gZenUIManager.toasts.open(`whimsy-chromium-media-${kind}`, {
-        descriptionId: "whimsy-chromium-media-detail",
-        timeout: 0,
-        closable: true,
-        browser: tab.linkedBrowser,
-        key: `whimsy-chromium-media:${state.id}`,
-        buttons: [
-          {
-            id: "whimsy-chromium-media-firefox",
-            l10nId: "whimsy-webkit-cmd-open-firefox",
-            command: () => {
-              const spike = lazy.WhimsyEngineTabs._adapterOf(state);
-              spike?.switchTab(tab, "firefox");
-            },
-          },
-        ],
-        onClose: () => {
-          if (state.mediaToast == toast) {
-            state.mediaToast = null;
-          }
-        },
-      });
-      state.mediaToast = toast;
+      const spike = lazy.WhimsyEngineTabs._adapterOf(state) ?? lazy.WhimsyChromiumSpike;
+      switched = await spike.switchTab(tab, "firefox", { url: state.url });
     } catch (e) {
-      console.error("WhimsyChromiumPrompts: media toast", e);
+      console.error("WhimsyChromiumPrompts: media switch failed", e);
+    } finally {
+      tab._whimsyChromiumMediaSwitching = false;
     }
+    if (!switched || lazy.WhimsyEngineTabs.stateOf(tab)) {
+      return false;
+    }
+    this._rememberMediaHost(tab, host);
+    const win = tab.documentGlobal;
+    if (win && !win.closed) {
+      win.gZenUIManager?.showToast(MEDIA_TOAST);
+    }
+    return true;
   },
 
-  // The page went (a new load, a discard, a crash, or the tab left
-  // Chromium): its toast goes with it.
-  onPageGone(tab, state) {
-    const toast = state.mediaToast;
-    state.mediaToast = null;
-    state.mediaToastEpoch = null;
+  _mediaHostOf(spec) {
     try {
-      toast?.close({ instant: true, reason: "owner" });
+      const uri = Services.io.newURI(spec);
+      if (uri.schemeIs("http") || uri.schemeIs("https")) {
+        return (uri.asciiHost || "").toLowerCase();
+      }
     } catch {}
+    return "";
+  },
+
+  _rememberMediaHost(tab, host) {
+    const hosts = tab._whimsyChromiumMediaHosts ?? new Set();
+    hosts.delete(host);
+    hosts.add(host);
+    while (hosts.size > MEDIA_HOSTS_MAX) {
+      hosts.delete(hosts.values().next().value);
+    }
+    tab._whimsyChromiumMediaHosts = hosts;
+    try {
+      lazy.WhimsyEngineTabs.saveEngineChoice(tab);
+    } catch {}
+  },
+
+  // What SessionStore keeps of the sites the tab switched for.
+  mediaSessionChoice(tab) {
+    const hosts = tab?._whimsyChromiumMediaHosts;
+    return hosts?.size ? { mediaFirefox: [...hosts] } : null;
+  },
+
+  restoreMediaSessionChoice(tab, choice) {
+    const hosts = Array.isArray(choice?.mediaFirefox)
+      ? choice.mediaFirefox.filter(h => typeof h == "string" && h && h.length <= 253).slice(-MEDIA_HOSTS_MAX)
+      : [];
+    tab._whimsyChromiumMediaHosts = hosts.length ? new Set(hosts) : null;
   },
 };

@@ -43,6 +43,7 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyCheatSheet.sys.mjs",
     "WhimsyChromiumEngine.sys.mjs",
     "WhimsyChromiumNotifications.sys.mjs",
+    "WhimsyChromiumPermissionBubble.sys.mjs",
     "WhimsyChromiumPrompts.sys.mjs",
     "WhimsyChromiumSpike.sys.mjs",
     "WhimsyClaude.sys.mjs",

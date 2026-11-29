@@ -15,6 +15,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
   WhimsyChromiumNotifications: "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs",
+  WhimsyChromiumPermissionBubble: "resource:///modules/whimsy/WhimsyChromiumPermissionBubble.sys.mjs",
   WhimsyChromiumPrompts: "resource:///modules/whimsy/WhimsyChromiumPrompts.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
@@ -285,7 +286,9 @@ export const WhimsyChromiumSpike = {
   // Engine events only Chromium tabs send.
   onEngineEvent(tab, state, type, data) {
     if (type == "mediaerror") {
-      lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data);
+      lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data).catch(e =>
+        console.error("WhimsyChromium: media switch", e)
+      );
     } else if (type == "notification") {
       lazy.WhimsyChromiumNotifications.onMessage(tab, state, data);
     } else if (type == "vpnnavigate") {
@@ -306,11 +309,31 @@ export const WhimsyChromiumSpike = {
   },
 
   onPageGone(tab, state) {
-    lazy.WhimsyChromiumPrompts.onPageGone(tab, state);
     lazy.WhimsyChromiumNotifications.onPageGone(tab, state);
   },
 
-  refreshWindowUI() {},
+  // W32 codec switch: the sites this tab switched to Firefox for.
+  sessionChoice(tab) {
+    return lazy.WhimsyChromiumPrompts.mediaSessionChoice(tab);
+  },
+
+  restoreSessionChoice(tab, choice) {
+    lazy.WhimsyChromiumPrompts.restoreMediaSessionChoice(tab, choice);
+  },
+
+  // N3 A: the selected tab's "blocked" chip, and the permission bubble
+  // only over its own tab.
+  refreshWindowUI(win) {
+    const doc = win?.document;
+    if (
+      doc &&
+      (doc.getElementById("whimsy-permission-chip") ||
+        doc.getElementById("whimsy-permission-bubble") ||
+        WhimsyEngineTabs.stateOf(win.gBrowser?.selectedTab)?.permissionChip)
+    ) {
+      lazy.WhimsyChromiumPermissionBubble.render(win);
+    }
+  },
   onGeckoLocationChange() {},
 };
 

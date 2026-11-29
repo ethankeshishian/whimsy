@@ -890,3 +890,84 @@ panel.whimsy-surface.whimsy-surface-listbox-panel {
     transition: none;
   }
 }
+
+/* W32 Chromium UI (N3 A): Chromium's own permission bubble and "blocked"
+   chip (WhimsyChromiumPermissionBubble.sys.mjs). The bubble is a
+   WhimsySurface under the address bar's left icon; Allow and Block are
+   the surface's text buttons (.whimsy-surface-text-button) drawn as tonal
+   pills, right-aligned. The chip is the surface pill
+   (.whimsy-surface-pill) in the address bar; it shows its words, then
+   shrinks to the crossed-out bell. */
+panel.whimsy-permission-bubble .whimsy-surface-view {
+  gap: 12px;
+}
+.whimsy-permission-bubble-row {
+  gap: 10px;
+  padding-inline: 4px;
+}
+.whimsy-permission-bubble-icon,
+.whimsy-permission-chip-icon {
+  width: 16px;
+  height: 16px;
+  -moz-context-properties: fill;
+  fill: currentColor;
+}
+.whimsy-surface-text-button.whimsy-permission-bubble-button {
+  min-width: 72px;
+  min-height: 28px;
+  padding: 4px 16px;
+  border-radius: 999px;
+  background-color: var(--whimsy-surface-selected);
+  font-size: 13px;
+
+  &:hover {
+    background-color: color-mix(in srgb, var(--zen-primary-color, AccentColor) 30%, transparent);
+  }
+  &:hover:active {
+    background-color: color-mix(in srgb, var(--zen-primary-color, AccentColor) 38%, transparent);
+  }
+}
+.whimsy-surface-pill.whimsy-permission-chip {
+  gap: 4px;
+  margin-inline: 2px 4px;
+  padding: 2px 8px 2px 6px;
+  color: inherit;
+  font-size: 12px;
+  transition: background-color 100ms ease-out, padding 250ms var(--whimsy-surface-ease), gap 250ms var(--whimsy-surface-ease);
+
+  &:hover {
+    background-color: var(--whimsy-surface-hover);
+  }
+  &:hover:active {
+    background-color: var(--whimsy-surface-active);
+  }
+  &:focus-visible {
+    outline: var(--whimsy-surface-focus);
+    outline-offset: 1px;
+  }
+  & > .whimsy-permission-chip-label {
+    max-width: 16em;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: max-width 250ms var(--whimsy-surface-ease), opacity 150ms ease-out;
+  }
+  &[shrunk] {
+    gap: 0;
+    padding-inline: 4px;
+
+    & > .whimsy-permission-chip-label {
+      max-width: 0;
+      opacity: 0;
+    }
+  }
+}
+/* One blocked icon: in a Chromium tab the chip stands for Firefox's. */
+#identity-box[whimsy-permission-chip="notifications"] #blocked-permissions-container > .desktop-notification-icon {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .whimsy-surface-pill.whimsy-permission-chip,
+  .whimsy-surface-pill.whimsy-permission-chip > .whimsy-permission-chip-label {
+    transition: none;
+  }
+}
