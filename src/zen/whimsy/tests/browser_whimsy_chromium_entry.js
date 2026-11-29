@@ -475,9 +475,17 @@ add_task(async function test_firefox_after_chromium_on_a_loading_page() {
         "Firefox committed the page"
       );
       info(`DIAG round ${round}: loading=${tab.linkedBrowser.webProgress?.isLoadingDocument}`);
+      if (round > 0) {
+        // The page's own script hogs its process too.
+        await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+          content.wrappedJSObject.eval(
+            "setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end) {} }, 0)"
+          );
+        });
+      }
       await WhimsyWebKit.setTabEngine(tab, "chromium");
       await waitForEngine(tab, "chromium");
-      info(`DIAG round ${round}: parking=${WhimsyEngineTabs.stateOf(tab)?.parkingGecko}`);
+      info(`DIAG round ${round}: parking=${!!WhimsyEngineTabs.stateOf(tab)?.parkingGecko} loading=${tab.linkedBrowser.webProgress?.isLoadingDocument}`);
       await WhimsyWebKit.setTabEngine(tab, "firefox");
       await waitForEngine(tab, "firefox", "/slow");
       await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, null, true).catch(() => {});
