@@ -99,7 +99,7 @@ for n in $chunks; do
   [ "${results[-1]}" = red ] && reasons+="chunk $n: $r"
   p=$(echo "$out" | sed -n 's/^PASSED \([0-9?]*\).*/\1/p'); f=$(echo "$out" | sed -n 's/.*FAILED \([0-9?]*\)$/\1/p')
   [ "$p" != "?" ] && passed=$((passed + p)); [ "$f" != "?" ] && failed=$((failed + f))
-  case $r in crashed*) crashed+=$(echo "$r" | sed -n 's/.* in \([^ :]*\).*/\1/p');; esac
+  case $r in crashed*) crashed+=$(echo "$r" | sed -n 's/.* in \([^ :;]*\).*/\1/p');; esac
 done
 
 red=0; for r in $results; do [ "$r" = green ] || red=1; done
