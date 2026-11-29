@@ -51,27 +51,28 @@ function holdContent(browser, which, ms) {
     const video = content.document.getElementById("video");
     const frame = () => new Promise(r => content.requestAnimationFrame(() => content.requestAnimationFrame(r)));
     if (part == "plates") {
+      const plates = [actor.els.bar, actor.els.right];
       actor.hide();
       // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
       await new Promise(r => content.setTimeout(r, 400));
+      // W33 flaky: the fade lasts 120ms, and the old wait (two frames, then
+      // a first look 100ms later) could come after it had finished, when a
+      // transition is no longer listed, so "The plates' fade-in starts"
+      // waited for good. The fade now waits behind a long delay (which
+      // doesn't change how it looks), so it's caught however slow the
+      // frames are, then held `at` ms into the fade itself.
+      for (const el of plates) {
+        el.style.transitionDelay = "600s";
+      }
       actor.show(video);
-      // The fade runs from [data-shown]: wait for it, so the frame held
-      // below is really 60ms into the fade, not before it began.
-      await ContentTaskUtils.waitForCondition(() => actor.els.bar.closest("[data-shown]") || actor.els.bar.hasAttribute("data-shown"), "The plates are shown");
-      // Flush styles so the fade-in transitions exist to hold, then wait a
-      // frame and for the CSS transitions to actually start (same pattern
-      // as the "reset" branch's WAAPI animation below) before pausing them
-      // — pausing before they start left the plates fully invisible.
-      actor.els.bar.getBoundingClientRect();
-      actor.els.right.getBoundingClientRect();
-      await frame();
+      await ContentTaskUtils.waitForCondition(() => actor.els.bar.hasAttribute("data-shown"), "The plates are shown");
       await ContentTaskUtils.waitForCondition(
-        () => actor.els.bar.getAnimations().length && actor.els.right.getAnimations().length,
+        () => plates.every(el => el.getAnimations().some(a => a.transitionProperty == "opacity")),
         "The plates' fade-in starts"
       );
-      for (const a of [...actor.els.bar.getAnimations(), ...actor.els.right.getAnimations()]) {
+      for (const a of plates.flatMap(el => el.getAnimations())) {
         a.pause();
-        a.currentTime = at;
+        a.currentTime = a.effect.getComputedTiming().delay + at;
       }
     } else {
       video.playbackRate = 1;
@@ -96,6 +97,7 @@ function releaseContent(browser) {
       for (const a of el.getAnimations()) {
         a.finish();
       }
+      el.style.transitionDelay = "";
     }
   });
 }
@@ -103,6 +105,9 @@ function releaseContent(browser) {
 add_task(async function shots_plates() {
   const { tab, browser } = await openVideo();
   await shootPage("w23-video-dec-1", browser, () => hoverVideo(browser).then(() => shownControl(browser)));
+  // The frame of the fade: with reduced motion the plates don't fade (they
+  // just appear), so the shot asks for motion.
+  await SpecialPowers.pushPrefEnv({ set: [["ui.prefersReducedMotion", 0]] });
   await shootPage("w23-video-dec-1-mid-60", browser, async () => {
     await hoverVideo(browser);
     await shownControl(browser);
@@ -110,6 +115,7 @@ add_task(async function shots_plates() {
     ok(opacity > 0.2 && opacity < 1, `dec-1 mid: the plates are part way in at 60ms (opacity ${opacity})`);
     return () => releaseContent(browser);
   });
+  await SpecialPowers.popPrefEnv();
   // media-1.3: the keyboard ring on the number.
   await shootPage("w23-video-media-1.3", browser, async () => {
     await hoverVideo(browser);
