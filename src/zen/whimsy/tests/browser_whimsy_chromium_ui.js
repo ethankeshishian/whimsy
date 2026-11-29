@@ -630,11 +630,9 @@ add_task(async function test_vpn_page_navigation_asks() {
   }
 });
 
-// A held form submission goes again as it was (method, body, and type):
-// in Chromium on Continue, in Firefox on Open in Firefox. One Chromium
-// can't send again (to another origin) still asks: Continue saves the
-// answer and leaves the form where it is, and Open in Firefox opens the
-// form's page in Firefox.
+// A held form submission waits as the page sent it (method, body, and
+// type), to its own origin or another: Continue lets it go on in Chromium,
+// and Open in Firefox has Firefox send the same body.
 add_task(async function test_vpn_held_form_keeps_its_body() {
   if (!requireChromium()) {
     return;
@@ -676,8 +674,7 @@ add_task(async function test_vpn_held_form_keeps_its_body() {
     );
     closeToasts();
 
-    // To another origin: LoadRequest can't send it again, so it's stopped
-    // and asked about. Continue saves the answer and stays on the form.
+    // To another origin: held the same way, so Continue sends it.
     const otherForm = `/form?to=${encodeURIComponent(other.url("/submit"))}`;
     Services.prefs.setStringPref(VPN_PREF, "continue");
     third = await openChromiumTab(otherForm, "UI Form");
@@ -687,28 +684,32 @@ add_task(async function test_vpn_held_form_keeps_its_body() {
     await TestUtils.waitForCondition(() => vpnCard(third), "the submission to another origin asks");
     Assert.equal(thirdState.title, "UI Form", "and waits on the form");
     vpnCard(third).querySelector("#whimsy-chromium-vpn-continue").click();
-    await TestUtils.waitForCondition(() => !vpnCard(third), "the card goes");
-    Assert.equal(Services.prefs.getStringPref(VPN_PREF), "continue", "the answer is saved");
-    await new Promise(r => setTimeout(r, 500));
-    Assert.equal(thirdState.title, "UI Form", "and the page stays on the form");
-    // With the gate open, submitting again goes through as it was.
-    await evalIn(third, "document.getElementById('f').submit(); 'sent'");
-    await TestUtils.waitForCondition(() => thirdState.title == "UI Posted" && !thirdState.loading, "submitting again sends it");
-    Assert.ok(!vpnCard(third), "without a question");
-    Assert.equal(await evalIn(third, "document.getElementById('got').textContent"), posted, "as a POST");
+    await TestUtils.waitForCondition(
+      () => thirdState.title == "UI Posted" && !thirdState.loading,
+      "Continue sends it"
+    );
+    Assert.equal(
+      await evalIn(third, "document.getElementById('got').textContent"),
+      posted,
+      "as a POST, with the same body"
+    );
 
-    // Open in Firefox opens the form's page in Firefox, with the toast.
+    // Open in Firefox: Firefox posts the same body to the other origin.
     Services.prefs.setStringPref(VPN_PREF, "continue");
     fourth = await openChromiumTab(otherForm, "UI Form");
     Services.prefs.setStringPref(VPN_PREF, "ask");
-    const formURL = gServer.url(otherForm);
-    const opened = BrowserTestUtils.browserLoaded(fourth.linkedBrowser, false, formURL);
+    const otherURL = other.url("/submit");
+    const opened = BrowserTestUtils.browserLoaded(fourth.linkedBrowser, false, otherURL);
     await evalIn(fourth, "document.getElementById('f').submit(); 'sent'");
     await TestUtils.waitForCondition(() => vpnCard(fourth), "it asks again");
     vpnCard(fourth).querySelector("#whimsy-chromium-vpn-firefox").click();
     await opened;
     Assert.ok(!WhimsyEngineTabs.stateOf(fourth), "the tab went to Firefox");
-    Assert.equal(fourth.linkedBrowser.currentURI.spec, formURL, "on the form's page");
+    Assert.equal(
+      await SpecialPowers.spawn(fourth.linkedBrowser, [], () => content.document.getElementById("got").textContent),
+      posted,
+      "and Firefox sent it as a POST, with the same body"
+    );
     Assert.equal(Services.prefs.getStringPref(VPN_PREF), "firefox", "the answer is saved");
     await TestUtils.waitForCondition(() => toastsFor("whimsy-chromium-vpn-toast").length == 1, "with the toast");
   } finally {

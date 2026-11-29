@@ -377,10 +377,24 @@ export const WhimsyChromiumPrompts = {
       return;
     }
     const vpn = await this.vpnGate(tab, uri, { state });
+    const kind = String(info?.kind || "load");
+    const token = Number(info?.token) || 0;
+    const spike = lazy.WhimsyChromiumSpike.spike;
+    // A held navigation only Chromium can let go on; any answer but
+    // "continue" cancels it (a form submission held there is never sent).
+    const drop = () => {
+      if (token && state.id) {
+        try {
+          spike?.dropNavigation(state.id, token);
+        } catch (e) {
+          console.error("WhimsyChromiumPrompts: drop", e);
+        }
+      }
+    };
     if (!tab.isConnected || lazy.WhimsyEngineTabs.stateOf(tab) != state) {
+      drop();
       return;
     }
-    const kind = String(info?.kind || "load");
     if (vpn == "continue") {
       if (kind == "load") {
         // The gate is off by now (the answer is saved, or the VPN stopped
@@ -389,23 +403,29 @@ export const WhimsyChromiumPrompts = {
         return;
       }
       if (kind == "stay") {
-        // Not one Chromium can send again as it was. The saved answer opens
-        // the gate; the page stays where it is for the person to try again.
+        // Not one Chromium can take again. The saved answer opens the gate;
+        // the page stays where it is for the person to try again.
         return;
       }
-      // A form submission goes again with its method, body, and headers; a
-      // step back or forward goes back or forward in the tab's history.
+      // A form submission goes on as the page sent it; a step back or
+      // forward goes back or forward in the tab's history.
       lazy.WhimsyChromiumNotifications.seed(tab, uri);
       try {
-        lazy.WhimsyChromiumSpike.spike?.replayNavigation(state.id, Number(info.token) || 0);
+        spike?.replayNavigation(state.id, token);
       } catch (e) {
         console.error("WhimsyChromiumPrompts: replay", e);
       }
-    } else if (vpn == "firefox") {
-      // "stay" opens the page the tab is on, since its step can't be redone.
+      return;
+    }
+    drop();
+    if (vpn == "firefox") {
+      // Firefox sends a held form's body itself; one whose body couldn't be
+      // copied (files), and a "stay" step, open the page the tab is on.
+      const post = kind == "post" && typeof info?.body == "string";
+      const here = kind == "stay" || (kind == "post" && !post);
       await lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", {
-        url: kind == "stay" ? state.url || uri.spec : uri.spec,
-        postData: kind == "post" ? this._postStream(info) : null,
+        url: here ? state.url || uri.spec : uri.spec,
+        postData: post ? this._postStream(info) : null,
       });
     }
   },
