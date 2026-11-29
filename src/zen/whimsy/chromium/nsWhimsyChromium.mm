@@ -5230,6 +5230,9 @@ nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
   if (!frame) {
     return NS_OK;
   }
+  // CEF releases a reference to every object passed to it as an argument
+  // (not the self one), so ours goes with each call: the element to
+  // add_element, the body to set, and the request to load_request.
   cef_request_t* request = gCef.request_create();
   cef_post_data_t* post = held.mHasBody ? gCef.post_data_create() : nullptr;
   if (post && !held.mBody.empty()) {
@@ -5237,7 +5240,6 @@ nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
     if (el) {
       el->set_to_bytes(el, held.mBody.size(), held.mBody.data());
       post->add_element(post, el);
-      Rel(el);
     }
   }
   cef_string_multimap_t map = gCef.multimap_alloc();
@@ -5253,6 +5255,7 @@ nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
   CefStr method(@(held.mMethod.c_str()));
   if (request) {
     request->set(request, url.get(), method.get(), post, map);
+    post = nullptr;
     if (!held.mReferrer.empty()) {
       CefStr referrer(@(held.mReferrer.c_str()));
       request->set_referrer(request, referrer.get(), held.mReferrerPolicy);
@@ -5267,7 +5270,6 @@ nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
     gCef.multimap_free(map);
   }
   Rel(post);
-  Rel(request);
   Rel(frame);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
