@@ -525,6 +525,31 @@ export const WhimsyEngineTabs = {
     }
   },
 
+  // Resolves once the parked Gecko <browser> has finished its about:blank
+  // load, or at once when it isn't parking. A load that never reports (the
+  // tab closed) lets go after a few seconds.
+  _whenParked(state) {
+    if (!state.parkingGecko) {
+      return Promise.resolve();
+    }
+    return new Promise(resolve => {
+      const done = () => {
+        state.parkedWaiters?.delete(done);
+        lazy.clearTimeout(timer);
+        resolve();
+      };
+      const timer = lazy.setTimeout(done, 5000);
+      (state.parkedWaiters ??= new Set()).add(done);
+    });
+  },
+
+  _parked(state) {
+    state.parkingGecko = false;
+    for (const done of [...(state.parkedWaiters ?? [])]) {
+      done();
+    }
+  },
+
   // Parks the Gecko <browser> under an engine tab on about:blank.
   _parkGecko(tab, state) {
     if (tab._whimsyEngineState != state || state.geckoPage) {
@@ -883,20 +908,31 @@ export const WhimsyEngineTabs = {
       case "neterror":
         this._onNetError(tab, state, parseJSON(data));
         break;
+      // A prompt waits for the parked Gecko <browser>: its about:blank load
+      // can switch process after the engine's page is up, and that tears
+      // down a tab-modal prompt opened on the old page.
       case "dialog":
-        this._onDialog(tab, state, id, parseJSON(data));
+        this._whenParked(state).then(() =>
+          this._onDialog(tab, state, id, parseJSON(data))
+        );
         break;
       case "openpanel":
-        this._onOpenPanel(tab, state, id, parseJSON(data));
+        this._whenParked(state).then(() =>
+          this._onOpenPanel(tab, state, id, parseJSON(data))
+        );
         break;
       case "auth":
-        this._onAuth(tab, state, id, parseJSON(data));
+        this._whenParked(state).then(() =>
+          this._onAuth(tab, state, id, parseJSON(data))
+        );
         break;
       case "servertrust":
         this._onServerTrust(tab, state, id, parseJSON(data));
         break;
       case "media":
-        this._onMedia(tab, state, id, parseJSON(data)).catch(e => {
+        this._whenParked(state)
+          .then(() => this._onMedia(tab, state, id, parseJSON(data)))
+          .catch(e => {
           console.error("WhimsyWebKit: media request failed", e);
         });
         break;
@@ -2358,7 +2394,7 @@ export const WhimsyEngineTabs = {
             return;
           }
           if (state.parkingGecko) {
-            state.parkingGecko = false;
+            this._parked(state);
           }
           if (state.geckoPage) {
             // W32: the Gecko certificate error or tab-crashed page.
