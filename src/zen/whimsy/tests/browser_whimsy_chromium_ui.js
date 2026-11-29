@@ -11,7 +11,8 @@
 //   Firefox's tab prompt, with the progress in the tab and Try Again.
 // - chromium-keychain-name: ensureReady (which shares the one keychain
 //   item) runs before anything starts CEF.
-// - C2 A: media Chromium can't play offers Firefox in a top-right toast.
+// - C2 (codec switch): media Chromium can't play switches the tab to
+//   Firefox, once per site for the tab, and a toast says so.
 // - N3: Notification in a Chromium page asks with Firefox's prompt, stores
 //   the answer in Firefox's permission list, shows through the alerts
 //   service, and follows changes made elsewhere.
@@ -938,78 +939,123 @@ add_task(async function test_vpn_setting_row() {
 // ---------------------------------------------------------------------------
 // C2: media that can't play
 
-add_task(async function test_media_toast_offers_firefox() {
+const MEDIA_TOAST = "whimsy-chromium-media-firefox-toast";
+
+// Watches the next media errors the engine reports, and what each did.
+function watchMediaErrors() {
+  const seen = [];
+  let wake = null;
+  const original = WhimsyChromiumPrompts.onMediaError;
+  const restore = stub(WhimsyChromiumPrompts, "onMediaError", function (...args) {
+    const result = original.apply(this, args);
+    seen.push(result);
+    wake?.();
+    return result;
+  });
+  return {
+    restore,
+    async next(index) {
+      while (seen.length <= index) {
+        await new Promise(resolve => (wake = resolve));
+      }
+      return seen[index];
+    },
+  };
+}
+
+async function openVideoInChromium(tab) {
+  const switched = await WhimsyChromiumSpike.switchTab(tab, "chromium", {
+    url: gServer.url("/video"),
+  });
+  Assert.ok(switched, "the tab switched to Chromium on /video");
+}
+
+add_task(async function test_media_switches_to_firefox() {
   if (!requireChromium()) {
     return;
   }
   closeToasts();
-  const tab = await openChromiumTab("/video", "UI Video");
+  const url = gServer.url("/video");
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
   try {
-    await TestUtils.waitForCondition(
-      () => toastsFor("whimsy-chromium-media-video").length == 1,
-      "a toast says the video can't play",
-      100,
-      150
-    );
-    const toast = toastsFor("whimsy-chromium-media-video")[0];
-    await document.l10n.translateFragment(toast.element);
-    const label = toast.element.querySelector("label:not(.description)");
-    Assert.equal((label.value || label.textContent).trim(), "This video can’t play in Chromium", "the toast's words");
-    Assert.equal(
-      toast.element.querySelector(".description").textContent.trim(),
-      "Firefox tabs can play it.",
-      "and its second line"
-    );
-    const buttons = toast.element.querySelectorAll(".whimsy-toast-button");
-    Assert.equal(buttons.length, 1, "one button");
-    Assert.equal(
-      buttons[0].querySelector(".whimsy-toast-button-label").textContent.trim(),
-      "Open in Firefox",
-      "Open in Firefox"
-    );
-
-    // Once per page: another failure on it adds nothing.
-    await evalIn(tab, "const v = document.createElement('video'); v.src = '/clip.mp4?again'; document.body.append(v); 'ok'");
-    await timeout(1500);
-    Assert.equal(toastsFor("whimsy-chromium-media-video").length, 1, "still one toast");
-
-    const url = gServer.url("/video");
     const loaded = BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
-    buttons[0].click();
-    await loaded;
-    Assert.ok(!WhimsyEngineTabs.stateOf(tab), "the button reopens the tab in Firefox");
-    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "in place, on the same page");
+    await openVideoInChromium(tab);
     await TestUtils.waitForCondition(
-      () => !toastsFor("whimsy-chromium-media-video").length,
-      "the toast goes"
+      () => !WhimsyEngineTabs.stateOf(tab),
+      "a video Chromium can't play switches the tab to Firefox"
     );
+    await loaded;
+    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "in place, on the same page");
+    await TestUtils.waitForCondition(() => toastsFor(MEDIA_TOAST).length == 1, "a toast says so");
+    const toast = toastsFor(MEDIA_TOAST)[0];
+    const label = toast.element.querySelector("label:not(.description)");
+    Assert.equal(await textOf(label), "Switched to Firefox for this site", "the toast's words");
+    Assert.equal(toast.element.querySelectorAll(".whimsy-toast-button").length, 0, "and no button");
+    Assert.deepEqual(
+      WhimsyChromiumPrompts.mediaSessionChoice(tab),
+      { mediaFirefox: [new URL(url).hostname] },
+      "the tab remembers the site"
+    );
+    closeToasts();
+
+    // Brought back to Chromium, the site stays there: no switch, no toast.
+    const watch = watchMediaErrors();
+    try {
+      await openVideoInChromium(tab);
+      Assert.equal(await watch.next(0), false, "the next failure doesn't switch");
+      Assert.ok(WhimsyEngineTabs.stateOf(tab)?.engine == "chromium", "the tab stays in Chromium");
+      Assert.equal(toastsFor(MEDIA_TOAST).length, 0, "and no toast shows");
+    } finally {
+      watch.restore();
+    }
   } finally {
     closeToasts();
     await removeTab(tab);
   }
 });
 
-add_task(async function test_media_toast_goes_with_the_page() {
+add_task(async function test_media_switch_rules() {
   if (!requireChromium()) {
     return;
   }
   closeToasts();
-  const tab = await openChromiumTab("/video", "UI Video");
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+  const watch = watchMediaErrors();
   try {
-    await TestUtils.waitForCondition(
-      () => toastsFor("whimsy-chromium-media-video").length == 1,
-      "the toast shows",
-      100,
-      150
-    );
+    // The feature off: the tab stays.
+    Services.prefs.setBoolPref("whimsy.feature.chromium-media-firefox", false);
+    await openVideoInChromium(tab);
+    Assert.equal(await watch.next(0), false, "with the feature off, a failure doesn't switch");
+    Assert.ok(WhimsyEngineTabs.stateOf(tab), "the tab stays in Chromium");
+    Services.prefs.clearUserPref("whimsy.feature.chromium-media-firefox");
+
+    // A report from a page that's gone does nothing.
     const state = WhimsyEngineTabs.stateOf(tab);
-    svc().loadURL(state.id, gServer.url("/one"));
-    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "a new page loads");
-    await TestUtils.waitForCondition(
-      () => !toastsFor("whimsy-chromium-media-video").length,
-      "leaving the page closes the toast"
+    Assert.equal(
+      await WhimsyChromiumPrompts.onMediaError(tab, state, { kind: "video", e: "not-this-page" }),
+      false,
+      "a stale report doesn't switch"
     );
+    Assert.ok(WhimsyEngineTabs.stateOf(tab), "the tab is still in Chromium");
+    Assert.equal(toastsFor(MEDIA_TOAST).length, 0, "no toast");
+
+    // What the session keeps comes back, and only hosts.
+    const other = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    try {
+      WhimsyChromiumPrompts.restoreMediaSessionChoice(other, { mediaFirefox: ["a.test", 7, "", "b.test"] });
+      Assert.deepEqual(
+        WhimsyChromiumPrompts.mediaSessionChoice(other),
+        { mediaFirefox: ["a.test", "b.test"] },
+        "the saved sites come back"
+      );
+      WhimsyChromiumPrompts.restoreMediaSessionChoice(other, null);
+      Assert.equal(WhimsyChromiumPrompts.mediaSessionChoice(other), null, "and nothing stays nothing");
+    } finally {
+      BrowserTestUtils.removeTab(other);
+    }
   } finally {
+    Services.prefs.clearUserPref("whimsy.feature.chromium-media-firefox");
+    watch.restore();
     closeToasts();
     await removeTab(tab);
   }

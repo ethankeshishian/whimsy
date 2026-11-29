@@ -2723,7 +2723,7 @@
     {
       "id": "chromium-media-firefox",
       "name": "Chromium Media Fallback",
-      "text": "Media fallback for Chromium tabs: when a video or audio can't play in Chromium, a toast offers to reopen the tab in Firefox",
+      "text": "Media fallback for Chromium tabs: when a video or audio needs a format Chromium can't play, such as H.264, AAC, or MP4, the tab switches to Firefox and keeps the page",
       "section": "Media",
       "pref": "whimsy.feature.chromium-media-firefox",
       "pane": null,

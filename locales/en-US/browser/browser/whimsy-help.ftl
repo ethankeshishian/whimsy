@@ -544,6 +544,6 @@ whimsy-help-webkit-drm-text = WebKit for protected video: a site that asks for W
 whimsy-help-chromium-vpn-ask-name = Chromium Tabs and the VPN
 whimsy-help-chromium-vpn-ask-text = Chromium tabs and the VPN: a Chromium tab in a space the VPN covers asks once whether to open the page in Firefox or load it without the VPN
 whimsy-help-chromium-media-firefox-name = Chromium Media Fallback
-whimsy-help-chromium-media-firefox-text = Media fallback for Chromium tabs: when a video or audio can't play in Chromium, a toast offers to reopen the tab in Firefox
+whimsy-help-chromium-media-firefox-text = Media fallback for Chromium tabs: when a video or audio needs a format Chromium can't play, such as H.264, AAC, or MP4, the tab switches to Firefox and keeps the page
 whimsy-help-chromium-notifications-name = Chromium Notifications
 whimsy-help-chromium-notifications-text = Notifications in Chromium tabs: a site asks with Firefox's own prompt, the answer is shared with Firefox tabs, and notifications show like Firefox's

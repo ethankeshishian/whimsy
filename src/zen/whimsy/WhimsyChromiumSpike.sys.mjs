@@ -285,7 +285,9 @@ export const WhimsyChromiumSpike = {
   // Engine events only Chromium tabs send.
   onEngineEvent(tab, state, type, data) {
     if (type == "mediaerror") {
-      lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data);
+      lazy.WhimsyChromiumPrompts.onMediaError(tab, state, data).catch(e =>
+        console.error("WhimsyChromium: media switch", e)
+      );
     } else if (type == "notification") {
       lazy.WhimsyChromiumNotifications.onMessage(tab, state, data);
     } else if (type == "vpnnavigate") {
@@ -306,8 +308,16 @@ export const WhimsyChromiumSpike = {
   },
 
   onPageGone(tab, state) {
-    lazy.WhimsyChromiumPrompts.onPageGone(tab, state);
     lazy.WhimsyChromiumNotifications.onPageGone(tab, state);
+  },
+
+  // W32 codec switch: the sites this tab switched to Firefox for.
+  sessionChoice(tab) {
+    return lazy.WhimsyChromiumPrompts.mediaSessionChoice(tab);
+  },
+
+  restoreSessionChoice(tab, choice) {
+    lazy.WhimsyChromiumPrompts.restoreMediaSessionChoice(tab, choice);
   },
 
   refreshWindowUI() {},

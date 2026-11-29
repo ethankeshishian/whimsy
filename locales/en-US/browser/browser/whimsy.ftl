@@ -9359,11 +9359,9 @@ whimsy-vpn-chromium-ask = Ask
 whimsy-vpn-chromium-firefox = Open in Firefox
 whimsy-vpn-chromium-continue = Continue Without VPN
 
-# W32 Chromium UI (C2 A): a video or audio in a Chromium tab can't play
-# (no H.264, AAC, or MP4); the toast's button is Open in Firefox.
-whimsy-chromium-media-video = This video can’t play in Chromium
-whimsy-chromium-media-audio = This audio can’t play in Chromium
-whimsy-chromium-media-detail = Firefox tabs can play it.
+# W32 codec switch: a video or audio in a Chromium tab can't play (no
+# H.264, AAC, or MP4), so the tab switched to Firefox by itself.
+whimsy-chromium-media-firefox-toast = Switched to Firefox for this site
 
 # W32 Chromium UI (chromium-download-copy): the engine downloads on first
 # use, through Firefox's tab prompt.
