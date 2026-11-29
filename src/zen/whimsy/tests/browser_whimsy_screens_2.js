@@ -272,6 +272,11 @@ add_task(async function video_captions() {
     await BrowserTestUtils.synthesizeMouseAtCenter("#video", { type: "mousemove" }, browser);
     await TestUtils.waitForCondition(async () => (await state())?.shown, "The control shows");
     const { cc } = await state();
+    // The pointer goes to CC first, as a hand would: a control the pointer
+    // is on doesn't fade on idle (2.5s, easily spent on a loaded machine)
+    // or when the pointer leaves the page.
+    await BrowserTestUtils.synthesizeMouseAtPoint(cc.x, cc.y, { type: "mousemove" }, browser);
+    await TestUtils.waitForCondition(async () => (await state())?.shown, "The control stays with the pointer on CC");
     await BrowserTestUtils.synthesizeMouseAtPoint(cc.x, cc.y, {}, browser);
     // W33 flaky: say what the control was doing if CC didn't take.
     const pressed = await TestUtils.waitForCondition(async () => (await state())?.cc.pressed, "CC is pressed").catch(e => e);
