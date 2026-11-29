@@ -98,6 +98,12 @@ Builds what changed since the last recorded build, runs `whimsy/verify.sh`
 (which now clears old logs first, so `failed.txt` describes this run), and
 writes or removes `.surfer/verify/red-dev`.
 
+Downloads in tests don't wait on Spotlight: `head.js` replaces
+`DownloadIntegration.downloadDone` for each test file. When Spotlight's
+`mds` is stuck (`mdls` on any file takes about 10 seconds), a real finished
+download waits about 21 seconds for its quarantine and "where from" tags,
+which once turned the downloads, playlist, and capture card tests red.
+
 ## What the engine was built from
 
 `buildstate.py` keeps `.surfer/verify/engine-built.json`: lane.sh and
