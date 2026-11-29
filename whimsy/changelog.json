@@ -1,6 +1,15 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1659",
+      "date": "2026-11-29",
+      "title": "Steadier Glance and chat chips",
+      "fixed": [
+        "A Glance whose link preview can't be drawn opens without the preview, instead of staying invisible.",
+        "Chat context chips no longer get rebuilt every minute while connectors refresh, so a click or focus on one isn't lost."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1652",
       "date": "2026-11-29",
       "title": "Chromium tabs, and your own AI server",
