@@ -23,6 +23,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   WhimsyAIProviders: "resource:///modules/whimsy/WhimsyAIProviders.sys.mjs",
+  WhimsyChat: "resource:///modules/whimsy/WhimsyChat.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   WhimsyAIContext: "resource:///modules/whimsy/WhimsyAIContext.sys.mjs",
   WhimsyAIReader: "resource:///modules/whimsy/WhimsyAIReader.sys.mjs",
@@ -30,6 +31,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIUpdates: "resource:///modules/whimsy/WhimsyAIUpdates.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyRoutinesUI: "resource:///modules/whimsy/WhimsyRoutinesUI.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
   WhimsySurface: "resource:///modules/whimsy/WhimsySurface.sys.mjs",
   WhimsyUndo: "resource:///modules/whimsy/WhimsyUndo.sys.mjs",
 });
@@ -280,8 +282,8 @@ export const WhimsyPageWatch = {
       return;
     }
     if (!this._timer) {
-      this._timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      this._timer.initWithCallback(() => this.tick(), TICK_MS, Ci.nsITimer.TYPE_REPEATING_SLACK);
+      // W32 perf (C4): on the scheduler's shared timer.
+      this._timer = lazy.WhimsyScheduler.schedule("page-watch", { every: TICK_MS, run: () => this.tick() });
     }
   },
 
@@ -445,6 +447,8 @@ export const WhimsyPageWatch = {
       headline: watch.finding || watch.detail,
       history: { prompt: `Watch ${watch.url} for: ${watch.condition}`, text: watch.detail },
     });
+    // W32 ask-3: a find you weren't watching shows unread in the Chats list.
+    lazy.WhimsyChat.finished(threadId).catch(e => console.error("Whimsy watch: unread", e));
     await lazy.WhimsyAIUpdates.post({
       id: `watch:${watch.id}`,
       source: "watch",

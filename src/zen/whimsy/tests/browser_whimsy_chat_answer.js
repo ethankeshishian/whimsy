@@ -81,13 +81,11 @@ add_setup(async function () {
     }
     yield { type: "text", delta: "Answer to " + request.lastUserText };
   });
-  registerCleanupFunction(() => {
+  registerCleanupFunction(async () => {
     if (chat().isOpen) {
       chat().close({ reason: "key" });
     }
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+    await whimsyCloseExtraTabs();
     WhimsyAIProviders.setTestProvider(null);
     Services.prefs.clearUserPref("whimsy.ai.hints.seen");
   });

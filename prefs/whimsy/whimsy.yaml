@@ -502,6 +502,29 @@
 - name: whimsy.ai.gemini.model
   value: ""
 
+# W32 ask-4: LM Studio's local server. Only addresses on this Mac are used
+# unless allow-remote is set by hand in about:config.
+- name: whimsy.ai.lmstudio.endpoint
+  value: "http://127.0.0.1:1234/v1"
+
+- name: whimsy.ai.lmstudio.model
+  value: ""
+
+- name: whimsy.ai.lmstudio.allow-remote
+  value: false
+
+# W32 ask-4: picked in Settings from the models OpenRouter lists.
+- name: whimsy.ai.openrouter.model
+  value: ""
+
+# W32 ask-4: a custom OpenAI-compatible server (its key, if any, is in the
+# encrypted key file like the others).
+- name: whimsy.ai.custom.endpoint
+  value: ""
+
+- name: whimsy.ai.custom.model
+  value: ""
+
 # W14 19 (v2): how ChatGPT / Claude are connected: "plan" or "key".
 - name: whimsy.ai.openai.auth
   value: ""
@@ -1088,3 +1111,37 @@
 # "white" or "page" (the solid colour behind the SVG).
 - name: whimsy.svg-save.background
   value: "clear"
+
+# W32 ask-1: Settings › AI › Agent › Pauses. Which pauses the agent stops
+# for; paying, sending, security, and "can't tell" have no pref and always
+# pause (WhimsyClaude.askPerson). Submits a form starts off, as the
+# approved mockup draws it; the rest start on.
+- name: whimsy.ai.agent.pause.delete
+  value: true
+- name: whimsy.ai.agent.pause.account
+  value: true
+- name: whimsy.ai.agent.pause.submit
+  value: false
+- name: whimsy.ai.agent.pause.new-site-data
+  value: true
+- name: whimsy.ai.agent.pause.download
+  value: true
+- name: whimsy.ai.agent.pause.sign-in
+  value: true
+
+# W32 haptics (Elaris item 5): Force Touch trackpad taps when a split
+# divider or the sidebar's edge reaches its stop, a dropped tab lands in a
+# folder, or a space switch lands (WhimsyHaptics.sys.mjs, macOS only).
+- name: whimsy.haptics.enabled
+  value: true
+
+# W32 perf (P10, plan §4.8): on an https page, open the connection (DNS,
+# TCP, and TLS, never a request) to an http(s) link's host once the pointer
+# has rested on it this many milliseconds, as Firefox already does on http
+# pages. Off in private windows and wherever Firefox's own speculative
+# connect prefs are off (WhimsyWarm.sys.mjs).
+- name: whimsy.hover-connect.enabled
+  value: true
+
+- name: whimsy.hover-connect.delay-ms
+  value: 150

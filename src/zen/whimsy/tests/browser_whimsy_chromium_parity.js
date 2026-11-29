@@ -802,9 +802,15 @@ async function saveThroughMenu(popup, rowId, leaf) {
   try {
     await activate(popup, rowId);
     try {
+      // Chromium, like Firefox, finishes a download only after macOS has
+      // recorded where the file came from, through Spotlight's server,
+      // which can take seconds to answer. The bytes are already in place,
+      // so the wait covers that, not the transfer.
       await TestUtils.waitForCondition(
         () => added.some(d => d.target.path == target && d.stopped),
-        `${rowId} saved through the engine`
+        `${rowId} saved through the engine`,
+        250,
+        240
       );
     } catch (e) {
       // Where it stopped, in the failure itself (the harness prints only
@@ -879,9 +885,13 @@ add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
   SpecialPowers.clipboardCopyString("not an image");
   popup = await rightClickAt(`document.getElementById("gimg")`, tab);
   await activate(popup, "context-copyimage-contents");
+  // Copy Image downloads through Chromium too, which waits on macOS's
+  // metadata (Spotlight) like the save above.
   await TestUtils.waitForCondition(
     clipboardHasImage,
-    "Copy Image copied the cookie-gated image"
+    "Copy Image copied the cookie-gated image",
+    250,
+    240
   );
   BrowserTestUtils.removeTab(tab);
 });

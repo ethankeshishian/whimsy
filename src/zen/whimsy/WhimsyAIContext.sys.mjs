@@ -30,7 +30,7 @@ const KEY_ATTR = "whimsy-ai-key";
 const MAX_WIDE_TABS = 50;
 const ALL_TABS = /\b(all|every|each)\s+(of\s+)?(my\s+|the\s+|these\s+|those\s+|open\s+)*tabs\b|\bacross\s+(my\s+)?tabs\b/i;
 const DOWNLOADED_PDF = /\b(the\s+)?pdf\s+(that\s+)?I\s+(just\s+)?downloaded\b|\b(last|latest|newest|recent)\s+(downloaded\s+)?pdf\b|\bdownloaded\s+pdf\b/i;
-const LOCAL_PROVIDERS = new Set(["apple", "ollama"]);
+const LOCAL_PROVIDERS = new Set(["apple", "ollama", "lmstudio"]);
 const PLAN_AUTH = { claude: "whimsy.ai.claude.auth", openai: "whimsy.ai.openai.auth" };
 
 const sources = new Map();
@@ -680,7 +680,7 @@ export const WhimsyAIContext = {
   /**
    * Where a request goes, for What AI sees.
    *
-   * @returns {{provider: string, model: string, method: "plan"|"key"|"local", leavesMac: boolean}}
+   * @returns {{provider: string, model: string, method: "plan"|"key"|"local"|"endpoint", leavesMac: boolean}}
    */
   describeDestination(provider, model) {
     let method = "key";
@@ -688,13 +688,22 @@ export const WhimsyAIContext = {
     if (LOCAL_PROVIDERS.has(provider)) {
       method = "local";
       leavesMac = false;
-      if (provider == "ollama") {
-        const endpoint = Services.prefs.getStringPref("whimsy.ai.ollama.endpoint", "") || "http://127.0.0.1:11434";
+      if (provider == "ollama" || provider == "lmstudio") {
+        const endpoint = provider == "ollama"
+          ? Services.prefs.getStringPref("whimsy.ai.ollama.endpoint", "") || "http://127.0.0.1:11434"
+          : Services.prefs.getStringPref("whimsy.ai.lmstudio.endpoint", "") || "http://127.0.0.1:1234/v1";
         try {
           const host = new URL(endpoint).hostname;
           leavesMac = !["127.0.0.1", "localhost", "[::1]", "::1"].includes(host);
         } catch {}
       }
+    } else if (provider == "custom") {
+      // W32 ask-4: a server the person added, wherever it is.
+      method = "endpoint";
+      try {
+        const host = new URL(Services.prefs.getStringPref("whimsy.ai.custom.endpoint", "")).hostname;
+        leavesMac = !["127.0.0.1", "localhost", "[::1]", "::1"].includes(host);
+      } catch {}
     } else if (PLAN_AUTH[provider] && Services.prefs.getStringPref(PLAN_AUTH[provider], "") == "plan") {
       method = "plan";
     }

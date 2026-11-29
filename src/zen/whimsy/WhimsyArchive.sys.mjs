@@ -30,6 +30,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyLibrarySection: "resource:///modules/whimsy/WhimsyLibrarySection.sys.mjs",
   WhimsySnooze: "resource:///modules/whimsy/WhimsySnooze.sys.mjs",
   WhimsyFormProtection: "resource:///modules/whimsy/WhimsyFormProtection.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
 });
 ChromeUtils.defineLazyGetter(lazy, "l10n", () => new Localization(["browser/whimsy.ftl"], true));
 
@@ -286,15 +287,23 @@ export const WhimsyArchive = {
     return null;
   },
 
+  // W32 perf (C3): every window's sweep is one maintenance job on the
+  // scheduler's shared timer; it waits while Battery Saver or Low Power
+  // Mode is on (owner, 2026-11-26).
   initSweep(win) {
-    const timerId = win.setInterval(() => {
-      try {
-        this.sweepTick(win);
-      } catch (e) {
-        console.error("Whimsy: archive sweep", e);
-      }
-    }, SWEEP_INTERVAL_MS);
-    win.addEventListener("unload", () => win.clearInterval(timerId), { once: true });
+    this._sweeps = (this._sweeps ?? 0) + 1;
+    const job = lazy.WhimsyScheduler.schedule(`archive-sweep:${this._sweeps}`, {
+      every: SWEEP_INTERVAL_MS,
+      priority: "maintenance",
+      run: () => {
+        try {
+          this.sweepTick(win);
+        } catch (e) {
+          console.error("Whimsy: archive sweep", e);
+        }
+      },
+    });
+    win.addEventListener("unload", () => job.cancel(), { once: true });
   },
 
   sweepTick(win) {

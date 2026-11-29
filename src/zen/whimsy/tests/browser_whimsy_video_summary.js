@@ -240,6 +240,9 @@ add_task(async function live_stream_update_chip() {
   await SpecialPowers.spawn(browser, [], () => {
     content.document.getElementById("drawn").textContent = "Russo hits the post.";
   });
+  // Update waits out a stream still open on the thread, which can outlast the
+  // answer's busy mark on a loaded machine.
+  await TestUtils.waitForCondition(() => !update.disabled && !chatPanel().streams?.has(chatPanel().thread.id), "The summary's stream has closed");
   EventUtils.synthesizeMouseAtCenter(update, {});
   await TestUtils.waitForCondition(() => providerCalls.length == 2, "Update asks again");
   const sent = sentText(providerCalls[1]);

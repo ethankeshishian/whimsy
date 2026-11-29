@@ -185,6 +185,8 @@ export class WhimsyClaudeChild extends JSWindowActorChild {
           return this.scroll(data);
         case "Claude:Describe":
           return this.describeTarget(data);
+        case "Claude:SetFields":
+          return this.setFields(data);
         case "Claude:Captcha":
           return { captcha: this.pageCaptcha() };
         case "Claude:LoginField":
@@ -829,10 +831,17 @@ export class WhimsyClaudeChild extends JSWindowActorChild {
 
   fieldsOf(form) {
     const out = [];
-    for (const f of [...(form?.elements ?? [])].slice(0, 40)) {
+    for (const [index, f] of [...(form?.elements ?? [])].slice(0, 40).entries()) {
       const role = this.role(f) || f.localName;
       const kind = sensitiveKind(f);
+      // W32 ask-1: where it is in the form, and whether a pause card may
+      // offer it as a field you can change (plain text, whole, up to 2,000
+      // characters, newlines kept).
+      const editable = !kind && this.textField(f) && f.value.length <= 2000;
       out.push({
+        index,
+        editable,
+        text: editable ? f.value : undefined,
         label: clip(this.name(f, role), 60),
         name: clip(f.name || f.id || "", 40),
         type: f.type || f.localName,
@@ -842,6 +851,46 @@ export class WhimsyClaudeChild extends JSWindowActorChild {
       });
     }
     return out;
+  }
+
+  // A plain text box: a textarea or a typed input you could edit yourself.
+  textField(f) {
+    if (f.localName == "textarea") {
+      return !f.readOnly && !f.disabled;
+    }
+    return f.localName == "input" && !f.readOnly && !f.disabled &&
+      ["text", "email", "search", "tel", "url", "number", ""].includes(f.type);
+  }
+
+  // W32 ask-1: the person's edits from a pause card, back into the form the
+  // control belongs to (resolved the same way describeTarget does). Only
+  // plain text fields, never a password or card field, as typed input.
+  setFields({ ref, coordinate, edits } = {}) {
+    let el = null;
+    if (ref) {
+      el = this.element(ref);
+    } else if (Array.isArray(coordinate) && coordinate.length == 2) {
+      el = this.doc.elementFromPoint(Number(coordinate[0]), Number(coordinate[1]));
+    } else {
+      el = this.doc.activeElement;
+    }
+    const control = el?.closest?.("button, a[href], input, select, textarea, [role=button], [contenteditable]") ?? el;
+    const form = control?.form ?? control?.closest?.("form") ?? null;
+    if (!form) {
+      return { error: "The form is gone." };
+    }
+    const elements = [...form.elements].slice(0, 40);
+    let set = 0;
+    for (const { index, value } of Array.isArray(edits) ? edits : []) {
+      const f = elements[index];
+      if (!f || sensitiveKind(f) || !this.textField(f)) {
+        return { error: "That field can’t be changed." };
+      }
+      f.focus();
+      f.setUserInput(String(value ?? ""));
+      set++;
+    }
+    return { set };
   }
 
   // --- Saved logins (W30 agentplus) ---

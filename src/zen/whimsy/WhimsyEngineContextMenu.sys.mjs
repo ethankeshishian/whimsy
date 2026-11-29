@@ -227,17 +227,44 @@ export const WhimsyEngineContextMenu = {
   // The menu shown for an engine page in each window: {tab, state, svc, data}.
   _open: new WeakMap(),
 
+  // The last right-click's steps, for a menu that didn't show: where it
+  // stopped (a test's failure message reads it).
+  lastSteps: [],
+
+  _trace(step, detail = {}) {
+    this.lastSteps.push({ step, at: Date.now(), ...detail });
+    if (this.lastSteps.length > 24) {
+      this.lastSteps.splice(0, this.lastSteps.length - 24);
+    }
+  },
+
   // Opens Gecko's context menu for an engine page's right-click, once the
   // right-clicked frame said what is there (or didn't in time).
   open(tab, state, svc, data) {
     const win = state?.win;
+    this._trace("asked", {
+      selected: tab.selected,
+      geckoPage: state?.geckoPage || "",
+      link: !!data?.linkURL,
+      editable: !!data?.isEditable,
+      misspelled: str(data?.misspelledWord),
+      spellLookup: data?.spellLookup,
+      spellLanguage: data?.spellLanguage,
+      x: data?.x,
+      y: data?.y,
+      seq: data?.seq,
+    });
     if (!win || win.closed || !tab.selected || state.geckoPage || !svc) {
       return false;
     }
     const id = state.id;
     this._probe(svc, id, data).then(probe => {
+      this._trace("probed", { same: state.id == id });
       if (state.id == id) {
-        this._show(tab, state, svc, data, probe);
+        this._trace(this._show(tab, state, svc, data, probe) === false ? "refused" : "shown", {
+          selected: tab.selected,
+          geckoPage: state.geckoPage || "",
+        });
       }
     });
     return true;
@@ -457,6 +484,7 @@ export const WhimsyEngineContextMenu = {
       button: 2,
       pointerType: "mouse",
     });
+    this._trace("opening", { popup: popup.state });
     popup.openPopupAtScreen(screenX, screenY, true, event);
     return true;
   },
@@ -897,8 +925,28 @@ export const WhimsyEngineContextMenu = {
         event.preventDefault();
       }
     };
-    const onShowing = event => this._onPopupShowing(win, event);
-    const onHidden = event => this._onPopupHidden(win, event);
+    const onShowing = event => {
+      if (event.target == popup) {
+        this._trace("popupshowing", {
+          prevented: event.defaultPrevented,
+          display: win.gContextMenu?.shouldDisplay,
+          ours: !!this._current(win),
+        });
+      }
+      this._onPopupShowing(win, event);
+    };
+    const onHidden = event => {
+      if (event.target == popup) {
+        this._trace("popuphidden");
+      }
+      this._onPopupHidden(win, event);
+    };
+    const onHiding = event => {
+      if (event.target == popup) {
+        this._trace("popuphiding", { stack: new Error().stack?.split("\n").slice(1, 6).join(" < ") });
+      }
+    };
+    popup.addEventListener("popuphiding", onHiding);
     doc.addEventListener("command", onCommand, true);
     popup.addEventListener("popupshowing", onShowing);
     popup.addEventListener("popuphidden", onHidden);
@@ -908,6 +956,7 @@ export const WhimsyEngineContextMenu = {
         doc.removeEventListener("command", onCommand, true);
         popup.removeEventListener("popupshowing", onShowing);
         popup.removeEventListener("popuphidden", onHidden);
+        popup.removeEventListener("popuphiding", onHiding);
         this._open.delete(win);
       },
       { once: true }

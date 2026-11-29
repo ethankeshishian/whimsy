@@ -21,6 +21,7 @@
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyPanels: "resource:///modules/whimsy/WhimsyPanels.sys.mjs",
+  WhimsyTabSleep: "resource:///modules/whimsy/WhimsyTabSleep.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.heavy-tabs";
@@ -110,8 +111,11 @@ export const WhimsyHeavyTabs = {
     // Keep keyboard focus on the same tab's row across refreshes.
     const focusedTab = document.activeElement?.closest?.(".whimsy-sheet-line")?._whimsyTab;
     const focusedClose = !!document.activeElement?.closest?.(".whimsy-sheet-line-actions");
+    // W32 Elaris E2: why tabs sleep or stay awake (WhimsyTabSleep).
+    const reasons = lazy.WhimsyTabSleep.enabled;
+    const sleeping = reasons ? lazy.WhimsyTabSleep.sleepingTabs(win) : [];
     list.replaceChildren();
-    if (!groups.length) {
+    if (!groups.length && !sleeping.length) {
       list.append(
         lazy.WhimsyPanels.empty(document, {
           l10nId: "whimsy-heavy-tabs-empty",
@@ -121,6 +125,54 @@ export const WhimsyHeavyTabs = {
       return;
     }
     let refocus = null;
+    const addRow = (tab, { subtitleL10nId = null, subtitleArgs = null, detail = "" } = {}) => {
+      const item = lazy.WhimsyPanels.item(document, {
+        label: tab.label,
+        subtitle: subtitleL10nId ? null : hostOf(tab),
+        subtitleL10nId,
+        subtitleArgs,
+        detail,
+        icon: tab.getAttribute("image") || "chrome://global/skin/icons/defaultFavicon.svg",
+        favicon: true,
+        onCommand: () => {
+          lazy.WhimsyPanels.close(panel);
+          if (tab.isConnected && !tab.closing) {
+            win.gBrowser.selectedTab = tab;
+          }
+        },
+      });
+      item.classList.add("whimsy-heavy-tabs-row");
+      const close = lazy.WhimsyPanels.iconButton(document, {
+        icon: "chrome://browser/skin/zen-icons/close.svg",
+        l10nId: "whimsy-heavy-tabs-close-tab",
+        onCommand: () => {
+          if (tab.isConnected && !tab.closing) {
+            win.gBrowser.removeTab(tab, { animate: false });
+          }
+          this.refresh(win);
+        },
+      });
+      close.classList.add("whimsy-heavy-tabs-close");
+      const line = lazy.WhimsyPanels.line(document, item, close);
+      line._whimsyTab = tab;
+      list.append(line);
+      if (tab == focusedTab) {
+        refocus = focusedClose ? close : item;
+      }
+      return line;
+    };
+
+    // The total leads the list.
+    const freed = reasons ? lazy.WhimsyTabSleep.freedBytes(win) : 0;
+    if (freed > 0) {
+      const total = lazy.WhimsyPanels.caption(document, {
+        l10nId: "whimsy-heavy-tabs-freed",
+        l10nArgs: { size: this.formatBytes(freed) },
+      });
+      total.classList.add("whimsy-heavy-tabs-freed");
+      list.append(total);
+    }
+
     for (const group of groups) {
       const prevGroup = prev?.groups.find(g => g.pid == group.pid);
       let cpu = "";
@@ -134,36 +186,47 @@ export const WhimsyHeavyTabs = {
       caption.classList.add("whimsy-heavy-tabs-group");
       list.append(caption);
       for (const tab of group.tabs) {
-        const item = lazy.WhimsyPanels.item(document, {
-          label: tab.label,
-          subtitle: hostOf(tab),
-          icon: tab.getAttribute("image") || "chrome://global/skin/icons/defaultFavicon.svg",
-          favicon: true,
-          onCommand: () => {
-            lazy.WhimsyPanels.close(panel);
-            if (tab.isConnected && !tab.closing) {
-              win.gBrowser.selectedTab = tab;
-            }
-          },
-        });
-        item.classList.add("whimsy-heavy-tabs-row");
-        const close = lazy.WhimsyPanels.iconButton(document, {
-          icon: "chrome://browser/skin/zen-icons/close.svg",
-          l10nId: "whimsy-heavy-tabs-close-tab",
-          onCommand: () => {
-            if (tab.isConnected && !tab.closing) {
-              win.gBrowser.removeTab(tab, { animate: false });
-            }
-            this.refresh(win);
-          },
-        });
-        close.classList.add("whimsy-heavy-tabs-close");
-        const line = lazy.WhimsyPanels.line(document, item, close);
-        line._whimsyTab = tab;
-        list.append(line);
-        if (tab == focusedTab) {
-          refocus = focusedClose ? close : item;
+        // An awake tab that can't sleep says why, after its site.
+        const reason = reasons ? lazy.WhimsyTabSleep.awakeReason(tab) : null;
+        const host = hostOf(tab);
+        const line = reason
+          ? addRow(tab, {
+              subtitleL10nId: host ? "whimsy-heavy-tabs-row-awake" : "whimsy-heavy-tabs-awake",
+              subtitleArgs: { host, reason },
+            })
+          : addRow(tab);
+        if (reason) {
+          line.dataset.awakeReason = reason;
         }
+      }
+    }
+
+    // Sleeping tabs come last, largest first, so awake rows never move.
+    if (sleeping.length) {
+      if (groups.length) {
+        list.append(document.createXULElement("toolbarseparator"));
+      }
+      const caption = lazy.WhimsyPanels.caption(document, { l10nId: "whimsy-heavy-tabs-sleeping" });
+      caption.classList.add("whimsy-heavy-tabs-sleeping");
+      const count = document.createXULElement("label");
+      count.className = "whimsy-sheet-caption-detail";
+      document.l10n.setAttributes(count, "whimsy-heavy-tabs-sleeping-count", { count: sleeping.length });
+      caption.append(count);
+      list.append(caption);
+      for (const tab of sleeping) {
+        const { reason, bytes } = lazy.WhimsyTabSleep.record(tab);
+        const host = hostOf(tab);
+        let subtitleL10nId = null;
+        if (reason) {
+          subtitleL10nId = host ? "whimsy-heavy-tabs-row-slept" : `whimsy-heavy-tabs-slept-${reason}`;
+        }
+        const line = addRow(tab, {
+          subtitleL10nId,
+          subtitleArgs: subtitleL10nId ? { host, reason } : null,
+          detail: bytes > 0 ? this.formatBytes(bytes) : "",
+        });
+        line.classList.add("whimsy-heavy-tabs-asleep");
+        line.dataset.sleptReason = reason ?? "";
       }
     }
     refocus?.focus();

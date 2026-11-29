@@ -60,9 +60,7 @@ async function setupAI() {
     if (WhimsyChat.isOpen(window)) {
       WhimsyChat.close(window, { reason: "key" });
     }
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+    await whimsyCloseExtraTabs();
     WhimsyAIProviders.setTestProvider(null);
     WhimsyAIUpdates._setClockForTesting(() => Date.now());
     Services.prefs.clearUserPref("whimsy.ai.hints.seen");

@@ -8,6 +8,14 @@
 // tab's own frame (WhimsyVideoSpeedChild.fetchText), with the page's
 // credentials. Private tabs are never recorded.
 
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyNetObserver: "resource:///modules/whimsy/WhimsyNetObserver.sys.mjs",
+});
+
+const FEATURE_PREF = "whimsy.feature.ai-video-summary";
+const AI_PREF = "whimsy.ai.enabled";
+
 const TYPES = /^(text\/vtt|application\/ttml\+xml|application\/ttaf\+xml|application\/dfxp\+xml|application\/x-subrip|text\/srt|application\/x-srt)$/i;
 const EXTENSIONS = /\.(vtt|webvtt|ttml|dfxp|srt)$/i;
 const PER_TAB = 20;
@@ -21,15 +29,26 @@ export const WhimsySubtitleSniffer = {
       return;
     }
     this._observing = true;
-    for (const topic of ["http-on-examine-response", "http-on-examine-cached-response", "http-on-examine-merged-response"]) {
-      Services.obs.addObserver(this, topic);
-    }
+    // W32 perf (G2): through Whimsy's one HTTP observer, and only while
+    // Summarize on videos can run (its switch and AI both on).
+    lazy.WhimsyNetObserver.on({
+      topics: ["http-on-examine-response", "http-on-examine-cached-response", "http-on-examine-merged-response"],
+      prefs: [FEATURE_PREF, AI_PREF],
+      active: () => Services.prefs.getBoolPref(FEATURE_PREF, true) && Services.prefs.getBoolPref(AI_PREF, false),
+      handler: record => this.observe(record.channel),
+    });
   },
 
   observe(subject) {
     try {
       const channel = subject.QueryInterface(Ci.nsIHttpChannel);
-      if (!Services.prefs.getBoolPref("whimsy.feature.ai-video-summary", true) || channel.loadInfo.originAttributes.privateBrowsingId) {
+      // The cheap checks first: a tab's response that succeeded.
+      const browserId = channel.browserId;
+      if (!browserId) {
+        return;
+      }
+      const status = channel.responseStatus;
+      if (status < 200 || status >= 300 || channel.loadInfo.originAttributes.privateBrowsingId) {
         return;
       }
       const type = String(channel.contentType ?? "");
@@ -37,10 +56,7 @@ export const WhimsySubtitleSniffer = {
       if (!TYPES.test(type) && !EXTENSIONS.test(path)) {
         return;
       }
-      if (channel.responseStatus < 200 || channel.responseStatus >= 300) {
-        return;
-      }
-      this.record(channel.browserId, channel.URI.spec, type);
+      this.record(browserId, channel.URI.spec, type);
     } catch (e) {
       // Not an HTTP response with a tab.
     }

@@ -6,6 +6,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyPrivateLock: "resource:///modules/whimsy/WhimsyPrivateLock.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
   WhimsyUndo: "resource:///modules/whimsy/WhimsyUndo.sys.mjs",
 });
 const PREF = "whimsy.feature.favicon-home";
@@ -174,26 +175,49 @@ export const WhimsyFaviconHome = {
         this.refresh(win, tab);
       }
     };
-    for (const type of ["TabOpen", "TabBrowserInserted", "TabPinned", "TabUnpinned", "TabAttrModified"]) {
-      listen(container, type, refresh);
-    }
-    const observer = new win.MutationObserver(refresh);
+    // W32 perf (F5): a tab's own event or attribute change refreshes that
+    // tab only; window-wide state (the sidebar expanding, a covered space)
+    // refreshes the strip.
+    const offTabs = lazy.WhimsyTabEvents.on(win, {
+      events: ["TabOpen", "TabBrowserInserted", "TabPinned", "TabUnpinned", "TabAttrModified"],
+      capture: true,
+      pref: PREF,
+      handler: event => {
+        if (event.target?.localName == "tab") {
+          this.refresh(win, event.target);
+        }
+      },
+    });
+    const observer = new win.MutationObserver(records => {
+      const tabs = new Set();
+      for (const record of records) {
+        const tab = record.target?.localName == "tab" ? record.target : null;
+        if (!tab) {
+          refresh();
+          return;
+        }
+        tabs.add(tab);
+      }
+      for (const tab of tabs) {
+        this.refresh(win, tab);
+      }
+    });
     observer.observe(win.document.documentElement, { subtree: true, attributes: true,
       attributeFilter: ["zen-sidebar-expanded", "whimsy-private-locked", "whimsy-space-covered"] });
     // Lock/Essential/Glance state can change without a location change.
     observer.observe(container, { subtree: true, attributes: true,
       attributeFilter: ["zen-essential", "zen-glance-tab", "whimsy-private-locked", "whimsy-space-covered"] });
-    const progress = {
-      onLocationChange: (browser, webProgress) => {
-        if (webProgress?.isTopLevel) {
-          const tab = win.gBrowser.getTabForBrowser(browser);
-          if (tab) {
-            this.refresh(win, tab);
-          }
+    const offProgress = lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      pref: PREF,
+      handler: info => {
+        const tab = info.tab;
+        if (tab) {
+          this.refresh(win, tab);
         }
       },
-    };
-    win.gBrowser.addTabsProgressListener(progress);
+    });
     Services.prefs.addObserver(PREF, refresh);
     listen(container, "dragstart", () => {
       dragging = true;
@@ -262,7 +286,8 @@ export const WhimsyFaviconHome = {
         remove();
       }
       observer.disconnect();
-      win.gBrowser.removeTabsProgressListener(progress);
+      offTabs();
+      offProgress();
       Services.prefs.removeObserver(PREF, refresh);
     }, { once: true });
     refresh();

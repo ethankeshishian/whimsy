@@ -31,6 +31,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyChatContextUI: "resource:///modules/whimsy/WhimsyChatContextUI.sys.mjs",
   WhimsyMeetingNotes: "resource:///modules/whimsy/WhimsyMeetingNotes.sys.mjs",
   WhimsyNextMeeting: "resource:///modules/whimsy/WhimsyNextMeeting.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
   whimsyPostFetch: "resource:///modules/whimsy/WhimsyLiveFolderFetch.sys.mjs",
 });
 
@@ -1157,12 +1158,16 @@ export const WhimsyConnectors = {
     win.addEventListener("unload", () => {
       this._windows.delete(win);
       if (!this._windows.size) {
-        clearInterval(this._timer);
+        this._timer?.cancel();
         this._timer = null;
       }
     }, { once: true });
     this._registerSources();
-    this._timer ??= setInterval(() => this.poll(), this.pollMs);
+    // W32 perf (C2): one job for every window, on the scheduler's timer.
+    this._timer ??= lazy.WhimsyScheduler.schedule("connectors", {
+      every: this.pollMs,
+      run: () => this.poll(),
+    });
     this.poll();
   },
 

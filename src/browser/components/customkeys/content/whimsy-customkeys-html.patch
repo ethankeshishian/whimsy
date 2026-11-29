@@ -1,0 +1,12 @@
+diff --git a/browser/components/customkeys/content/customkeys.html b/browser/components/customkeys/content/customkeys.html
+index 3091019..82d2c0b 100644
+--- a/browser/components/customkeys/content/customkeys.html
++++ b/browser/components/customkeys/content/customkeys.html
+@@ -12,6 +12,7 @@
+     <meta charset="utf-8" />
+     <link rel="localization" href="branding/brand.ftl" />
+     <link rel="localization" href="browser/customkeys.ftl" />
++    <link rel="localization" href="browser/whimsy.ftl" />
+     <link
+       rel="stylesheet"
+       href="chrome://browser/content/customkeys/customkeys.css"

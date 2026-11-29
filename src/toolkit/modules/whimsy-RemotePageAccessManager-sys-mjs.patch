@@ -1,0 +1,25 @@
+diff --git a/toolkit/modules/RemotePageAccessManager.sys.mjs b/toolkit/modules/RemotePageAccessManager.sys.mjs
+index ceb8c7a..683e3fd 100644
+--- a/toolkit/modules/RemotePageAccessManager.sys.mjs
++++ b/toolkit/modules/RemotePageAccessManager.sys.mjs
+@@ -96,7 +96,11 @@ export let RemotePageAccessManager = {
+       RPMSetPref: ["browser.aboutpdf.promo.dismissed"],
+     },
+     "about:keyboard": {
+-      RPMAddMessageListener: ["CustomKeys:CapturedKey"],
++      RPMAddMessageListener: [
++        "CustomKeys:CapturedKey",
++        "CustomKeys:WhimsyUndone",
++      ],
++      RPMGetBoolPref: ["whimsy.feature.key-moves"],
+       RPMGetFormatURLPref: ["app.support.baseURL"],
+       RPMSendAsyncMessage: ["CustomKeys:CaptureKey"],
+       RPMSendQuery: [
+@@ -107,6 +111,7 @@ export let RemotePageAccessManager = {
+         "CustomKeys:GetKeys",
+         "CustomKeys:ResetAll",
+         "CustomKeys:ResetKey",
++        "CustomKeys:WhimsyMove",
+       ],
+     },
+     "about:neterror": {

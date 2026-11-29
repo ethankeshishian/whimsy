@@ -543,10 +543,12 @@ add_task(async function test_settings_card() {
     await TestUtils.waitForCondition(() => add.querySelector('[data-provider="apple"]'), "Apple's eligibility check resolves");
     await settled();
     const choices = [...add.querySelectorAll(".whimsy-ai-choice")];
-    Assert.deepEqual(choices.map(c => c.dataset.provider ?? c.dataset.action), ["api-key", "ollama", "apple"], "With plan gates off, keys share one choice");
+    Assert.deepEqual(choices.map(c => c.dataset.provider ?? c.dataset.action), ["api-key", "ollama", "lmstudio", "custom", "apple"], "With plan gates off, keys share one choice");
     for (const [provider, file] of [
       ["apple", "whimsy/ai/apple-intelligence.svg"],
       ["ollama", "whimsy/ai/ollama.svg"],
+      ["lmstudio", "whimsy/ai/lmstudio.svg"],
+      ["custom", "whimsy/ai/custom-server.svg"],
     ]) {
       const img = add.querySelector(`.whimsy-ai-choice[data-provider="${provider}"] .whimsy-ai-tile img`);
       is(img?.getAttribute("src"), `chrome://browser/content/${file}`, `${provider}: its logo`);
@@ -560,12 +562,15 @@ add_task(async function test_settings_card() {
     click(add.querySelector('[data-action="api-key"]'));
     const keys = await sheetFor("api-key");
     await settled();
-    Assert.deepEqual([...keys.querySelectorAll(".whimsy-ai-choice")].map(c => c.dataset.provider), ["claude", "openai", "gemini"], "All three API key providers are offered");
+    Assert.deepEqual([...keys.querySelectorAll(".whimsy-ai-choice")].map(c => c.dataset.provider), ["claude", "openai", "gemini", "openrouter"], "Every API key provider is offered, OpenRouter included");
     for (const provider of ["claude", "openai", "gemini"]) {
       const img = keys.querySelector(`[data-provider="${provider}"] img`);
       is(img.getAttribute("src"), `chrome://browser/content/whimsy/icons/${provider}.svg`, `${provider}: its logo`);
       await TestUtils.waitForCondition(() => img.complete && img.naturalWidth > 0, `${provider}: the logo loads`);
     }
+    const routerLogo = keys.querySelector('[data-provider="openrouter"] img');
+    is(routerLogo.getAttribute("src"), "chrome://browser/content/whimsy/ai/openrouter.svg", "openrouter: its logo");
+    await TestUtils.waitForCondition(() => routerLogo.complete && routerLogo.naturalWidth > 0, "openrouter: the logo loads");
     click(keys.querySelector('.whimsy-ai-choice[data-provider="gemini"]'));
     const gemini = await sheetFor("gemini");
     await TestUtils.waitForCondition(() => $("whimsyAIKeyField")?.checkVisibility(), "The connect sheet opens");
@@ -694,7 +699,7 @@ add_task(async function test_settings_actions_and_plan_rows() {
     const add = await sheetFor("add-provider");
     await TestUtils.waitForCondition(() => add.querySelector('[data-provider="apple"]'), "Apple's eligibility check resolves");
     await settled();
-    Assert.deepEqual([...add.querySelectorAll(".whimsy-ai-choice:not([aria-disabled])")].map(c => c.dataset.provider ?? c.dataset.action), ["openai", "api-key", "ollama", "apple"], "The ChatGPT plan, API keys, and local providers are offered");
+    Assert.deepEqual([...add.querySelectorAll(".whimsy-ai-choice:not([aria-disabled])")].map(c => c.dataset.provider ?? c.dataset.action), ["openai", "api-key", "ollama", "lmstudio", "custom", "apple"], "The ChatGPT plan, API keys, local providers, and a custom server are offered");
     click(add.querySelector('.whimsy-ai-choice[data-provider="openai"]'));
     await sheetFor("openai");
     is($("whimsyAISheetTitle").getAttribute("data-l10n-args"), JSON.stringify({ provider: "ChatGPT" }), "ChatGPT");

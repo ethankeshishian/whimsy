@@ -668,6 +668,9 @@ var WhimsyAISettings = {
     openai: "chrome://browser/content/whimsy/icons/openai.svg",
     gemini: "chrome://browser/content/whimsy/icons/gemini.svg",
     ollama: "chrome://browser/content/whimsy/ai/ollama.svg",
+    lmstudio: "chrome://browser/content/whimsy/ai/lmstudio.svg",
+    openrouter: "chrome://browser/content/whimsy/ai/openrouter.svg",
+    custom: "chrome://browser/content/whimsy/ai/custom-server.svg",
   },
 
   logo(id) {

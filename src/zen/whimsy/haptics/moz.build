@@ -1,0 +1,31 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+# W32 haptics (Elaris item 5): Force Touch trackpad feedback at a handful of
+# moments (NSHapticFeedbackManager). Only built on macOS (see ../moz.build);
+# WhimsyHaptics.sys.mjs is the front end and decides when.
+
+XPIDL_SOURCES += [
+    "nsIWhimsyHaptics.idl",
+]
+
+XPIDL_MODULE = "whimsy_haptics"
+
+EXPORTS.mozilla += [
+    "nsWhimsyHaptics.h",
+]
+
+SOURCES += [
+    "nsWhimsyHaptics.mm",
+]
+
+XPCOM_MANIFESTS += [
+    "components.conf",
+]
+
+OS_LIBS += [
+    "-framework AppKit",
+]
+
+FINAL_LIBRARY = "xul"

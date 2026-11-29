@@ -8,7 +8,7 @@
 // replayed in order once it does. Cards, answer actions, and task sources
 // are registered globally and read by the panel.
 //
-// impl: {open(opts), toggle(), close(opts), isOpen()}.
+// impl: {open(opts), toggle(), close(opts), isOpen(), showing()}.
 
 const registry = {
   cards: new Map(),
@@ -83,6 +83,24 @@ export const WhimsyChat = {
 
   isOpen(win) {
     return !!impls.get(win)?.isOpen?.();
+  },
+
+  /**
+   * W32 ask-3: a chat's answer, background task, or routine finished. Unless
+   * some window's open chat is showing it, the Chats list marks it unread
+   * until it's opened.
+   */
+  async finished(threadId) {
+    if (!threadId || !Services.prefs.getBoolPref("whimsy.feature.ai-chat-pins", true)) {
+      return;
+    }
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      if (impls.get(win)?.showing?.() == threadId) {
+        return;
+      }
+    }
+    const { WhimsyChatThreads } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChatThreads.sys.mjs");
+    await WhimsyChatThreads.setUnread(threadId, true);
   },
 
   /** A card kind in the thread: render(doc, msg, ctx) -> Element. */

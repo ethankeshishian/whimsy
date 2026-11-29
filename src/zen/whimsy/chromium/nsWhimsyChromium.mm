@@ -91,8 +91,16 @@ using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
 using whimsy::SetWindowHoles;
 
-// Closes every browser and runs CefShutdown (gate 4); defined below.
-NSDictionary* DoShutdown(NSString* aReason);
+// Closes every browser and runs CefShutdown (gate 4), or leaves CefShutdown
+// for FinishDeferredShutdown when aDeferCef; defined below.
+NSDictionary* DoShutdown(NSString* aReason, bool aDeferCef = false);
+NSDictionary* FinishShutdown(NSMutableDictionary* r, NSString* aReason,
+                             double t0);
+NSMutableDictionary* gDeferredShutdown = nil;
+NSString* gDeferredReason = nil;
+double gDeferredStart = 0;
+// CefShutdown is running or done: no more pump timers.
+bool gFinishingShutdown = false;
 
 // ---------------------------------------------------------------------------
 // Gate 2: Chromium's NSApplication protocols. CEF checks that NSApp conforms
@@ -542,7 +550,7 @@ void PumpTimerFired(nsITimer*, void*) {
 }
 
 void ArmPumpTimer(int64_t aDelayMs) {
-  if (gState != CefState::Ready) {
+  if (gState != CefState::Ready || gFinishingShutdown) {
     return;
   }
   if (!gPumpTimer) {
@@ -2856,9 +2864,23 @@ bool EnsureCef() {
         if (gState != CefState::Ready) {
           return;
         }
-        DoShutdown(@"quit");
+        DoShutdown(@"quit", /* aDeferCef */ true);
       },
       ShutdownPhase::AppShutdownConfirmed);
+  RunOnShutdown(
+      [] {
+        if (!gDeferredShutdown) {
+          return;
+        }
+        NSMutableDictionary* r = [gDeferredShutdown autorelease];
+        NSString* reason = [gDeferredReason autorelease];
+        gDeferredShutdown = nil;
+        gDeferredReason = nil;
+        @autoreleasepool {
+          FinishShutdown(r, reason, gDeferredStart);
+        }
+      },
+      ShutdownPhase::XPCOMShutdownThreads);
   return true;
 }
 
@@ -3080,8 +3102,8 @@ bool IsEntryFocused(const TabEntry& aEntry);  // defined below
 
 }  // namespace
 
-NSDictionary* DoShutdown(NSString* aReason) {
-  if (gState != CefState::Ready) {
+NSDictionary* DoShutdown(NSString* aReason, bool aDeferCef) {
+  if (gState != CefState::Ready || gDeferredShutdown) {
     return gShutdownReport ?: @{@"error" : @"not running"};
   }
   NSMutableDictionary* r = [NSMutableDictionary dictionary];
@@ -3261,11 +3283,32 @@ NSDictionary* DoShutdown(NSString* aReason) {
     gPumpTimer->Cancel();
     gPumpTimer = nullptr;
   }
+  if (aDeferCef) {
+    // At quit, CefShutdown waits for XPCOM shutdown, after the app shell
+    // stops: from then on no native event or timer runs, so nothing Chromium
+    // queued with AppKit (a delayed perform on one of its views) can fire
+    // after CefShutdown freed what it points to (a crash on the way out).
+    gDeferredShutdown = [r retain];
+    gDeferredReason = [aReason retain];
+    gDeferredStart = t0;
+    return r;
+  }
+  return FinishShutdown(r, aReason, t0);
+}
+
+// The end of DoShutdown: CefShutdown, then the report.
+NSDictionary* FinishShutdown(NSMutableDictionary* r, NSString* aReason,
+                             double t0) {
   // A browser that still hasn't closed can't go through CefShutdown:
   // Chromium CHECKs that every browser is gone, which crashes the app
   // (SIGTRAP) on its way out. The process is exiting anyway, so CEF is left
   // running and its helpers exit when the browser process does. This is a
   // deliberate leak, and the report says so.
+  gFinishingShutdown = true;
+  if (gPumpTimer) {
+    gPumpTimer->Cancel();
+    gPumpTimer = nullptr;
+  }
   bool skipShutdown = gOpenBrowsers > 0;
   r[@"cefShutdownSkipped"] = @(skipShutdown);
   double s0 = NowMs();
@@ -3376,7 +3419,8 @@ cef_frame_t* MainFrameOf(TabEntry* aEntry) {
 // tab unloader. CEF names no process for a browser, and its frame
 // identifiers are only documented as unique, so a match is accepted only
 // when two independent sources agree:
-//  - the main frame's identifier reads "<child id>-<token>" and exactly one
+//  - the main frame's identifier reads "<child id>-<token>", the child id
+//    in uppercase hex (CEF's frame_util prints it with %X), and exactly one
 //    renderer helper was launched with that --renderer-client-id, or
 //  - Chromium's task manager reports the tab's memory, and exactly one
 //    renderer helper's footprint is that close to it.
@@ -3388,12 +3432,18 @@ int ChildIdFromFrameIdentifier(NSString* aIdentifier) {
     return 0;
   }
   NSString* head = [aIdentifier substringToIndex:dash.location];
-  NSCharacterSet* nonDigits =
-      [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-  if ([head rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+  NSCharacterSet* nonHex =
+      [[NSCharacterSet characterSetWithCharactersInString:@"0123456789ABCDEFabcdef"]
+          invertedSet];
+  if (head.length > 7 ||
+      [head rangeOfCharacterFromSet:nonHex].location != NSNotFound) {
     return 0;
   }
-  return [head intValue];
+  unsigned int childId = 0;
+  if (![[NSScanner scannerWithString:head] scanHexInt:&childId]) {
+    return 0;
+  }
+  return int(childId);
 }
 
 struct RendererHelper {
