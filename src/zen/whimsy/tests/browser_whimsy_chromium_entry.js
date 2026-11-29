@@ -86,12 +86,29 @@ function startLocalServer() {
                 `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n` +
                 `Cache-Control: no-store\r\nContent-Length: ${body.length}\r\n` +
                 `Connection: close\r\n\r\n`;
+              const finish = rest => {
+                try {
+                  output.write(rest, rest.length);
+                  output.close();
+                  input.close();
+                } catch {}
+              };
               try {
                 output.write(head, head.length);
-                output.write(body, body.length);
-                output.close();
-                input.close();
-              } catch {}
+              } catch {
+                return;
+              }
+              if (request.startsWith("GET /slow ")) {
+                // The page commits, then keeps loading for a while.
+                const cut = body.indexOf("<body>");
+                try {
+                  output.write(body.slice(0, cut), cut);
+                } catch {}
+                // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+                setTimeout(() => finish(body.slice(cut)), 1500);
+                return;
+              }
+              finish(body);
             },
           },
           0,
@@ -191,15 +208,28 @@ function chromiumLoaded(tab) {
   return state?.engine == "chromium" && state.title == "Entry One" && !state.loading;
 }
 
-async function waitForEngine(tab, engine) {
-  await TestUtils.waitForCondition(
-    () =>
-      engine == "chromium"
-        ? chromiumLoaded(tab)
-        : WhimsyWebKit.engineOf(tab) == engine &&
-          (engine != "firefox" || tab.linkedBrowser.currentURI?.spec == gServer.url()),
-    `The tab is in ${engine}`
-  );
+async function waitForEngine(tab, engine, path = "/one") {
+  try {
+    await TestUtils.waitForCondition(
+      () =>
+        engine == "chromium"
+          ? chromiumLoaded(tab)
+          : WhimsyWebKit.engineOf(tab) == engine &&
+            (engine != "firefox" || tab.linkedBrowser.currentURI?.spec == gServer.url(path)),
+      `The tab is in ${engine}`
+    );
+  } catch (e) {
+    const state = WhimsyEngineTabs.stateOf(tab);
+    info(
+      `DIAG waitForEngine(${engine}): engineOf=${WhimsyWebKit.engineOf(tab)} ` +
+        `currentURI=${tab.linkedBrowser.currentURI?.spec} ` +
+        `gecko=${tab.linkedBrowser.browsingContext?.currentURI?.spec} ` +
+        `loading=${tab.linkedBrowser.webProgress?.isLoadingDocument} ` +
+        `override=${tab._whimsyWebKitOverride} rule=${WhimsyWebKit.siteEngine(HOST)} ` +
+        `state=${state ? JSON.stringify({ engine: state.engine, url: state.url, title: state.title, loading: state.loading, parking: state.parkingGecko }) : null}`
+    );
+    throw e;
+  }
 }
 
 // ⌘K's engine rows (WebKit's and Chromium's) for the selected tab, in order.
@@ -377,6 +407,50 @@ add_task(async function test_firefox_while_content_is_busy_parking() {
     );
   } finally {
     await busy;
+    await removeTab(tab);
+    clearRules();
+    restore();
+  }
+});
+
+// Open in Chromium while the Firefox page is still loading parks Gecko a
+// beat later; Open in Firefox right after must still land on the page.
+add_task(async function test_firefox_after_chromium_on_a_loading_page() {
+  if (!requireChromium()) {
+    return;
+  }
+  clearRules();
+  const restore = acceptDownload();
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, gServer.url("/slow"));
+  try {
+    for (let round = 0; round < 3; round++) {
+      await WhimsyWebKit.setTabEngine(tab, "chromium");
+      await waitForEngine(tab, "chromium");
+      // Firefox's load commits and keeps going: Chromium takes the tab
+      // while it does.
+      WhimsyWebKit.setTabEngine(tab, "firefox");
+      await TestUtils.waitForCondition(
+        () =>
+          WhimsyWebKit.engineOf(tab) == "firefox" &&
+          tab.linkedBrowser.currentURI?.spec == gServer.url("/slow"),
+        "Firefox committed the page"
+      );
+      info(`DIAG round ${round}: loading=${tab.linkedBrowser.webProgress?.isLoadingDocument}`);
+      await WhimsyWebKit.setTabEngine(tab, "chromium");
+      await waitForEngine(tab, "chromium");
+      info(`DIAG round ${round}: parking=${WhimsyEngineTabs.stateOf(tab)?.parkingGecko}`);
+      await WhimsyWebKit.setTabEngine(tab, "firefox");
+      await waitForEngine(tab, "firefox", "/slow");
+      await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, null, true).catch(() => {});
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      await new Promise(r => setTimeout(r, 2000));
+      Assert.equal(
+        tab.linkedBrowser.currentURI?.spec,
+        gServer.url("/slow"),
+        `Round ${round}: the page stays in Firefox`
+      );
+    }
+  } finally {
     await removeTab(tab);
     clearRules();
     restore();
