@@ -399,7 +399,7 @@ add_task(async function test_engine_pill_icons() {
 
   // Every engine icon paints only in currentColor, so it follows the
   // pill's on-accent color in light and dark.
-  for (const engine of ["firefox", "webkit"]) {
+  for (const engine of ["firefox", "webkit", "chromium"]) {
     const icon = WhimsyEngineTabs.engineIcon(document, engine);
     for (const node of icon.querySelectorAll("*")) {
       for (const attr of ["fill", "stroke"]) {
@@ -411,17 +411,23 @@ add_task(async function test_engine_pill_icons() {
       }
     }
   }
-  Assert.equal(
-    WhimsyEngineTabs.engineIcon(document, "chromium"),
-    null,
-    "No Chromium icon until its pill lands (audit U7 option A)"
-  );
+  // W32 U7 option A: Chromium's aperture is a ring, a hub, and three
+  // blades, in stroke only.
+  const aperture = WhimsyEngineTabs.engineIcon(document, "chromium");
+  Assert.equal(aperture.getAttribute("viewBox"), "0 0 16 16", "The aperture is on the 16px grid");
+  Assert.equal(aperture.querySelectorAll("circle").length, 2, "The aperture has a ring and a hub");
+  Assert.equal(aperture.querySelectorAll("path").length, 3, "The aperture has three blades");
+  for (const node of aperture.children) {
+    Assert.equal(node.getAttribute("stroke"), "currentColor", `Aperture <${node.localName}> is a stroke`);
+  }
 
-  // The WebKit pill draws its compass from the shared table.
+  // U6: one engine pill, which draws the engine's icon from the shared
+  // table when a WebKit or Chromium tab is selected.
   const pill = WhimsyWebKit.ensurePill(window);
-  const pillIcon = pill.querySelector(".whimsy-webkit-pill-icon");
-  Assert.equal(pillIcon.getAttribute("whimsy-engine-icon"), "webkit", "WebKit pill uses WebKit's icon");
-  Assert.ok(pillIcon.querySelector("circle") && pillIcon.querySelector("polygon"), "WebKit keeps its compass");
+  Assert.equal(pill.id, "whimsy-engine-pill", "The engine pill is the shared one");
+  Assert.ok(pill.querySelector(".whimsy-engine-pill-label"), "The engine pill has its label");
+  const compass = WhimsyEngineTabs.engineIcon(document, "webkit", "whimsy-engine-pill-icon");
+  Assert.ok(compass.querySelector("circle") && compass.querySelector("polygon"), "WebKit keeps its compass");
 
   // Paint the fox in a light and a dark theme's text color: the face takes
   // the color, the eyes and the space between the ears stay see-through.
@@ -469,7 +475,7 @@ add_webkit_task(async function test_switch_tab_to_webkit_and_back_with_metadata_
     gServer.url("/page1")
   );
   const originalIndex = gBrowser.tabs.indexOf(tab);
-  const pill = document.getElementById("whimsy-webkit-pill");
+  const pill = document.getElementById("whimsy-engine-pill");
 
   Assert.ok(!WhimsyWebKit.isWebKitTab(tab), "Tab starts in Firefox (Gecko)");
   Assert.ok(pill.hidden, "WebKit pill is hidden on a Firefox tab");
@@ -488,6 +494,12 @@ add_webkit_task(async function test_switch_tab_to_webkit_and_back_with_metadata_
     "WebKit tab loaded the same URL"
   );
   Assert.ok(!pill.hidden, "WebKit pill is shown on a WebKit tab");
+  Assert.equal(pill.getAttribute("engine"), "webkit", "The engine pill shows WebKit");
+  Assert.equal(
+    pill.querySelector(".whimsy-engine-pill-icon")?.getAttribute("whimsy-engine-icon"),
+    "webkit",
+    "The engine pill draws WebKit's icon"
+  );
 
   await TestUtils.waitForCondition(
     () => tab.label == "WebKit Test Page One",
@@ -885,7 +897,7 @@ add_webkit_task(async function test_overlays_first_mouse_shortcuts_and_focus_han
     "⌘T handed focus away from the background WebKit tab"
   );
   Assert.ok(
-    document.getElementById("whimsy-webkit-pill").hidden,
+    document.getElementById("whimsy-engine-pill").hidden,
     "WebKit pill hides when switching to the new Firefox tab"
   );
   BrowserTestUtils.removeTab(newTab);
@@ -895,7 +907,7 @@ add_webkit_task(async function test_overlays_first_mouse_shortcuts_and_focus_han
   WhimsyWebKit.focusTab(tab);
   BrowserTestUtils.removeTab(tab);
   Assert.ok(
-    document.getElementById("whimsy-webkit-pill").hidden,
+    document.getElementById("whimsy-engine-pill").hidden,
     "Closing the WebKit tab hides the pill and cleans up native state"
   );
 });
@@ -909,7 +921,7 @@ add_webkit_task(async function test_both_engine_panels_and_contrast_with_screens
     gBrowser,
     gServer.url("/page1")
   );
-  const pill = document.getElementById("whimsy-webkit-pill");
+  const pill = document.getElementById("whimsy-engine-pill");
   Assert.ok(pill.hidden, "Pill is hidden before switching to WebKit");
 
   // 1. Open the Site Panel (#zen-unified-site-data-panel) and switch to WebKit
@@ -931,8 +943,9 @@ add_webkit_task(async function test_both_engine_panels_and_contrast_with_screens
   ];
   Assert.deepEqual(
     siteSegButtons.map(b => b.querySelector(".whimsy-surface-segment-label").textContent.trim()),
-    ["Firefox", "WebKit"],
-    "Site panel Engine row reads 'Firefox | WebKit'"
+    // W32 U8: Chromium is the third segment wherever it's offered.
+    ["Firefox", "WebKit", ...(WhimsyWebKit.chromiumOfferedForTab(tab) ? ["Chromium"] : [])],
+    "Site panel Engine row reads 'Firefox | WebKit' (then Chromium, when offered)"
   );
   Assert.equal(
     siteSegButtons[0].getAttribute("aria-checked"),
@@ -1035,8 +1048,8 @@ add_webkit_task(async function test_both_engine_panels_and_contrast_with_screens
   ];
   Assert.deepEqual(
     extSegButtons.map(b => b.querySelector(".whimsy-surface-segment-label").textContent.trim()),
-    ["Firefox", "WebKit"],
-    "Extensions panel Engine row reads 'Firefox | WebKit'"
+    ["Firefox", "WebKit", ...(WhimsyWebKit.chromiumOfferedForTab(tab) ? ["Chromium"] : [])],
+    "Extensions panel Engine row reads 'Firefox | WebKit' (then Chromium, when offered)"
   );
   Assert.equal(
     extSegButtons[1].getAttribute("aria-checked"),
@@ -1304,7 +1317,7 @@ add_webkit_task(async function test_private_windows_hide_all_webkit_ui() {
     "WebKit tabs are unavailable for a private window's tab"
   );
 
-  const privPill = privWin.document.getElementById("whimsy-webkit-pill");
+  const privPill = privWin.document.getElementById("whimsy-engine-pill");
   Assert.ok(
     !privPill || privPill.hidden,
     "WebKit pill is never shown in a private window"

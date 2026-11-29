@@ -86,6 +86,14 @@ run-if = ["os == 'mac'"]
 tags = "whimsy-headed"
 skip-if = ["headless"] # CEF's windowed browser needs a real window
 
+# W32 Chromium entry points: ⌘K's Chromium rows and their order per engine,
+# the engine pill, the Engine control's Chromium segment and "Always use for
+# this site", Settings' Engines for Sites, and Remove Chromium.
+["browser_whimsy_chromium_entry.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # CEF's windowed browser needs a real window
+
 # W32 chromium-spike (throwaway lane, never merged to dev): one task per
 # Chromium gate, logging "GATE n:" lines. Needs the CEF distribution and the
 # prebuilt helper bundles in ~/Repos/whimsy-handoff/chromium/cef-dist/.

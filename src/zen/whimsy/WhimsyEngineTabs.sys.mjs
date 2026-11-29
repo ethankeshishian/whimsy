@@ -83,8 +83,14 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // on-accent color in light and dark. Firefox is the owner's fox C (11-27): an
 // original solid fox face, not Firefox's logo or colors, whose eyes are real
 // cut-outs (evenodd) so the pill shows through them on any theme. WebKit
-// keeps its compass. Chromium's (the audit's U7 option A) goes here when its
-// pill lands.
+// keeps its compass. Chromium's is the audit's U7 option A
+// (whimsy-handoff/chromium/audit/u7-icons.html): a generic aperture, a ring
+// and a hub with three blades, in stroke only (not Chrome's logo).
+const APERTURE_STROKE = {
+  stroke: "currentColor",
+  "stroke-width": "1.4",
+  "stroke-linecap": "round",
+};
 const ENGINE_ICONS = {
   firefox: [
     [
@@ -113,6 +119,19 @@ const ENGINE_ICONS = {
     [
       "polygon",
       { points: "10.8,5.2 9.1,9.1 5.2,10.8 6.9,6.9", fill: "currentColor" },
+    ],
+  ],
+  chromium: [
+    ["circle", { cx: "8", cy: "8", r: "6.25", ...APERTURE_STROKE }],
+    ["circle", { cx: "8", cy: "8", r: "2.4", ...APERTURE_STROKE }],
+    ["path", { d: "M8 5.6H13.6", ...APERTURE_STROKE }],
+    [
+      "path",
+      { d: "M8 5.6H13.6", transform: "rotate(120 8 8)", ...APERTURE_STROKE },
+    ],
+    [
+      "path",
+      { d: "M8 5.6H13.6", transform: "rotate(240 8 8)", ...APERTURE_STROKE },
     ],
   ],
 };

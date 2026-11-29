@@ -1749,6 +1749,149 @@ Object.assign(gWhimsySettings, {
   },
 });
 
+// W32 Chromium entry points (U23, U21): Engines for Sites. The rules are
+// WhimsyWebKit's (one engine per site; a row's change or removal applies in
+// every profile that has it). Rows come from the site panel's "Always use
+// for this site", so there's no Add. Remove Chromium shows only while the
+// engine is downloaded.
+const WHIMSY_ENGINE_SITES_PREFS = ["whimsy.webkit.sites", "whimsy.chromium.sites"];
+
+document.addEventListener("paneshown", event => {
+  if (event.detail.category == "paneZenTabManagement") {
+    gWhimsySettings.insertEngineSitesGroup();
+  }
+});
+
+Object.assign(gWhimsySettings, {
+  get engineModules() {
+    return {
+      ...ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyWebKit.sys.mjs"),
+      ...ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs"),
+    };
+  },
+
+  insertEngineSitesGroup() {
+    const template = document.getElementById("template-whimsyEngineSites");
+    if (!template) {
+      return;
+    }
+    const webkitOn = Services.prefs.getBoolPref("whimsy.feature.webkit-tabs", true);
+    const chromiumOn = Services.prefs.getBoolPref("whimsy.feature.chromium-tabs", true);
+    if (!webkitOn && !chromiumOn) {
+      template.remove();
+      return;
+    }
+    const fragment = template.content;
+    const group = fragment.firstElementChild;
+    template.remove();
+    const anchor =
+      document.getElementById("whimsyExtensionsGroup") ??
+      document.getElementById("whimsySpacesGroup") ??
+      document.getElementById("whimsyTabsGroup");
+    if (anchor) {
+      anchor.after(fragment);
+    } else {
+      document.getElementById("mainPrefPane")?.append(fragment);
+    }
+    group.hidden = false;
+
+    const render = () => this.renderEngineSites().catch(e => console.error("Whimsy: engine sites", e));
+    const observer = { observe: render };
+    for (const pref of WHIMSY_ENGINE_SITES_PREFS) {
+      Services.prefs.addObserver(pref, observer);
+    }
+    window.addEventListener(
+      "unload",
+      () => {
+        for (const pref of WHIMSY_ENGINE_SITES_PREFS) {
+          Services.prefs.removeObserver(pref, observer);
+        }
+      },
+      { once: true }
+    );
+    document.getElementById("whimsyChromiumRemove").addEventListener("command", async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await this.engineModules.WhimsyChromiumSpike.removeEngine();
+      } catch (e) {
+        console.error("Whimsy: couldn't remove Chromium", e);
+      }
+      button.disabled = false;
+      render();
+    });
+    render();
+  },
+
+  async renderEngineSites() {
+    const list = document.getElementById("whimsyEngineSitesList");
+    const empty = document.getElementById("whimsyEngineSitesEmpty");
+    const removeRow = document.getElementById("whimsyChromiumRemoveRow");
+    if (!list || !empty || !removeRow) {
+      return;
+    }
+    const { WhimsyWebKit, WhimsyChromiumSpike } = this.engineModules;
+    const rules = WhimsyWebKit.listSiteRules();
+    const [webkitLabel, chromiumLabel, engineLabel] = await document.l10n.formatValues([
+      "whimsy-webkit-engine-webkit",
+      "whimsy-webkit-engine-chromium",
+      "whimsy-webkit-engine-label",
+    ]);
+    const labels = { webkit: webkitLabel, chromium: chromiumLabel };
+    const offered = {
+      webkit: WhimsyWebKit.enabled,
+      chromium: WhimsyWebKit.chromiumEnabled,
+    };
+    const html = tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    list.replaceChildren();
+    for (const { host, engine } of rules) {
+      const row = html("li");
+      row.className = "whimsy-profile-row whimsy-engine-site-row";
+      row.dataset.host = host;
+      const head = html("div");
+      head.className = "whimsy-profile-head whimsy-engine-site-head";
+      const name = html("p");
+      name.className = "whimsy-profile-name";
+      name.textContent = host;
+      const menulist = document.createXULElement("menulist");
+      menulist.className = "whimsy-engine-site-engine";
+      menulist.setAttribute("sizetopopup", "none");
+      menulist.setAttribute("aria-label", engineLabel);
+      const popup = document.createXULElement("menupopup");
+      for (const value of ["webkit", "chromium"]) {
+        if (!offered[value] && value != engine) {
+          continue;
+        }
+        const item = document.createXULElement("menuitem");
+        item.setAttribute("value", value);
+        item.setAttribute("label", labels[value]);
+        popup.append(item);
+      }
+      menulist.append(popup);
+      menulist.value = engine;
+      menulist.addEventListener("command", () => {
+        if (menulist.value != engine) {
+          WhimsyWebKit.setSiteRuleEverywhere(host, menulist.value);
+        }
+      });
+      const remove = document.createXULElement("button");
+      remove.className = "whimsy-engine-site-remove ghost-button";
+      remove.setAttribute("image", "chrome://browser/skin/zen-icons/close.svg");
+      document.l10n.setAttributes(remove, "whimsy-engine-sites-remove", { host });
+      remove.addEventListener("command", () => WhimsyWebKit.setSiteRuleEverywhere(host, null));
+      head.append(name, menulist, remove);
+      row.append(head);
+      list.append(row);
+    }
+    list.hidden = !rules.length;
+    empty.hidden = !!rules.length;
+    const installed = WhimsyWebKit.chromiumEnabled && (await WhimsyChromiumSpike.checkInstalled());
+    if (removeRow.isConnected) {
+      removeRow.hidden = !installed;
+    }
+  },
+});
+
 // wave3/cmdbar: Settings → Search → Bang Shortcuts. The list is plain text
 // ("!w https://...{{{s}}}" per line). Save validates the whole list first,
 // so a typo never replaces a working catalog.

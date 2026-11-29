@@ -9327,7 +9327,7 @@ whimsy-webkit-pill =
 whimsy-webkit-engine-heading = Engine
 whimsy-webkit-engine-label = Engine
 whimsy-webkit-engine-tooltip =
-    .tooltiptext = Choose whether this tab uses Firefox or macOS WebKit
+    .tooltiptext = Choose whether this tab uses Firefox, macOS WebKit, or Chromium
 whimsy-webkit-engine-firefox = Firefox
 whimsy-webkit-engine-webkit = WebKit
 whimsy-webkit-always-use = Always use for this site
@@ -9336,6 +9336,38 @@ whimsy-webkit-always-use-tooltip =
 whimsy-webkit-engine-note = Some Whimsy features don’t work in WebKit tabs, like extensions, Dark Pages, and annotations.
 whimsy-webkit-protections-off = Off in WebKit
 whimsy-webkit-other-sites-firefox = Every other site uses Firefox.
+
+# W32 Chromium entry points: the same places as WebKit's (⌘K, the Engine
+# rows, and the address-bar pill), plus Settings › Tab Management's Engines
+# for Sites list.
+whimsy-chromium-cmd-open = Open in Chromium
+# Variables:
+#   $host (String) - the current site, such as "figma.com"
+whimsy-chromium-cmd-always-open = Always Open { $host } in Chromium
+# Variables:
+#   $host (String) - the current site, such as "figma.com"
+whimsy-chromium-cmd-stop-opening = Stop Opening { $host } in Chromium
+whimsy-chromium-pill-label = Chromium
+whimsy-chromium-pill =
+    .tooltiptext = This tab is using Chromium. Click for Engine settings.
+    .aria-label = Chromium
+whimsy-webkit-engine-chromium = Chromium
+whimsy-chromium-always-use-tooltip =
+    .tooltiptext = Open this site in Chromium whenever you visit it
+whimsy-firefox-always-use-tooltip =
+    .tooltiptext = Open this site in Firefox whenever you visit it
+whimsy-chromium-engine-note = Some Whimsy features don’t work in Chromium tabs, like extensions, Dark Pages, and annotations.
+whimsy-chromium-protections-off = Off in Chromium
+whimsy-engine-sites-heading = Engines for Sites
+whimsy-engine-sites-desc = Sites here open in the engine you choose.
+# Variables:
+#   $host (String) - the site, such as "netflix.com"
+whimsy-engine-sites-remove =
+    .aria-label = Remove { $host }
+whimsy-engine-sites-empty = Choose Always use for this site in the site panel to add one.
+whimsy-chromium-remove =
+    .label = Remove Chromium
+whimsy-chromium-remove-desc = Frees about 230 MB. Whimsy downloads it again the next time you open a Chromium tab.
 
 # W30 drm-webkit: the toast when a site asking for Widevine switched its tab
 # to WebKit (WhimsyWebKitDRM.sys.mjs).

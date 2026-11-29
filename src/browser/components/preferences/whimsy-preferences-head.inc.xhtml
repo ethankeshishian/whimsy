@@ -627,6 +627,24 @@
   </groupbox>
 </html:template>
 
+# W32 Chromium entry points (U23, U21): the sites that open in WebKit or
+# Chromium, each with its engine and a remove button (rows are added from
+# the site panel's "Always use for this site", so there's no Add). Remove
+# Chromium shows only while the engine is downloaded.
+<html:template id="template-whimsyEngineSites" xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
+  <groupbox id="whimsyEngineSitesGroup" data-category="paneZenTabManagement" hidden="true" class="highlighting-group">
+    <label><html:h2 data-l10n-id="whimsy-engine-sites-heading"/></label>
+    <description class="description-deemphasized" data-l10n-id="whimsy-engine-sites-desc"/>
+    <description class="description-deemphasized" data-l10n-id="whimsy-webkit-other-sites-firefox"/>
+    <html:ul id="whimsyEngineSitesList" class="whimsy-profiles-list whimsy-engine-sites-list" hidden="hidden"></html:ul>
+    <description id="whimsyEngineSitesEmpty" class="description-deemphasized" data-l10n-id="whimsy-engine-sites-empty"/>
+    <hbox id="whimsyChromiumRemoveRow" class="whimsy-chromium-remove-row" align="center" hidden="true">
+      <description id="whimsyChromiumRemoveDesc" class="description-deemphasized" flex="1" data-l10n-id="whimsy-chromium-remove-desc"/>
+      <button id="whimsyChromiumRemove" data-l10n-id="whimsy-chromium-remove" aria-describedby="whimsyChromiumRemoveDesc"/>
+    </hbox>
+  </groupbox>
+</html:template>
+
 # batch3glance: Cmd+T in a split; a row added to the Tabs group (whimsyTabsGroup).
 <html:template id="template-whimsySplitNewTab" xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
   <checkbox id="whimsySplitNewTab" data-l10n-id="whimsy-split-new-tab" preference="whimsy.feature.split-new-tab"/>

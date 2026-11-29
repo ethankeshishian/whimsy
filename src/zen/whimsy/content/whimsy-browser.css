@@ -9251,12 +9251,13 @@ zen-workspace[whimsy-space-covered] :is(zen-folder, tab-group, .tabbrowser-tab) 
   color: var(--zen-welcome-text-secondary);
 }
 
-/* W29: WebKit tabs (W.2 address-bar pill and Engine rows).
+/* W29: WebKit tabs (W.2 address-bar pill and Engine rows); W32: the pill is
+   every engine's (#whimsy-engine-pill: WebKit or Chromium).
    Reuses #whimsy-annotations-button page-action layout
    (whimsy-browser.css:8215-8258) and #whimsy-pass-keys-pill accent token pair
    (whimsy-navigation.css:351-385) for >= 4.5:1 WCAG AA contrast in light and
    dark themes. */
-#whimsy-webkit-pill {
+#whimsy-engine-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -9273,27 +9274,27 @@ zen-workspace[whimsy-space-covered] :is(zen-folder, tab-group, .tabbrowser-tab) 
   user-select: none;
 }
 
-#whimsy-webkit-pill[hidden] {
+#whimsy-engine-pill[hidden] {
   display: none !important;
 }
 
-#whimsy-webkit-pill:hover {
+#whimsy-engine-pill:hover {
   background-color: color-mix(in srgb, var(--whimsy-accent-fill) 88%, black);
 }
 
-#whimsy-webkit-pill:focus-visible {
+#whimsy-engine-pill:focus-visible {
   outline: 2px solid var(--whimsy-accent, currentColor);
   outline-offset: 1px;
 }
 
-#whimsy-webkit-pill .whimsy-webkit-pill-icon {
+#whimsy-engine-pill .whimsy-engine-pill-icon {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
   color: inherit;
 }
 
-#whimsy-webkit-pill .whimsy-webkit-pill-label {
+#whimsy-engine-pill .whimsy-engine-pill-label {
   margin: 0 !important;
   padding: 0 !important;
   color: inherit !important;
@@ -9318,7 +9319,8 @@ browser[whimsy-webkit="true"] {
   color: var(--whimsy-surface-muted, var(--text-color-deemphasized));
 }
 
-.permission-popup-permission-item-site-protection[whimsy-webkit-off] {
+.permission-popup-permission-item-site-protection[whimsy-webkit-off],
+.permission-popup-permission-item-site-protection[whimsy-chromium-off] {
   opacity: 0.45;
   pointer-events: none;
 }
