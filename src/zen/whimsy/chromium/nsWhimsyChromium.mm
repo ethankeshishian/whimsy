@@ -1072,7 +1072,7 @@ NSString* const kMediaPrefix = @"\u0001whimsy-media:";
 NSString* const kFrameScript =
     @"(() => {"
      "  const own = window.__whimsyFrame;"
-     "  if (own) { own.report(true); return; }"
+     "  if (own) { own.scan(); own.report(true); return; }"
      "  const log = console.debug.bind(console);"
      "  const key = Math.random().toString(36).slice(2) +"
      "    Date.now().toString(36);"
@@ -1174,14 +1174,24 @@ NSString* const kFrameScript =
      "      setTimeout(() => failed(m), 0);"
      "    }"
      "  }, true);"
+     // The script lands after the page's first parse, so media that had
+     // already failed by then (a cached file fails at once) never fires
+     // an error it hears: look at each element as it is.
+     "  const scan = () => {"
+     "    for (const m of document.querySelectorAll('video, audio')) {"
+     "      watch(m);"
+     "      if (m.error || m.networkState === 3) { failed(m); }"
+     "    }"
+     "  };"
      "  addEventListener('pagehide', () => {"
      "    last = false;"
      "    log('\\u0001whimsy-audio:' + key + ':0');"
      "  });"
      "  addEventListener('pageshow', e => { if (e.persisted) report(true); });"
      "  Object.defineProperty(window, '__whimsyFrame', {"
-     "    value: Object.freeze({ target: () => target, report }),"
+     "    value: Object.freeze({ target: () => target, report, scan }),"
      "  });"
+     "  scan();"
      "  report(true);"
      "})();";
 
