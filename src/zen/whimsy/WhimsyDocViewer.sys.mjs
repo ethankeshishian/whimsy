@@ -367,20 +367,47 @@ export const WhimsyDocViewer = {
         busy = false;
       }
     };
+    // W32 perf (C5): no timer while the tab is in the background. Back in
+    // front, it looks at once, against the time it had before.
+    let hiddenPause = false;
+    const arm = () => {
+      if (doc.hidden) {
+        hiddenPause = true;
+        return;
+      }
+      timer = lazy.setInterval(check, RELOAD_INTERVAL_MS);
+    };
     const start = () => {
-      if (!timer && this.enabled) {
+      if (!timer && !hiddenPause && this.enabled) {
         last = modified();
-        timer = lazy.setInterval(check, RELOAD_INTERVAL_MS);
+        arm();
       }
     };
     const stop = () => {
+      hiddenPause = false;
       if (timer) {
         lazy.clearInterval(timer);
         timer = null;
       }
     };
+    const onVisibility = () => {
+      if (doc.hidden) {
+        if (timer) {
+          lazy.clearInterval(timer);
+          timer = null;
+          hiddenPause = true;
+        }
+      } else if (hiddenPause) {
+        hiddenPause = false;
+        if (!timer && this.enabled) {
+          arm();
+          check();
+        }
+      }
+    };
     win.addEventListener("pagehide", stop);
     win.addEventListener("pageshow", start);
+    doc.addEventListener("visibilitychange", onVisibility);
     start();
   },
 

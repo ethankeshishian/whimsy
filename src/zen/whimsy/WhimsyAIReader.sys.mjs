@@ -178,12 +178,23 @@ export const WhimsyAIReader = {
     // getText waited that long: a hovered background tab's card loaded until
     // the tab was selected or closed. Wait for the page here, bounded; past
     // the bound, getText's own wait starts over and finds the page hidden.
-    let timer;
-    await Promise.race([
-      actor.waitForPageReady().catch(() => {}),
-      new Promise(resolve => (timer = setTimeout(resolve, TAB_READY_MS))),
-    ]);
-    clearTimeout(timer);
+    //
+    // Only a page that is showing needs that: one that isn't (a background
+    // tab: its browsing context is inactive, which the child sees before
+    // this query) is hidden at getText's own idle callback, so that wait
+    // ends there, with no frames to wait for. Waiting here as well doubled
+    // the idle wait, and a background window's idle callbacks are throttled
+    // (a background timer, then the idle queue, up to the child's 2s
+    // timeout each): a hovered background tab's card loaded for 2-5s, past
+    // what a person waits for, and longer on a busy machine.
+    if (browser.docShellIsActive) {
+      let timer;
+      await Promise.race([
+        actor.waitForPageReady().catch(() => {}),
+        new Promise(resolve => (timer = setTimeout(resolve, TAB_READY_MS))),
+      ]);
+      clearTimeout(timer);
+    }
     const result = await actor.getText({ sufficientLength, removeBoilerplate, useSimpleText: true });
     return result?.text ?? "";
   },

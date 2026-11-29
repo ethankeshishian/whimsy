@@ -205,7 +205,19 @@ function formFields(form, max = 8) {
       out.push({ label: safe(f.label || f.name, 60), value: "", hidden: true, sensitive: f.kind,
         note: note ? l10n().formatValueSync(note) : "" });
     } else if (String(f.value ?? "").trim()) {
-      out.push({ label: safe(f.label || f.name, 60), value: safe(f.value, 200), guessed: !!f.guessed });
+      const row = { label: safe(f.label || f.name, 60), value: safe(f.value, 200), guessed: !!f.guessed };
+      // W32 ask-1: a plain text field the person can change on the card
+      // (only when nothing in it was redacted). An edit goes back to the
+      // page only through the guard.
+      const text = typeof f.text == "string" ? f.text.slice(0, 2000) : null;
+      if (f.editable && Number.isInteger(f.index) && text != null && redactText(text).text == text &&
+          Services.prefs.getBoolPref("whimsy.feature.ai-agent-edit-pauses", true)) {
+        row.editable = true;
+        row.index = f.index;
+        row.value = text;
+        row.multiline = f.type == "textarea";
+      }
+      out.push(row);
     }
     if (out.length >= max) {
       break;
@@ -246,6 +258,26 @@ function preview(kind, target, host, { amount, file } = {}) {
       }
       break;
     case "delete":
+      if (target.deleting) {
+        // W32 ask-2: the agent counted first. The card names how many, what
+        // it leaves alone, and whether the site keeps them, with no press row.
+        const { count, things, deletes, keeps, trash } = target.deleting;
+        const countArgs = { count, things, host };
+        out.title = bundle.formatValueSync("whimsy-agent-pause-delete-count", countArgs);
+        out.titleL10n = { id: "whimsy-agent-pause-delete-count", args: countArgs };
+        out.press = "";
+        out.count = count;
+        out.things = things;
+        out.trash = trash;
+        fields.push(field("whimsy-agent-field-deletes", deletes || `${count} ${things}`));
+        if (keeps) {
+          fields.push(field("whimsy-agent-field-keeps", keeps));
+        }
+        fields.push(field("whimsy-agent-field-then", trash
+          ? bundle.formatValueSync("whimsy-agent-then-trash", { place: trash, host })
+          : bundle.formatValueSync("whimsy-agent-then-no-trash", { host })));
+        break;
+      }
       fields.push(field("whimsy-agent-field-site", host));
       fields.push(field("whimsy-agent-field-button", button));
       if (target.heading) {
@@ -304,6 +336,29 @@ export const WhimsyAgentGuard = {
   KINDS,
   WAITING_TEXT,
   holdMs: HOLD_MS,
+
+  /**
+   * W32 ask-2: the agent's count for a delete (the click or key tool's
+   * `deleting`), checked and clipped, or null when it's missing or malformed.
+   * A count the agent gives is only what the card says; the person decides.
+   */
+  deleting(value) {
+    if (!value || typeof value != "object") {
+      return null;
+    }
+    const count = Math.floor(Number(value.count));
+    const things = clip(value.things, 40);
+    if (!Number.isFinite(count) || count < 1 || count > 100000 || !things) {
+      return null;
+    }
+    return {
+      count,
+      things,
+      deletes: clip(value.deletes, 120),
+      keeps: clip(value.keeps, 120),
+      trash: clip(value.trash, 40),
+    };
+  },
 
   /** A preview field's label, as `field()` writes it (for fields added later). */
   label(l10nId) {

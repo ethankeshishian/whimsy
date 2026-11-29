@@ -83,7 +83,9 @@ export class WhimsyDarkPagesChild extends JSWindowActorChild {
       }
     };
     Services.cpmm.sharedData.addEventListener("change", this._sharedChange);
-    this.document.styleSheetChangeEventsEnabled = true;
+    // W32 perf (P4, B4): the page's stylesheet events (one per rule a
+    // CSS-in-JS page adds) start only once dark mode applies to it (apply()
+    // below). While it doesn't, a refresh only re-reports "original".
     this.configure();
   }
 
@@ -127,6 +129,9 @@ export class WhimsyDarkPagesChild extends JSWindowActorChild {
       }
       this._active = active;
       this._dim = !!config?.dim;
+      if (active && !this.document.styleSheetChangeEventsEnabled) {
+        this.document.styleSheetChangeEventsEnabled = true;
+      }
       const scheme = active ? "dark" : this._originalScheme;
       if (this.browsingContext.prefersColorSchemeOverride != scheme) {
         this.browsingContext.prefersColorSchemeOverride = scheme;

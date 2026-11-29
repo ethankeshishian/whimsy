@@ -93,10 +93,8 @@ add_setup(async function () {
   await SpecialPowers.pushPrefEnv({
     set: [["whimsy.feature.vpn", true], ["browser.ipProtection.enabled", true], ["browser.ipProtection.whimsy.userContextIds", ""]],
   });
-  registerCleanupFunction(() => {
-    while (gBrowser.tabs.length > 1) {
-      BrowserTestUtils.removeTab(gBrowser.tabs.at(-1));
-    }
+  registerCleanupFunction(async () => {
+    await whimsyCloseExtraTabs();
     restore.forEach(fn => fn());
     WhimsyVPN.updateUi(window);
     for (const name of LEAKED_PREFS) {

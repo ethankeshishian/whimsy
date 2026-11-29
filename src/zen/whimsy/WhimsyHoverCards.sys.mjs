@@ -33,6 +33,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyAIContext: "resource:///modules/whimsy/WhimsyAIContext.sys.mjs",
   WhimsyAIPage: "resource:///modules/whimsy/WhimsyAIPage.sys.mjs",
   WhimsyAIReader: "resource:///modules/whimsy/WhimsyAIReader.sys.mjs",
+  WhimsyCache: "resource:///modules/whimsy/WhimsyCache.sys.mjs",
   WhimsyConnectors: "resource:///modules/whimsy/WhimsyConnectors.sys.mjs",
   WhimsyHoverCard: "resource:///modules/whimsy/WhimsyHoverCard.sys.mjs",
   WhimsyPeople: "resource:///modules/whimsy/WhimsyPeople.sys.mjs",
@@ -70,10 +71,16 @@ const LOGO_NAME = /(?:^|[\/_.-])(?:logo|logos|favicon|apple-touch-icon|touch-ico
 // after this long, so the card never sits empty-but-loading for long.
 const INBOX_TIMEOUT_MS = 2000;
 
-// url -> { at, data: { title, image, description } }: a link's own title,
+// url -> { title, image, description, icons, wall }: a link's own title,
 // preview image address, and summary from its tags (never the page's text).
-const metaCache = new Map();
-Services.obs.addObserver(() => metaCache.clear(), "browser:purge-session-history");
+// W32 perf: a WhimsyCache made on first use (bounded, aged out after
+// META_CACHE_MS, given back under memory pressure).
+let metaCacheStore = null;
+function metaCache() {
+  metaCacheStore ??= lazy.WhimsyCache.create("hover-card-meta", { maxEntries: META_CACHE_MAX, ttlMs: META_CACHE_MS });
+  return metaCacheStore;
+}
+Services.obs.addObserver(() => metaCacheStore?.clear(), "browser:purge-session-history");
 
 const tabHovers = new WeakMap();
 // panel -> HostPointer (below).
@@ -187,7 +194,7 @@ export const WhimsyHoverCards = {
     }
     this._testFetcher = fn || null;
     // A stand-in starts from nothing remembered.
-    metaCache.clear();
+    metaCacheStore?.clear();
   },
 
   get enabled() {
@@ -659,9 +666,9 @@ export const WhimsyHoverCards = {
   },
 
   async linkMeta(win, url, { signal } = {}) {
-    const cached = metaCache.get(url);
-    if (cached && Date.now() - cached.at < META_CACHE_MS) {
-      return cached.data;
+    const cached = metaCache().get(url);
+    if (cached) {
+      return cached;
     }
     const { text } = await this.fetch(url, { kind: "page", signal });
     const found = lazy.WhimsyPeople.parseMeta(win, text);
@@ -673,10 +680,7 @@ export const WhimsyHoverCards = {
       icons: found.icons ?? [],
       wall: !!found.wall,
     };
-    metaCache.set(url, { at: Date.now(), data });
-    if (metaCache.size > META_CACHE_MAX) {
-      metaCache.delete(metaCache.keys().next().value);
-    }
+    metaCache().set(url, data);
     return data;
   },
 
@@ -886,10 +890,12 @@ function wheelZooms(event) {
  *
  * The wheel over the card: the card scrolls first while it can go further
  * that way; otherwise (and for the rest of a run that started at its end)
- * `hooks.wheelOut(event)` passes it to the page and closes the card, so the
- * rest of the gesture lands on the page itself. `hooks.onCard(over)` says
- * when the pointer reaches or leaves the card; `hooks.close()` is a press
- * anywhere outside it.
+ * `hooks.wheelOut(event, { onCard })` passes it to the page and closes the
+ * card, so the rest of the gesture lands on the page itself. `onCard` is
+ * false for a wheel over the see-through room beside the card, which the
+ * popup's window can take for a moment before its input region catches up.
+ * `hooks.onCard(over)` says when the pointer reaches or leaves the card;
+ * `hooks.close()` is a press anywhere outside it.
  */
 class HostPointer {
   constructor(panel, hooks) {
@@ -999,7 +1005,10 @@ class HostPointer {
       this.cardRunAt = now;
       return;
     }
-    this.hooks.wheelOut?.(event);
+    // Beside the card, over its see-through room: a popup window can still
+    // take the wheel there for a moment (its input region follows on the
+    // next style flush), but the pointer isn't on the card.
+    this.hooks.wheelOut?.(event, { onCard: this.isOnCard(event.screenX, event.screenY) });
   }
 
   // The card, or a box in it, that can still scroll the way the wheel goes.
@@ -1034,18 +1043,24 @@ class TabHover {
     this.leaveTimer = 0;
     this.closedAt = 0;
     this.controller = null;
+    // What closed or replaced the card, newest last (a few): a test that
+    // waits on a card can say which path took it away.
+    this.dismissals = [];
     this.onStart = event => this.enter(event.target);
     this.onEnd = event => this.leave(event.target);
-    this.onDismiss = () => this.hide();
+    this.onDismiss = event => {
+      const what = event.type == "keydown" ? `keydown ${event.key}` : event.type == "TabClose" ? `TabClose "${event.target?.label}"` : event.type;
+      this.hide(what);
+    };
     this.onPopup = event => {
       const target = event.target;
       if (target != this.panel && (target.localName == "panel" || target.localName == "menupopup")) {
-        this.hide();
+        this.hide(`popupshowing ${target.id || target.localName}`);
       }
     };
     this.onPref = () => {
       if (!WhimsyHoverCards.enabled) {
-        this.hide();
+        this.hide("pref off");
       }
     };
     win.addEventListener("TabHoverStart", this.onStart);
@@ -1122,7 +1137,7 @@ class TabHover {
     this.win.clearTimeout(this.leaveTimer);
     this.leaveTimer = this.win.setTimeout(() => {
       if (this.tab == tab) {
-        this.hide();
+        this.hide("TabHoverEnd");
       }
     }, TAB_LEAVE_MS);
   }
@@ -1137,7 +1152,7 @@ class TabHover {
     // wheel the card doesn't take scrolls the page under it, if that's
     // where the pointer is, and closes the card.
     panel = WhimsyHoverCards.createHost(doc, TAB_PANEL_ID, {
-      wheelOut: event => {
+      wheelOut: (event, { onCard = true } = {}) => {
         const browser = this.win.gBrowser.selectedBrowser;
         const box = browser?.getBoundingClientRect();
         const x = event.screenX - this.win.mozInnerScreenX;
@@ -1145,9 +1160,14 @@ class TabHover {
         if (box && x >= box.left && x < box.right && y >= box.top && y < box.bottom) {
           WhimsyHoverCards.forwardWheel(browser, event);
         }
-        this.hide();
+        // The page scrolling beside the card doesn't move the tab: the card
+        // (and the description it may still be loading) stays. Only a wheel
+        // on the card itself, which it can't scroll, closes it.
+        if (onCard) {
+          this.hide("wheel on the card");
+        }
       },
-      close: () => this.hide(),
+      close: () => this.hide("click outside"),
     });
     panel.addEventListener("popupshown", () => {
       this.win.requestAnimationFrame(() => {
@@ -1167,6 +1187,9 @@ class TabHover {
   async show(tab) {
     if (!tab.isConnected || !WhimsyHoverCards.enabled || this.win.closed) {
       return;
+    }
+    if (this.controller && this.panel?.state != "closed") {
+      this.#noteDismissal(`replaced by "${tab.label}"`);
     }
     this.controller?.abort();
     const controller = (this.controller = new AbortController());
@@ -1253,7 +1276,16 @@ class TabHover {
       : { position: "start_before", x: -TAB_GAP_PX, y: 0 };
   }
 
-  hide() {
+  #noteDismissal(reason) {
+    const loading = !!this.panel?.querySelector(".whimsy-hc-desc.is-loading");
+    this.dismissals.push({ reason, tab: this.tab?.label ?? null, loading, at: Date.now() });
+    this.dismissals.splice(0, this.dismissals.length - 8);
+  }
+
+  hide(reason = "hide") {
+    if (this.panel && this.panel.state != "closed") {
+      this.#noteDismissal(reason);
+    }
     this.win.clearTimeout(this.timer);
     this.win.clearTimeout(this.leaveTimer);
     this.timer = 0;

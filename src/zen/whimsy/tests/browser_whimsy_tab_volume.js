@@ -192,3 +192,34 @@ add_task(async function test_keyboard_reaches_the_slider() {
   BrowserTestUtils.removeTab(tab);
   await SpecialPowers.popPrefEnv();
 });
+
+// w32/popup-flake: an arrow panel follows its anchor and closes itself
+// when the anchor has no box. Zen's empty tab is display: none, so a
+// volume panel anchored on it (the command bar's "Tab Volume…" while the
+// empty tab is selected) closed before it was ever seen. It must hang
+// off something visible instead and stay open.
+add_task(async function test_panel_opens_for_a_tab_with_no_box() {
+  const previous = gBrowser.selectedTab;
+  const empty = gZenWorkspaces._emptyTab;
+  ok(empty?.hasAttribute("zen-empty-tab"), "Zen has an empty tab");
+  gBrowser.selectedTab = empty;
+  await TestUtils.waitForCondition(() => gBrowser.selectedTab == empty, "The empty tab is selected");
+  ok(!empty.checkVisibility(), "The empty tab has no box to anchor on");
+
+  const panel = WhimsyMedia.openVolumePanel(window, empty);
+  await TestUtils.waitForCondition(() => panel.state == "open", "The volume panel opens for the empty tab");
+  const anchor = panel.anchorNode;
+  ok(anchor && anchor != empty, `It hangs off a visible element (${anchor?.id || anchor?.localName}), not the empty tab`);
+  ok(anchor?.checkVisibility(), "and that element is on screen");
+  // The anchor check runs on the refresh driver: give it two frames.
+  for (let i = 0; i < 2; i++) {
+    await new Promise(resolve => requestAnimationFrame(() => resolve()));
+  }
+  is(panel.state, "open", "The panel stays open");
+
+  const hidden = BrowserTestUtils.waitForPopupEvent(panel, "hidden");
+  panel.hidePopup();
+  await hidden;
+  gBrowser.selectedTab = previous;
+  await whimsyShowSelectedTab();
+});

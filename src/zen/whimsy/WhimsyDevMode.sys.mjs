@@ -15,6 +15,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   DevToolsShim: "chrome://devtools-startup/content/DevToolsShim.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.dev-mode";
@@ -107,19 +108,19 @@ export const WhimsyDevMode = {
         this.updateBar(win, tab);
       }
     };
-    const listener = {
-      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
-      onLocationChange: (browser, progress) => {
-        if (progress.isTopLevel) {
-          const tab = gBrowser.getTabForBrowser(browser);
-          if (tab) {
-            update(tab);
-          }
+    // Not gated on the feature pref: update() takes the mark off when the
+    // feature is off.
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      handler: info => {
+        const tab = info.tab;
+        if (tab) {
+          update(tab);
         }
       },
-    };
-    gBrowser.addTabsProgressListener(listener);
-    gBrowser.tabContainer.addEventListener("TabSelect", event => update(event.target));
+    });
+    lazy.WhimsyTabEvents.on(win, { events: ["TabSelect"], handler: event => update(event.target) });
     for (const tab of gBrowser.tabs) {
       update(tab);
     }
@@ -168,15 +169,28 @@ export const WhimsyDevMode = {
 
   // The bar is in the toolbar's layer, which stacks above the page's (where
   // Zen's toasts are), so toasts start below it rather than under it.
+  // W32 perf (F6): the bar is measured when layout is next flushed anyway,
+  // not by forcing a layout on every navigation; only the latest call sets
+  // the value.
   placeToasts(win, bar) {
     const root = win.document.documentElement;
+    const generation = (win._whimsyDevModeToasts = (win._whimsyDevModeToasts ?? 0) + 1);
     if (bar.hidden) {
       root.style.removeProperty("--whimsy-devmode-bar-bottom");
       return;
     }
-    const bottom = Math.ceil(bar.getBoundingClientRect().bottom);
-    if (bottom > 0) {
-      root.style.setProperty("--whimsy-devmode-bar-bottom", `${bottom}px`);
-    }
+    win
+      .promiseDocumentFlushed(() => (bar.hidden ? 0 : Math.ceil(bar.getBoundingClientRect().bottom)))
+      .then(bottom => {
+        if (generation != win._whimsyDevModeToasts || win.closed) {
+          return;
+        }
+        if (bar.hidden) {
+          root.style.removeProperty("--whimsy-devmode-bar-bottom");
+        } else if (bottom > 0) {
+          root.style.setProperty("--whimsy-devmode-bar-bottom", `${bottom}px`);
+        }
+      })
+      .catch(() => {});
   },
 };

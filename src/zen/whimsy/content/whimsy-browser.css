@@ -3602,6 +3602,16 @@ panel.whimsy-sheet .whimsy-sheet-item[destructive] {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+/* W32 Elaris E2: Heavy Tabs' total ("Sleeping tabs free about 1.4 GB")
+   leads the list in body text, a step larger than a process caption. */
+.whimsy-sheet-caption.whimsy-heavy-tabs-freed {
+  margin-top: 4px;
+  font-size: 0.9em;
+  color: inherit;
+}
+.whimsy-sheet-body > toolbarseparator {
+  margin-block: 4px;
+}
 
 .whimsy-sheet-empty {
   gap: 8px;

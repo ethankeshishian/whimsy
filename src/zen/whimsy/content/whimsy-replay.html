@@ -46,6 +46,7 @@
             </div>
             <div class="whimsy-replay-actions">
               <button id="whimsy-replay-copy" type="button" class="whimsy-replay-button" data-l10n-id="whimsy-replay-copy"></button>
+              <button id="whimsy-replay-report" type="button" class="whimsy-replay-button" data-l10n-id="whimsy-replay-report" hidden></button>
               <button id="whimsy-replay-delete" type="button" class="whimsy-replay-button" data-l10n-id="whimsy-replay-delete"></button>
             </div>
           </div>
@@ -73,6 +74,23 @@
           <ol id="whimsy-replay-strip"></ol>
         </section>
       </div>
+      <!-- W32 Ask 8 (A): Report a problem. Nothing is ticked at first. -->
+      <dialog id="whimsy-replay-report-sheet" aria-labelledby="whimsy-replay-report-title">
+        <form method="dialog">
+          <h2 id="whimsy-replay-report-title" data-l10n-id="whimsy-replay-report-title"></h2>
+          <textarea id="whimsy-replay-report-what" rows="4" data-l10n-id="whimsy-replay-report-what"></textarea>
+          <b id="whimsy-replay-report-attach" data-l10n-id="whimsy-replay-report-attach"></b>
+          <div class="whimsy-replay-report-attachments" role="group" aria-labelledby="whimsy-replay-report-attach">
+            <label><input id="whimsy-replay-report-steps" type="checkbox" /><span id="whimsy-replay-report-steps-label" data-l10n-id="whimsy-replay-report-steps" data-l10n-args='{"count": 0}'></span></label>
+            <label id="whimsy-replay-report-chat-row"><input id="whimsy-replay-report-chat" type="checkbox" /><span data-l10n-id="whimsy-replay-report-chat"></span></label>
+          </div>
+          <p class="whimsy-replay-muted whimsy-replay-report-small" data-l10n-id="whimsy-replay-report-where"></p>
+          <div class="whimsy-replay-report-buttons">
+            <button id="whimsy-replay-report-cancel" type="button" class="whimsy-replay-button" data-l10n-id="whimsy-ai-sheet-cancel"></button>
+            <button id="whimsy-replay-report-open" type="button" class="whimsy-replay-button whimsy-replay-primary" data-l10n-id="whimsy-replay-report-open"></button>
+          </div>
+        </form>
+      </dialog>
       <p id="whimsy-replay-status" class="whimsy-replay-visually-hidden" role="status"></p>
     </main>
     <script src="chrome://browser/content/whimsy/whimsy-replay.js"></script>

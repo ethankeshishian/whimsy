@@ -14,6 +14,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const ROUTINE_KINDS = new Set(["routine", "watch"]);
+const PINS_PREF = "whimsy.feature.ai-chat-pins";
+// The last pin handed out, so pins made in one millisecond still keep order.
+let lastPin = 0;
 // What a closed tab's chat can still answer from (characters).
 const SAVED_PAGE_CHARS = 100000;
 
@@ -93,8 +96,13 @@ export const WhimsyChatThreads = {
     const thisTab = [];
     const routines = [];
     const all = [];
+    // W32 ask-3: pinned chats lead the list, in the order they were pinned.
+    const pins = Services.prefs.getBoolPref(PINS_PREF, true);
+    const pinned = [];
     for (const thread of await lazy.WhimsyAIStore.threads()) {
-      if (key && thread.kind == "tab" && thread.tabKey == key) {
+      if (pins && thread.pinned) {
+        pinned.push(thread);
+      } else if (key && thread.kind == "tab" && thread.tabKey == key) {
         thisTab.push(thread);
       } else if (ROUTINE_KINDS.has(thread.kind)) {
         routines.push(thread);
@@ -102,7 +110,36 @@ export const WhimsyChatThreads = {
         all.push(thread);
       }
     }
-    return { query: "", thisTab, routines, all };
+    pinned.sort((a, b) => a.pinned - b.pinned);
+    return { query: "", pinned, thisTab, routines, all };
+  },
+
+  /** W32 ask-3: pins a chat to the top of the Chats list, or unpins it. */
+  async setPinned(threadId, on) {
+    const thread = await lazy.WhimsyAIStore.thread(threadId);
+    if (!thread || !!thread.pinned == !!on) {
+      return thread;
+    }
+    // Pin order is a sequence, not a bare clock: two pins in the same
+    // millisecond would tie, and the tie fell back to newest-first. Each pin
+    // lands after every pin already stored, and after the last one made here
+    // even if that write hasn't landed yet.
+    let pinned = null;
+    if (on) {
+      const stored = (await lazy.WhimsyAIStore.threads()).reduce((max, t) => Math.max(max, Number(t.pinned) || 0), 0);
+      pinned = lastPin = Math.max(Date.now(), stored + 1, lastPin + 1);
+    }
+    // Pinning isn't activity: the chat keeps its time and its place.
+    return lazy.WhimsyAIStore.updateThread(threadId, { pinned, updated: thread.updated });
+  },
+
+  /** W32 ask-3: a chat that finished while you were elsewhere, until it's opened. */
+  async setUnread(threadId, on) {
+    const thread = await lazy.WhimsyAIStore.thread(threadId);
+    if (!thread || !!thread.unread == !!on) {
+      return thread;
+    }
+    return lazy.WhimsyAIStore.updateThread(threadId, { unread: !!on, updated: thread.updated });
   },
 
   /** What follow-ups read once the tab is gone: the last copy of the page. */

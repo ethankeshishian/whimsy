@@ -9,12 +9,12 @@
 // (Zen's, Firefox's, DevTools', or one only Mini Whimsy windows have) was
 // taken silently, and the new shortcut then lost to the older key. Now every
 // bound key in every browser window is listed (WhimsyCommands.addUnlistedKeys):
-// the page shows the conflict, asks, clears the old key, and the old key can
-// be reassigned like any other.
+// the page sees the conflict, the old key gives the shortcut up (W32 Elaris
+// E4: at once, with no dialog), and the old key can be reassigned like any
+// other.
 
 const { WhimsyCommands } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCommands.sys.mjs");
 const { CustomKeys } = ChromeUtils.importESModule("moz-src:///browser/components/customkeys/CustomKeys.sys.mjs");
-const { PromptTestUtils } = ChromeUtils.importESModule("resource://testing-common/PromptTestUtils.sys.mjs");
 
 // Unused on macOS (the command registry's test uses the same one).
 const FREE_EVENT = { accelKey: true, shiftKey: true };
@@ -127,21 +127,21 @@ add_task(async function test_unlisted_keys_are_listed_and_conflict() {
       content.changeFocused = ContentTaskUtils.waitForEvent(content.renameRow.querySelector(".change"), "focus");
     });
 
-    // Give Rename Space the shortcut the unlisted key holds: the page asks.
-    const asked = PromptTestUtils.handleNextPrompt(
-      window,
-      { modalType: Services.prompt.MODAL_TYPE_CONTENT },
-      { buttonNumClick: 0 }
-    );
+    // Give Rename Space the shortcut the unlisted key holds: it moves.
+    let prompts = 0;
+    const onPrompt = () => prompts++;
+    Services.obs.addObserver(onPrompt, "common-dialog-loaded");
     EventUtils.synthesizeKey("Y", FREE_EVENT, window);
-    await asked;
-    ok(true, "The page reported the conflict with the key it didn't list before");
 
     await SpecialPowers.spawn(browser, [], async () => {
       await content.changeFocused;
       ok(content.renameRow.classList.contains("customized"), "Rename Space takes the shortcut");
       ok(!content.otherRow.classList.contains("assigned"), "The other key gave it up");
+      const note = content.otherRow.querySelector(".whimsy-key-note");
+      is(note?.getAttribute("data-l10n-id"), "whimsy-customkeys-moved-to", "...and says where it went");
     });
+    Services.obs.removeObserver(onPrompt, "common-dialog-loaded");
+    is(prompts, 0, "No dialog asked first");
   });
 
   ok(!document.getElementById(UNLISTED_ID).hasAttribute("key"), "The other key no longer has ⌘⇧Y");

@@ -1,15 +1,45 @@
 diff --git a/browser/components/tabbrowser/TabUnloader.sys.mjs b/browser/components/tabbrowser/TabUnloader.sys.mjs
 --- a/browser/components/tabbrowser/TabUnloader.sys.mjs
 +++ b/browser/components/tabbrowser/TabUnloader.sys.mjs
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,8 @@
  const lazy = XPCOMUtils.declareLazy({
    PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
    webrtcUI: "resource:///modules/webrtcUI.sys.mjs",
 +  WhimsyEngineTabs: "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs",
++  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
  });
  
  // If there are only this many or fewer tabs open, just sort by weight, and close
-@@ -72,7 +73,11 @@
+@@ -35,7 +37,8 @@
+   ["usingPictureInPicture", NEVER_DISCARD],
+   ["playingMedia", NEVER_DISCARD],
+   ["usingWebRTC", NEVER_DISCARD],
+-  ["isPinned", 2],
++  // Whimsy (W32): pinned tabs and Essentials never unload.
++  ["isPinned", NEVER_DISCARD],
+   ["isPrivate", NEVER_DISCARD],
+ ];
+ 
+@@ -54,12 +57,17 @@
+     if (tab.undiscardable || tab.selected || tab.zenModeActive) {
+       return weight;
+     }
++    // Whimsy (W32): the tabs Whimsy keeps awake (calls, agent and routine
++    // tabs, live folder items, typing; WhimsyScheduler.awakeReason).
++    if (lazy.WhimsyScheduler.keepsAwake(tab)) {
++      return weight;
++    }
+ 
+     return !tab.linkedBrowser.isConnected ? -1 : 0;
+   },
+ 
+   isPinned(tab, weight) {
+-    return tab.pinned ? weight : 0;
++    return tab.pinned || tab.hasAttribute("zen-essential") ? weight : 0;
+   },
+ 
+   isLoading() {
+@@ -72,7 +80,11 @@
    },
  
    playingMedia(tab, weight) {
@@ -22,7 +52,7 @@ diff --git a/browser/components/tabbrowser/TabUnloader.sys.mjs b/browser/compone
    },
  
    usingWebRTC(tab, weight) {
-@@ -84,7 +89,8 @@
+@@ -84,7 +96,8 @@
      // No need to iterate browser contexts for hasActivePeerConnection
      // because hasActivePeerConnection is set only in the top window.
      return lazy.webrtcUI.browserHasStreams(browser) ||
@@ -32,7 +62,7 @@ diff --git a/browser/components/tabbrowser/TabUnloader.sys.mjs b/browser/compone
        ? weight
        : 0;
    },
-@@ -119,6 +125,12 @@
+@@ -119,6 +132,12 @@
    },
  
    *iterateProcesses(tab) {
@@ -45,7 +75,7 @@ diff --git a/browser/components/tabbrowser/TabUnloader.sys.mjs b/browser/compone
      let bc = tab?.linkedBrowser?.browsingContext;
      if (!bc) {
        return;
-@@ -149,6 +161,7 @@
+@@ -149,6 +168,7 @@
        }
        processInfo.memory = childProcInfo.memory;
      }

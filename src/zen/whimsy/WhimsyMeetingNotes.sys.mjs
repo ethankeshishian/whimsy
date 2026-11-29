@@ -31,7 +31,6 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
-  clearInterval: "resource://gre/modules/Timer.sys.mjs",
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
   findJoinLink: "resource:///modules/whimsy/WhimsyNextMeeting.sys.mjs",
@@ -39,7 +38,6 @@ ChromeUtils.defineESModuleGetters(lazy, {
   FileUtils: "resource://gre/modules/FileUtils.sys.mjs",
   pickLocale: "resource:///modules/whimsy/WhimsyLiveSpeech.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
-  setInterval: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyAIRouter: "resource:///modules/whimsy/WhimsyAIRouter.sys.mjs",
   WhimsyAIStore: "resource:///modules/whimsy/WhimsyAIStore.sys.mjs",
@@ -48,6 +46,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyChatContextUI: "resource:///modules/whimsy/WhimsyChatContextUI.sys.mjs",
   WhimsyChatPanel: "resource:///modules/whimsy/WhimsyChatPanel.sys.mjs",
   WhimsyConnectors: "resource:///modules/whimsy/WhimsyConnectors.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
   WhimsyLiveSpeech: "resource:///modules/whimsy/WhimsyLiveSpeech.sys.mjs",
   WhimsyMCPClient: "resource:///modules/whimsy/WhimsyMCPClient.sys.mjs",
   WhimsyNextMeeting: "resource:///modules/whimsy/WhimsyNextMeeting.sys.mjs",
@@ -302,29 +302,46 @@ export const WhimsyMeetingNotes = {
     // A tab joining or leaving a call, or navigating, is noticed at once
     // rather than at the next minute's tick (W26).
     win.gBrowser.tabContainer.addEventListener("TabAttrModified", this);
-    const progress = {
-      onLocationChange: (browser, webProgress) => {
-        if (!webProgress?.isTopLevel) {
-          return;
-        }
-        if (browser == this.state?.tab?.linkedBrowser || callSite(browser.currentURI?.spec)?.service) {
+    // W32 perf (F6): through the window's one tab progress listener; the
+    // call-site check runs once per address a tab reaches (Meet changes its
+    // address in place, so the whole address is the key, not the host).
+    const offProgress = lazy.WhimsyTabEvents.on(win, {
+      events: ["LocationChange"],
+      topLevel: true,
+      handler: ({ browser }) => {
+        if (browser == this.state?.tab?.linkedBrowser || this._isCallPage(browser)) {
           this.tick();
         }
       },
-    };
-    win.gBrowser.addTabsProgressListener(progress);
+    });
     win.addEventListener("unload", () => {
       this._windows.delete(win);
       win.gBrowser?.tabContainer.removeEventListener("TabClose", this);
       win.gBrowser?.tabContainer.removeEventListener("TabAttrModified", this);
-      win.gBrowser?.removeTabsProgressListener(progress);
+      offProgress();
       if (!this._windows.size) {
-        lazy.clearInterval(this._timer);
+        this._timer?.cancel();
         this._timer = null;
       }
     }, { once: true });
-    this._timer ??= lazy.setInterval(() => this.tick(), this.pollMs);
+    // W32 perf (C1): the minute's tick shares the scheduler's one timer.
+    this._timer ??= lazy.WhimsyScheduler.schedule("meeting-notes", {
+      every: this.pollMs,
+      run: () => this.tick(),
+    });
     this.tick();
+  },
+
+  // Whether a tab's page is a call's join page, remembered per address.
+  _isCallPage(browser) {
+    const spec = browser.currentURI?.spec ?? "";
+    this._callPages ??= new WeakMap();
+    let known = this._callPages.get(browser);
+    if (known?.spec != spec) {
+      known = { spec, call: !!callSite(spec)?.service };
+      this._callPages.set(browser, known);
+    }
+    return known.call;
   },
 
   _init() {

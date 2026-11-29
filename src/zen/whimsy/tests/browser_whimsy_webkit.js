@@ -1890,40 +1890,7 @@ add_webkit_task(async function test_w32_epoch_guard_drops_stale_scripts() {
 // (nsContextMenu), the same rows as a Firefox tab, instead of WebKit's.
 
 async function webkitRightClick(tab, selector) {
-  const r = JSON.parse(
-    await WhimsyWebKit.evaluateInTab(
-      tab,
-      `JSON.stringify((r => ({x: r.left + r.width / 2, y: r.top + r.height / 2}))(document.querySelector(${JSON.stringify(
-        selector
-      )}).getBoundingClientRect()))`
-    )
-  );
-  const b = tab.linkedBrowser.getBoundingClientRect();
-  const x = window.mozInnerScreenX + b.left + r.x;
-  const y = window.mozInnerScreenY + b.top + r.y;
-  const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  for (const [type, button] of [
-    ["mousemove", 0],
-    ["mousedown", 2],
-    ["mouseup", 2],
-  ]) {
-    await new Promise(resolve =>
-      EventUtils.synthesizeNativeMouseEvent(
-        {
-          type,
-          screenX: x,
-          screenY: y,
-          button,
-          win: window,
-          elementOnWidget: document.documentElement,
-        },
-        resolve
-      )
-    );
-  }
-  await shown;
-  return popup;
+  return webkitRightClickAt(tab, `fr.querySelector(${JSON.stringify(selector)})`);
 }
 
 add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() {
@@ -1966,13 +1933,17 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
   try {
     let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
     popup.activateItem(document.getElementById("context-selectall"));
-    await hidden;
+    await within(hidden, 10000, "The menu closed after Select All");
     try {
       await TestUtils.waitForCondition(async () => {
         selection = String(
-          await WhimsyWebKit.evaluateInTab(
-            tab,
-            "JSON.stringify({ s: String(getSelection()).slice(0, 40), a: document.activeElement?.localName || '' })"
+          await within(
+            WhimsyWebKit.evaluateInTab(
+              tab,
+              "JSON.stringify({ s: String(getSelection()).slice(0, 40), a: document.activeElement?.localName || '' })"
+            ),
+            10000,
+            "WebKit reported its selection"
           )
         );
         try {
@@ -1995,7 +1966,7 @@ add_webkit_task(async function test_w32_right_click_shows_geckos_context_menu() 
   Assert.equal(gContextMenu.linkURL, gServer.url("/page2"), "The menu has the link's address");
   let hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
   popup.hidePopup();
-  await hidden;
+  await within(hidden, 10000, "The link menu closed");
 });
 
 // ---------------------------------------------------------------------------
@@ -2044,19 +2015,87 @@ async function webkitRightClickAt(tab, expr) {
   const y = window.mozInnerScreenY + b.top + r.y;
   const popup = document.getElementById("contentAreaContextMenu");
   const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  for (const [type, button] of [
-    ["mousemove", 0],
-    ["mousedown", 2],
-    ["mouseup", 2],
-  ]) {
-    await new Promise(resolve =>
-      EventUtils.synthesizeNativeMouseEvent(
-        { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
-        resolve
-      )
-    );
+  const { WhimsyEngineContextMenu: menus } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+  );
+  const sent = [];
+  const rightClick = async () => {
+    for (const [type, button] of [
+      ["mousemove", 0],
+      ["mousedown", 2],
+      ["mouseup", 2],
+    ]) {
+      sent.push([type, Date.now()]);
+      await new Promise(resolve =>
+        EventUtils.synthesizeNativeMouseEvent(
+          { type, screenX: x, screenY: y, button, win: window, elementOnWidget: document.documentElement },
+          resolve
+        )
+      );
+    }
+  };
+  let since = Date.now();
+  await rightClick();
+  // macOS can swallow a right-click that comes within a few milliseconds of
+  // the last menu closing (no person clicks that fast): WebKit then never
+  // asks for a menu, so click again once.
+  const askedSince = () => menus.lastSteps.some(s => s.step == "asked" && s.at >= since);
+  if (!(await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => true, () => false))) {
+    info(`WebKit didn't ask for a menu at ${expr}; right-clicking again`);
+    since = Date.now();
+    await rightClick();
   }
-  await within(shown, 10000, `The menu opened on ${expr}`);
+  const asked = Date.now();
+  await within(shown, 10000, `The menu opened on ${expr}`).catch(async e => {
+    const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
+      "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+    );
+    const steps = WhimsyEngineContextMenu.lastSteps.map(s => ({ ...s, at: s.at - asked }));
+    // What is under the point, and whether WebKit still asks for a menu
+    // anywhere (its page's top corner), for the message.
+    let hit = "";
+    let under = "";
+    try {
+      hit = WhimsyWebKit.hitTestAtTab(tab, b.left + r.x, b.top + r.y);
+      under = String(await within(WhimsyWebKit.evaluateInTab(
+        tab,
+        `(() => { const f = document.getElementById("fr"); const o = f ? f.getBoundingClientRect() : { left: 0, top: 0 };` +
+          ` const d = f ? f.contentDocument : document; const el = d.elementFromPoint(${r.x} - o.left, ${r.y} - o.top);` +
+          ` return el ? el.localName + "#" + el.id : "none"; })()`
+      ), 5000, "WebKit named the element"));
+    } catch (err) {
+      under = `failed: ${err?.message ?? err}`;
+    }
+    since = Date.now();
+    for (const [type, button] of [["mousemove", 0], ["mousedown", 2], ["mouseup", 2]]) {
+      await new Promise(resolve =>
+        EventUtils.synthesizeNativeMouseEvent(
+          { type, screenX: window.mozInnerScreenX + b.left + 20, screenY: window.mozInnerScreenY + b.top + 20, button, win: window, elementOnWidget: document.documentElement },
+          resolve
+        )
+      );
+    }
+    const elsewhere = await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => true, () => false);
+    // And once the page's selection is gone.
+    let unselected = "";
+    try {
+      await within(WhimsyWebKit.evaluateInTab(tab, "(getSelection().removeAllRanges(), true)"), 5000, "WebKit cleared its selection");
+      since = Date.now();
+      await rightClick();
+      unselected = await TestUtils.waitForCondition(askedSince, "", 100, 30).then(() => "asked", () => "no ask");
+    } catch (err) {
+      unselected = `failed: ${err?.message ?? err}`;
+    }
+    if (popup.state != "closed") {
+      popup.hidePopup();
+    }
+    throw new Error(
+      `${e.message} (menu ${popup.state}; open ${[...document.querySelectorAll("menupopup")].filter(m => m.state == "open").map(m => m.id || m.localName).join(",") || "none"}; ` +
+        `selected ${gBrowser.selectedTab == tab}; at ${Math.round(r.x)},${Math.round(r.y)} (hit ${hit}, under ${under}); ` +
+        `a right-click elsewhere asked ${elsewhere}; with no selection ${unselected}; mouse ${JSON.stringify(sent.map(([t, at]) => [t, at - asked]))}; ` +
+        `steps since the click, ms: ${JSON.stringify(steps)})`
+    );
+  });
   return popup;
 }
 
@@ -2274,7 +2313,18 @@ add_webkit_task(async function test_w32_gaps_personal_words_stay_in_the_page() {
   const misspelledAt = async tab => {
     await WhimsyWebKit.evaluateInTab(tab, "(document.getElementById('sp').focus(), true)");
     const popup = await webkitRightClickAt(tab, `fr.getElementById("sp")`);
-    const flagged = !!gContextMenu.onMisspelledWord;
+    // What the menu's spelling rows follow (nsContextMenu has no
+    // onMisspelledWord of its own).
+    const flagged = !!InlineSpellCheckerUI.overMisspelling;
+    Assert.equal(
+      !document.getElementById("spell-add-to-dictionary").hidden,
+      flagged,
+      "Add to Dictionary shows exactly when the word is misspelled"
+    );
+    const { WhimsyEngineContextMenu } = ChromeUtils.importESModule(
+      "resource:///modules/whimsy/WhimsyEngineContextMenu.sys.mjs"
+    );
+    info(`Spelling at the field: ${JSON.stringify(WhimsyEngineContextMenu.lastSteps)}`);
     const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
     popup.hidePopup();
     await hidden;

@@ -1,5 +1,5 @@
 diff --git a/browser/components/customkeys/content/customkeys.js b/browser/components/customkeys/content/customkeys.js
-index 0dff9a7..ddbfd4f 100644
+index 0dff9a7..eca2ecd 100644
 --- a/browser/components/customkeys/content/customkeys.js
 +++ b/browser/components/customkeys/content/customkeys.js
 @@ -35,6 +35,10 @@ async function buildTable() {
@@ -13,10 +13,83 @@ index 0dff9a7..ddbfd4f 100644
  
        let keyLabelText = key.title;
        if (key.title.startsWith("customkeys-")) {
-@@ -151,10 +155,18 @@ function updateKey(row, data) {
+@@ -149,18 +153,103 @@ function updateKey(row, data) {
+   row.classList.toggle("assigned", !!data.shortcut);
+ }
  
- // Returns false if the assignment should be cancelled.
- async function maybeHandleConflict(data) {
+-// Returns false if the assignment should be cancelled.
+-async function maybeHandleConflict(data) {
++// Whimsy (W32 Elaris E4): a taken key moves to the action you give it, at
++// once, with Undo in Whimsy's toast (WhimsyKeyMoves.sys.mjs). A key that
++// can't change keeps the row recording and says why.
++function whimsyMovesKeys() {
++  try {
++    return RPMGetBoolPref("whimsy.feature.key-moves", true);
++  } catch (e) {
++    return false;
++  }
++}
++
++// A note under a row's label: where its key went, or why a key can't be used.
++function setKeyNote(row, l10nId, args, isError = false) {
++  const container = row.querySelector(".key-label-container");
++  let note = container.querySelector(".whimsy-key-note");
++  if (!note) {
++    note = document.createElement("span");
++    note.className = "whimsy-key-note";
++    container.append(note);
++  }
++  note.classList.toggle("error", isError);
++  note.role = isError ? "alert" : "status";
++  document.l10n.setAttributes(note, l10nId, args);
++}
++
++// Notes last until another shortcut changes.
++function clearKeyNotes() {
++  for (const note of table.querySelectorAll(".whimsy-key-note")) {
++    note.remove();
++  }
++  for (const field of table.querySelectorAll(".newKey[invalid]")) {
++    field.removeAttribute("invalid");
++  }
++}
++
++function rowFor(id) {
++  return table.querySelector(`.key[data-id="${CSS.escape(id)}"]`);
++}
++
++// Gives `row` the key `from` has (or, with `reset`, its default), clearing
++// `from`, and says so on both rows. Returns the row's new data, or null.
++async function moveKey(row, from, data, reset) {
++  const moved = await RPMSendQuery("CustomKeys:WhimsyMove", {
++    id: row.dataset.id,
++    conflictId: from.dataset.id,
++    modifiers: data.modifiers,
++    key: data.key,
++    keycode: data.keycode,
++    reset,
++    shortcut: data.shortcut,
++    label: row.dataset.label,
++  });
++  if (!moved) {
++    return null;
++  }
++  updateKey(row, moved.key);
++  updateKey(from, moved.conflict);
++  setKeyNote(row, "whimsy-customkeys-moved-from", {
++    action: from.dataset.label,
++  });
++  setKeyNote(from, "whimsy-customkeys-moved-to", {
++    shortcut: data.shortcut,
++    action: row.dataset.label,
++  });
++  return moved.key;
++}
++
++// Returns false if the assignment should be cancelled. Whimsy: with key
++// moves on, returns { from: row } for a key that can move, and, while
++// recording, { locked: row } for one that can't, instead of asking.
++async function maybeHandleConflict(data, recording = false) {
 +  // Whimsy: keys of different scopes (Mini Whimsy's, the main windows')
 +  // never fire in the same window, so they never conflict.
 +  const scope =
@@ -32,3 +105,114 @@ index 0dff9a7..ddbfd4f 100644
      const conflictId = row.dataset.id;
      if (conflictId == data.id) {
        // We're trying to assign this key to the shortcut it is already
+       // assigned to. We don't need to do anything.
+       return false;
+     }
++    if (whimsyMovesKeys()) {
++      if (!row.classList.contains("internal")) {
++        return { from: row };
++      }
++      if (recording) {
++        return { locked: row };
++      }
++    }
+     const conflictDesc = row.dataset.label;
+     if (row.classList.contains("internal")) {
+       const [title, body] = await document.l10n.formatValues([
+@@ -214,9 +303,20 @@ async function onAction(event) {
+     Glean.browserCustomkeys.actions.reset.add();
+     const data = await RPMSendQuery("CustomKeys:GetDefaultKey", keyId);
+     // If the shortcut is unassigned by default, there can't be a conflict.
+-    if (!data.shortcut || (await maybeHandleConflict(data))) {
+-      const newData = await RPMSendQuery("CustomKeys:ResetKey", keyId);
+-      updateKey(row, newData);
++    const outcome = !data.shortcut || (await maybeHandleConflict(data));
++    if (outcome) {
++      // Whimsy: Restore on a row whose default is taken is the same move.
++      clearKeyNotes();
++      let newData;
++      if (outcome.from) {
++        newData = await moveKey(row, outcome.from, data, true);
++        if (!newData) {
++          return;
++        }
++      } else {
++        newData = await RPMSendQuery("CustomKeys:ResetKey", keyId);
++        updateKey(row, newData);
++      }
+       if (newData.shortcut) {
+         row.querySelector(".clear").focus();
+       } else {
+@@ -237,6 +337,7 @@ async function onAction(event) {
+     row.querySelector(".newKey").focus();
+   } else if (event.target.className == "clear") {
+     Glean.browserCustomkeys.actions.clear.add();
++    clearKeyNotes();
+     const newData = await RPMSendQuery("CustomKeys:ClearKey", keyId);
+     updateKey(row, newData);
+     row.querySelector(".reset").focus();
+@@ -263,7 +364,27 @@ async function onKey({ data }) {
+     input.select();
+     return;
+   }
+-  if (await maybeHandleConflict(data)) {
++  const outcome = await maybeHandleConflict(data, true);
++  if (outcome?.locked) {
++    // Whimsy: nothing changes; the row keeps recording until another key.
++    input.value = data.shortcut;
++    input.setAttribute("invalid", "");
++    setKeyNote(
++      row,
++      "whimsy-customkeys-locked",
++      { shortcut: data.shortcut, action: outcome.locked.dataset.label },
++      true
++    );
++    await input.updateComplete;
++    input.select();
++    return;
++  }
++  if (outcome) {
++    clearKeyNotes();
++  }
++  if (outcome?.from) {
++    await moveKey(row, outcome.from, data, false);
++  } else if (outcome) {
+     const newData = await RPMSendQuery("CustomKeys:ChangeKey", data);
+     updateKey(row, newData);
+   }
+@@ -281,6 +402,9 @@ function onFocusLost(event) {
+     row.classList.remove("editing");
+     // Clear any modifiers that were displayed, ready for the next edit.
+     event.target.value = "";
++    // Whimsy: a key that couldn't be used is no longer being recorded.
++    event.target.removeAttribute("invalid");
++    row.querySelector(".whimsy-key-note.error")?.remove();
+   }
+ }
+ 
+@@ -370,6 +494,7 @@ async function onResetAll() {
+     return; // user cancels
+   }
+   await RPMSendQuery("CustomKeys:ResetAll");
++  clearKeyNotes();
+   const keysByCat = await RPMSendQuery("CustomKeys:GetKeys");
+   const keysById = {};
+   for (const category in keysByCat) {
+@@ -390,6 +515,17 @@ async function onResetAll() {
+ buildTable();
+ table.addEventListener("click", onAction);
+ RPMAddMessageListener("CustomKeys:CapturedKey", onKey);
++// Whimsy: Undo on a key move's toast put both keys back.
++RPMAddMessageListener("CustomKeys:WhimsyUndone", ({ data }) => {
++  clearKeyNotes();
++  for (const key of data.keys) {
++    const row = rowFor(key.id);
++    if (row) {
++      updateKey(row, key);
++    }
++  }
++  notifyUpdate();
++});
+ table.addEventListener("focusout", onFocusLost);
+ customElements.whenDefined("customkeys-sidebar").then(async () => {
+   await document.querySelector("customkeys-sidebar").updateComplete;

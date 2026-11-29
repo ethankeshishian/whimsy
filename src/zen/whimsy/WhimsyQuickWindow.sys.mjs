@@ -59,6 +59,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyProfileMoves: "resource:///modules/whimsy/WhimsyProfileMoves.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsyShortcuts: "resource:///modules/whimsy/WhimsyShortcuts.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.quick-window";
@@ -113,7 +114,18 @@ const SHADOWED_ATTR = "whimsy-mini-shadowed";
 const DEFAULT_FAVICON = "chrome://global/skin/icons/defaultFavicon.svg";
 
 const READY_TOPIC = "whimsy-quick-window-ready";
-const pointerPositions = new WeakMap();
+
+// Where the pointer last was over `win`, on the screen, or null. W32 perf
+// (C6): read from the window's own MousePosTracker (browser.js keeps it
+// current for every window) when Mini opens, rather than a pointermove
+// listener in every window storing it on each move.
+function pointerPosition(win) {
+  const tracker = win?.MousePosTracker;
+  if (!tracker || (!tracker._x && !tracker._y)) {
+    return null;
+  }
+  return { x: tracker._x + win.mozInnerScreenX, y: tracker._y + win.mozInnerScreenY };
+}
 const readyLayouts = new WeakMap();
 
 export const WhimsyQuickWindow = {
@@ -139,9 +151,6 @@ export const WhimsyQuickWindow = {
       }
       return;
     }
-    win.addEventListener("pointermove", event => {
-      pointerPositions.set(win, { x: event.screenX, y: event.screenY });
-    }, { passive: true });
     lazy.WhimsyCommands.register(win, {
       id: "cmd_whimsyQuickWindow",
       l10nId: "whimsy-action-quick-window",
@@ -447,7 +456,7 @@ export const WhimsyQuickWindow = {
         width, height,
       };
     }
-    const pointer = opener && pointerPositions.get(opener);
+    const pointer = opener && pointerPosition(opener);
     if (!pointer) {
       // Centred on the screen, placed here rather than left to the system
       // (which may cascade it partly off the bottom), so a Mini stacked
@@ -1608,11 +1617,55 @@ export const WhimsyQuickWindow = {
       }
       if (next?._tab) {
         event.preventDefault();
-        gBrowser.selectedTab = next._tab;
-        next.focus();
+        this.selectFromPill(win, row, next);
       }
     });
     return row;
+  },
+
+  // Selects a pill's page from the keyboard and keeps focus on the pill.
+  // A remote tab switch finishes asynchronously, and when it does tabbrowser
+  // blurs whatever has focus and focuses the page, so focusing the pill
+  // right after selecting loses it on a slow switch. The pill takes focus
+  // back on TabSwitchDone for its tab, unless focus has since gone somewhere
+  // other than the strip or the page tabbrowser moved it to.
+  selectFromPill(win, row, pill) {
+    const { gBrowser } = win;
+    const tab = pill._tab;
+    row._whimsyPendingFocus?.();
+    if (gBrowser.selectedTab == tab) {
+      pill.focus();
+      return;
+    }
+    const panels = gBrowser.tabpanels;
+    const cancel = () => {
+      panels.removeEventListener("TabSwitchDone", done);
+      win.removeEventListener("unload", cancel);
+      if (row._whimsyPendingFocus == cancel) {
+        row._whimsyPendingFocus = null;
+      }
+    };
+    const done = () => {
+      if (gBrowser.selectedTab != tab) {
+        // Another switch took over; its TabSwitchDone is the one to wait for.
+        return;
+      }
+      cancel();
+      const active = win.document.activeElement;
+      const leftAlone = !active || active == win.document.body ||
+        active == win.document.documentElement || active == tab.linkedBrowser || row.contains(active);
+      if (leftAlone && pill.isConnected && pill._tab == tab) {
+        pill.focus();
+      }
+    };
+    row._whimsyPendingFocus = cancel;
+    // Before selecting: a switch that is already done dispatches it at once.
+    panels.addEventListener("TabSwitchDone", done);
+    win.addEventListener("unload", cancel, { once: true });
+    gBrowser.selectedTab = tab;
+    if (row._whimsyPendingFocus == cancel) {
+      pill.focus();
+    }
   },
 
   makePill(win, tab) {
@@ -1689,26 +1742,16 @@ export const WhimsyQuickWindow = {
     });
   },
 
+  // Mini windows only (initChrome). Through the window's one tab-event
+  // dispatcher (W32 perf), which removes its listeners at unload.
   watchTabs(win) {
-    const { gBrowser } = win;
     const sync = () => this.syncTabs(win);
-    const events = ["TabOpen", "TabClose", "TabSelect", "TabMove", "TabAttrModified", "TabShow", "TabHide"];
-    for (const type of events) {
-      gBrowser.tabContainer.addEventListener(type, sync);
-    }
+    lazy.WhimsyTabEvents.on(win, {
+      events: ["TabOpen", "TabClose", "TabSelect", "TabMove", "TabAttrModified", "TabShow", "TabHide"],
+      handler: sync,
+    });
     // A closed tab is gone from gBrowser.tabs only after TabClose.
-    const closed = event => {
-      if (event.type == "TabClose") {
-        win.setTimeout(sync, 0);
-      }
-    };
-    gBrowser.tabContainer.addEventListener("TabClose", closed);
-    win.addEventListener("unload", () => {
-      for (const type of events) {
-        gBrowser.tabContainer.removeEventListener(type, sync);
-      }
-      gBrowser.tabContainer.removeEventListener("TabClose", closed);
-    }, { once: true });
+    lazy.WhimsyTabEvents.on(win, { events: ["TabClose"], handler: () => win.setTimeout(sync, 0) });
     sync();
   },
 

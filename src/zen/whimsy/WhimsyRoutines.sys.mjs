@@ -32,6 +32,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyConnectors: "resource:///modules/whimsy/WhimsyConnectors.sys.mjs",
   WhimsyPageWatch: "resource:///modules/whimsy/WhimsyPageWatch.sys.mjs",
   WhimsyRoutineCards: "resource:///modules/whimsy/WhimsyRoutineCards.sys.mjs",
+  WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
 });
 
 const FEATURE_PREF = "whimsy.feature.routines";
@@ -474,8 +475,11 @@ export const WhimsyRoutines = {
   _schedule() {
     const want = this.enabled && !!state?.routines.length;
     if (want && !timer) {
-      timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      timer.initWithCallback(() => this.tick().catch(e => console.error("Whimsy routines", e)), TICK_MS, Ci.nsITimer.TYPE_REPEATING_SLACK);
+      // W32 perf (C4): on the scheduler's shared timer.
+      timer = lazy.WhimsyScheduler.schedule("routines", {
+        every: TICK_MS,
+        run: () => this.tick().catch(e => console.error("Whimsy routines", e)),
+      });
     } else if (!want && timer) {
       timer.cancel();
       timer = null;
@@ -751,6 +755,8 @@ export const WhimsyRoutines = {
     delete r.retry;
     delete r.retryAt;
     delete r.lastError;
+    // W32 ask-3: a run you weren't watching shows unread in the Chats list.
+    lazy.WhimsyChat.finished(r.threadId).catch(e => console.error("Whimsy routines: unread", e));
     if (r.showIn != "thread") {
       await lazy.WhimsyAIUpdates.post({
         id: `routine:${r.id}`,

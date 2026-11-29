@@ -225,6 +225,8 @@
 .whimsy-chat-icon[data-icon="stop"] { --whimsy-chat-icon: url("chrome://browser/content/whimsy/icons/stop.svg"); }
 .whimsy-chat-icon[data-icon="alert"] { --whimsy-chat-icon: url("chrome://browser/skin/zen-icons/security-warning.svg"); }
 .whimsy-chat-icon[data-icon="info"] { --whimsy-chat-icon: url("chrome://browser/skin/zen-icons/info.svg"); }
+.whimsy-chat-icon[data-icon="pin"] { --whimsy-chat-icon: url("chrome://browser/skin/zen-icons/pin.svg"); }
+.whimsy-chat-icon[data-icon="unpin"] { --whimsy-chat-icon: url("chrome://browser/skin/zen-icons/unpin.svg"); }
 .whimsy-chat-icon[data-icon="tab"] { --whimsy-chat-icon: url("chrome://browser/skin/zen-icons/window.svg"); }
 
 /* As Zen's toolbar buttons (the sidebar toggle the hide button mirrors):
@@ -848,6 +850,51 @@
     background: color-mix(in srgb, var(--whimsy-chat-warning) 30%, transparent);
     color: inherit;
     border-radius: 2px;
+  }
+}
+/* W32 ask-3: pins and unread. The row holds the chat and its one pin
+   button, which shows at the end (over the time) on hover or focus. */
+.whimsy-chat-conv-row {
+  position: relative;
+  display: grid;
+  & > .whimsy-chat-conv {
+    padding-inline-start: 18px;
+  }
+  /* The pin sits over the row, so the row stays tinted while it's hovered. */
+  &:hover > .whimsy-chat-conv:not([current]) {
+    background: var(--whimsy-chat-hover);
+  }
+  & > .whimsy-chat-conv[unread] > .whimsy-chat-conv-title {
+    font-weight: 600;
+  }
+  &:is(:hover, :focus-within) > .whimsy-chat-conv > .whimsy-chat-conv-time {
+    visibility: hidden;
+  }
+}
+.whimsy-chat-conv-dot {
+  position: absolute;
+  inset-inline-start: 7px;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--whimsy-chat-accent);
+  &[data-none] {
+    visibility: hidden;
+  }
+}
+.whimsy-chat-conv-pin {
+  position: absolute;
+  inset-inline-end: 6px;
+  top: calc(50% - 13px);
+  opacity: 0;
+  pointer-events: none;
+  .whimsy-chat-conv-row:is(:hover, :focus-within) > & {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  &:focus-visible {
+    outline: var(--whimsy-chat-focus);
   }
 }
 .whimsy-chat-conv-icon {

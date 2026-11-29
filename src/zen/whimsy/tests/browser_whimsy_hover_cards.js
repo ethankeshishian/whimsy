@@ -665,6 +665,26 @@ function cardOnScreen(panel) {
   return { x: r.x + room, y: r.y + room, width: r.width - 2 * room, height: r.height - 2 * room };
 }
 
+// What closed or replaced the tab card (TabSelect, TabClose, blur, a key,
+// another popup, the pointer leaving, a wheel, a click), for a failure
+// message and for info() lines that point at the cause.
+function tabCardDismissals() {
+  const list = WhimsyHoverCards.forWindow(window)?.dismissals ?? [];
+  return list.length
+    ? list.map(d => `${d.reason} (card for "${d.tab}"${d.loading ? ", loading" : ""})`).join("; ")
+    : "nothing closed or replaced it";
+}
+
+// Waits on the tab card; a timeout names whatever took the card away.
+async function waitOnTabCard(condition, what, maxTries = 50) {
+  try {
+    await TestUtils.waitForCondition(condition, what, 100, maxTries);
+  } catch (e) {
+    ok(false, `${what}: ${e.message || e}. The tab card is ${tabPanel()?.state}; ${tabCardDismissals()}`);
+    throw e;
+  }
+}
+
 async function wheelEverywhere(panel, browser, what) {
   ok(panel.hasAttribute("noautohide"), `${what}: not a rollup popup, so nothing outside it is swallowed`);
   is(getComputedStyle(panel).pointerEvents, "none", `${what}: its window lets the pointer through`);
@@ -692,14 +712,19 @@ add_task(async function page_scrolls_under_open_cards() {
     await tallAndScrolled(browser);
 
     // The tab's card, still loading, then loaded with its bullets.
+    WhimsyHoverCards.forWindow(window)?.dismissals.splice(0);
     hoverTab(tab);
     const card = await openTabCard();
-    await TestUtils.waitForCondition(() => card.querySelector(".whimsy-hc-desc.is-loading"), "The tab's card is loading");
+    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-loading"), "The tab's card is loading");
     await wheelEverywhere(tabPanel(), browser, "Tab card loading");
+    info(`While it loaded and the page scrolled: ${tabCardDismissals()}`);
+    is(tabPanel().state, "open", "The loading card stays while the page scrolls beside it");
+    is(tabPanel().querySelector(".whimsy-hc"), card, "...and it is still the same card");
     release();
-    await TestUtils.waitForCondition(() => card.querySelector(".whimsy-hc-desc.is-text"), "The tab's card has loaded");
+    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-text"), "The tab's card has loaded");
     checkPoints(card, "Tab card");
     await wheelEverywhere(tabPanel(), browser, "Tab card loaded");
+    info(`After the loaded card's wheels: ${tabCardDismissals()}`);
     is(tabPanel().state, "open", "The tab's card stays while the page scrolls beside it");
 
     // Over the card itself, which has nothing more to show: the page.
@@ -728,6 +753,56 @@ add_task(async function page_scrolls_under_open_cards() {
     release();
     await closeAll();
     await whimsyParkPointer();
+    BrowserTestUtils.removeTab(other);
+    BrowserTestUtils.removeTab(tab);
+  }
+});
+
+// w32/popup-flake: under load, the card's popup window took a wheel over
+// its see-through room (its input region follows a style flush later), and
+// the tab card closed as though the wheel were on the card: the page
+// scrolled, but the description it was loading was thrown away. A wheel
+// beside the card goes to the page and leaves the card, still loading, up.
+add_task(async function wheel_beside_a_loading_tab_card_keeps_it() {
+  reset();
+  let release;
+  const gate = new Promise(r => (release = r));
+  answer = async () => {
+    await gate;
+    return JSON.stringify({ title: "Planning notes", description: DESCRIPTION, points: POINTS });
+  };
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, PAGE + "?room-wheel");
+  const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, LINKS);
+  try {
+    WhimsyHoverCards.forWindow(window)?.dismissals.splice(0);
+    hoverTab(tab);
+    const card = await openTabCard();
+    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-loading"), "The tab's card is loading");
+    const panel = tabPanel();
+    const box = cardOnScreen(panel);
+    const room = { x: box.x + box.width + 4, y: box.y + Math.min(40, box.height / 2) };
+    // What the popup's window dispatches when it takes that wheel itself.
+    panel.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, screenX: room.x, screenY: room.y, deltaY: 3, deltaMode: WheelEvent.DOM_DELTA_LINE })
+    );
+    info(`After the wheel beside the card: ${tabCardDismissals()}`);
+    is(panel.state, "open", "A wheel beside the card leaves it open");
+    release();
+    // The description waits on a read of the background tab's page, which
+    // takes 2–5 s on a busy machine.
+    await waitOnTabCard(() => card.querySelector(".whimsy-hc-desc.is-text"), "The card still loads its description", 200);
+
+    // On the card itself, which has nothing to scroll: it goes.
+    const on = cardOnScreen(panel);
+    panel
+      .querySelector(".whimsy-link-hover-card")
+      .dispatchEvent(new WheelEvent("wheel", { bubbles: true, screenX: on.x + 20, screenY: on.y + 20, deltaY: 3, deltaMode: WheelEvent.DOM_DELTA_LINE }));
+    await waitOnTabCard(() => panel.state == "closed", "A wheel on the card closes it");
+    ok(tabCardDismissals().includes("wheel on the card"), "...and says why");
+  } finally {
+    release();
+    leaveTab(tab);
+    await closeAll();
     BrowserTestUtils.removeTab(other);
     BrowserTestUtils.removeTab(tab);
   }
@@ -1257,7 +1332,9 @@ add_task(async function signed_in_tabs_stay_off_the_cloud() {
   try {
     hoverTab(tab);
     const card = await openTabCard();
-    const note = await TestUtils.waitForCondition(() => card.querySelector(".whimsy-hc-desc.is-note"), "A note");
+    // The note follows a read of the background tab, which takes 2-5 s
+    // and longer on a busy machine (WhimsyAIReader.readTab).
+    const note = await TestUtils.waitForCondition(() => card.querySelector(".whimsy-hc-desc.is-note"), "A note", 100, 200);
     is(note.dataset.note, "signed-in", "A signed-in page isn't described by a cloud model");
     is(note.querySelector("span")?.getAttribute("data-l10n-id"), "whimsy-hover-card-signed-in", "and says so");
     ok(!card.querySelector(".whimsy-hc-points"), "...with no bullets");

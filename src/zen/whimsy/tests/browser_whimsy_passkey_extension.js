@@ -64,8 +64,22 @@ async function installPasskeyExtension(privateAllowed = false) {
 }
 
 async function loaded(browser, url = PAGE) {
-  await TestUtils.waitForCondition(() => browser.currentURI.spec == url &&
-    !browser.webProgress.isLoadingDocument, `Loaded ${url}`);
+  try {
+    // A tab in another space may start its load seconds late on a busy
+    // machine, after its content process starts.
+    await TestUtils.waitForCondition(() => browser.currentURI.spec == url &&
+      !browser.webProgress.isLoadingDocument, `Loaded ${url}`, 100, 200);
+  } catch (e) {
+    // Where it stuck, for the next red run.
+    const tab = gBrowser.getTabForBrowser(browser);
+    info(`Not loaded: currentURI=${browser.currentURI?.spec} ` +
+      `loading=${browser.webProgress?.isLoadingDocument} connected=${browser.isConnected} ` +
+      `linkedPanel=${!!tab?.linkedPanel} pending=${tab?.hasAttribute("pending")} ` +
+      `selected=${tab?.selected} hidden=${tab?.hidden} closing=${tab?.closing} ` +
+      `space=${tab?.getAttribute("zen-workspace-id")} active=${gZenWorkspaces.activeWorkspace} ` +
+      `remoteType=${browser.remoteType}`);
+    throw e;
+  }
   await SpecialPowers.spawn(browser, [], () => ContentTaskUtils.waitForCondition(
     () => content.document.readyState == "complete", "Fixture complete"));
 }

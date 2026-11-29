@@ -1951,6 +1951,11 @@ FEATURES = [
      "detect": [("src/zen", r"(?i)fire-?button|ZenFireButton")]},
     {"id": "heavy-tabs", "title": "Find heavy tabs: the tabs using the most memory/CPU, with a close button (Opera GX)",
      "detect": [("src/zen", r"(?i)heavy-?tabs|hot-?tabs-?killer|ZenHeavyTabs")]},
+    # W32 Elaris E2/E4.
+    {"id": "sleep-reasons", "title": "Heavy Tabs says what sleeping tabs free, why each tab slept, and why a tab stays awake (Elaris)",
+     "detect": [("src/zen", r"(?i)ZenTabSleep|zen-?sleep-?reasons?")]},
+    {"id": "key-moves", "title": "Keyboard Shortcuts: a taken key moves to the action you give it, with Undo in a toast (Elaris)",
+     "detect": [("src/zen", r"(?i)ZenKeyMoves|zen-?key-?moves?")]},
     # batch6: split view extras.
     {"id": "split-link-click", "title": "Shift+click a link opens it in a split (opt-in, Zen PR#15241)",
      "detect": [("src/zen/split-view", r"(?i)shift.*click.*split|modifier.*click.*split")]},
@@ -2155,7 +2160,7 @@ FEATURES = [
 
     # The ordered connections every Whimsy AI feature uses, including
     # account-to-account fallback before an answer starts.
-    {"id": "ai-providers", "title": "Connect Claude and ChatGPT plan accounts, API keys, Apple Intelligence, and Ollama in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
+    {"id": "ai-providers", "title": "Connect Claude and ChatGPT plan accounts, API keys (including OpenRouter), Apple Intelligence, Ollama, LM Studio, and a custom OpenAI-compatible server in Settings > AI; order accounts for automatic fallback and click usage rings for cached limits",
      "detect": [("src/zen", r"(?i)api\.anthropic\.com|FoundationModels|ollama")]},
     {"id": "ai-plan-accounts", "title": "Multiple Claude and ChatGPT accounts: isolated sign-ins, editable labels, and account-to-account fallback in Settings > AI",
      "help_name": "AI Plans and Accounts", "section": "AI",
@@ -2400,6 +2405,11 @@ FEATURES = [
     # W23 (AI, owned by lane ai-base): every W23 feature's switch.
     {"id": "ai-chat", "title": "AI chat: ⌘E opens a chat about this tab beside the page, per tab, kept on this Mac",
      "detect": [("src/zen", r"(?i)zen[-_.]?ai[-_.]?chat|ZenChat|zen-?chat-?panel")]},
+    # W32 ask-3: pin chats to the top of the Chats list; a chat that
+    # finished while you were elsewhere shows a dot until you open it.
+    {"id": "ai-chat-pins", "help_name": "Pinned and Unread Chats", "section": "AI",
+     "title": "Pinned and unread chats: pin a chat to the top of the Chats list, and a chat whose answer, task, or routine finished while you were elsewhere shows a dot until you open it",
+     "detect": [("src/zen", r"(?i)zen[-_.]?chat[-_.]?(pins?|pinned|unread)")]},
     {"id": "ai-ask", "title": "Ask AI in the command bar: type a question, press ⌘↩, the answer shows under the bar",
      "detect": [("src/zen", r"(?i)zen[-_.]?ai[-_.]?ask|urlbar[\w-]*ask[-_]?ai")]},
     {"id": "ai-updates", "title": "Updates in the command bar: routine, watch, research, and agent results at the top, with Remind me and Dismiss",
@@ -2420,6 +2430,21 @@ FEATURES = [
      "detect": [("src/zen", r"(?i)zen[-_.]?(ai[-_.]?)?agent\b|ZenAgent")]},
     {"id": "ai-agent-save-pdf", "title": "Agent saves a page as a PDF in Downloads, after you approve",
      "detect": [("src/zen", r"(?i)zen[-_.]?(ai[-_.]?)?agent[^\n]{0,40}(save[-_.]?)?pdf")]},
+    # W32 ask-1: a pause card's text values are fields you can change (the
+    # edit goes back through the guard), and Settings › AI › Agent turns the
+    # pauses other than paying, sending, and security on and off.
+    {"id": "ai-agent-edit-pauses", "help_name": "Editable Agent Pauses", "section": "AI",
+     "title": "Editable pauses: change what the agent is about to send or submit right on its pause card, and choose which pauses it stops for (paying, sending, and security always pause)",
+     "detect": [("src/zen", r"(?i)zen[-_.]?(agent[-_.]?)?(editable[-_.]?pauses?|pause[-_.]?edit)")]},
+    # W32 ask-2: the agent counts a delete first; the pause says what goes,
+    # what stays, and whether the site has a trash; Undo restores from it.
+    {"id": "ai-agent-safe-deletes", "help_name": "Safe Agent Deletes", "section": "AI",
+     "title": "Safe deletes: before the agent deletes, its pause says how many, what it keeps, and whether the site has a trash, and the step line offers Undo when it does",
+     "detect": [("src/zen", r"(?i)zen[-_.]?(agent[-_.]?)?safe[-_.]?deletes?")]},
+    {"id": "ai-agent-read-only", "title": "Agent Read only: a switch per chat beside Drive and Background; the agent opens, reads, and searches, but never clicks, types, or submits",
+     "detect": [("src/zen", r"(?i)zen[-_.]?(ai[-_.]?)?agent[-_.]?read[-_.]?only")]},
+    {"id": "ai-run-report", "title": "Report a problem with an agent run: a GitHub issue with your text, plus a scrubbed run file in Downloads",
+     "detect": [("src/zen", r"(?i)zen[-_.]?(ai[-_.]?)?(agent[-_.]?)?run[-_.]?report")]},
     {"id": "ai-task-folder", "title": "Task folders: an agent's tabs sit in their own unpinned folder that dissolves when done",
      "detect": [("src/zen", r"(?i)zen[-_.]?task[-_.]?folder|unpinned[-_.]?folder")]},
     {"id": "ai-outside-agents", "title": "Outside agents: Claude Code and other apps work in your tabs through Whimsy's connector, under the same rules",

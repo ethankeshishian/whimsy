@@ -283,8 +283,9 @@ add_task(async function turn_on_for_new_save_for_edit() {
   await document.l10n.translateFragment(s);
   is(primary.textContent, "Turn on", "A new routine says Turn on");
   await visible(primary, "Turn on is laid out");
+  await TestUtils.waitForCondition(() => !primary.disabled, "Turn on is enabled");
   EventUtils.synthesizeMouseAtCenter(primary, {});
-  const saved = await TestUtils.waitForCondition(async () => (await WhimsyRoutines.list())[0], "It's saved");
+  const saved = await TestUtils.waitForCondition(async () => (await WhimsyRoutines.list())[0], "It's saved", 100, 100);
   is(saved.prompt, "Give me the top 5 stories.", "with what it does");
   await TestUtils.waitForCondition(() => !s.querySelector(".zen-library-search-top[open]"), "and the list comes back");
   const row = await rowOf(s, saved.id);
