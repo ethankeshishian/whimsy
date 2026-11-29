@@ -77,19 +77,25 @@ interface nsIWhimsyChromiumSpike : nsISupports
   AString shutdownForTesting();
 
   // W32 Chromium UI (V1): while true, a main-frame navigation the page
-  // starts in tab aId is cancelled and reported as a "vpnnavigate" event
-  // ({url, kind, gesture, token?}) so Gecko can ask before it skips the
-  // VPN. kind "load" is a GET Gecko loads again by URL; "post" (with
-  // method, body as base64, and contentType), "back", and "forward" are
-  // held with their token for replayNavigation. "stay" is one that can't
-  // be replayed as it was: it's stopped and asked about, and the page stays
-  // where it is.
+  // starts in tab aId waits for Gecko's answer, reported as a "vpnnavigate"
+  // event ({url, kind, gesture, token?}) so Gecko can ask before it skips
+  // the VPN. kind "load" is a GET, cancelled, that Gecko loads again by
+  // URL; "post" (with method, body as base64, and contentType; no body
+  // when it can't be copied) is the form submission itself, held in
+  // Chromium's network stack; "back" and "forward" are cancelled steps
+  // taken again by replayNavigation. "stay" is a step whose direction
+  // can't be told: it's stopped and asked about, and the page stays where
+  // it is.
   void setNavigationGate(in uint32_t aId, in boolean aGate);
 
-  // Sends the held navigation aToken in tab aId as it was: the form
-  // submission with its method, body, and headers (CefFrame::LoadRequest),
-  // or GoBack or GoForward. False if it's no longer the one held.
+  // Lets the held navigation aToken in tab aId go on as it was: the form
+  // submission as the page sent it, or GoBack or GoForward. False if it's
+  // no longer the one held.
   boolean replayNavigation(in uint32_t aId, in uint32_t aToken);
+
+  // Cancels the held navigation aToken in tab aId (a held form submission
+  // is never sent).
+  void dropNavigation(in uint32_t aId, in uint32_t aToken);
 
   // W32 Chromium UI (N3): what Gecko's permission list says of
   // notifications for aOrigin in aDataStoreId ("granted", "denied", or
