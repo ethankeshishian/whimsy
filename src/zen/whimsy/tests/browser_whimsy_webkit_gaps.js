@@ -401,7 +401,11 @@ add_webkit_task(async function test_network_error_shows_gecko_neterror() {
       browser.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith(
         "about:neterror"
       ),
-    "A refused connection in WebKit shows Gecko's network error page"
+    "A refused connection in WebKit shows Gecko's network error page",
+    // WebKit's network process reports the refusal; on a busy machine it
+    // can take seconds to start the load at all.
+    100,
+    200
   );
   Assert.equal(state.geckoPage, "neterror", "The tab shows the Gecko error page");
   Assert.ok(WhimsyWebKit.isWebKitTab(tab), "The tab stays a WebKit tab");

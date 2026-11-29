@@ -1,0 +1,14 @@
+diff --git a/third_party/libwebrtc/sdk/objc/base/RTCMacros.h b/third_party/libwebrtc/sdk/objc/base/RTCMacros.h
+--- a/third_party/libwebrtc/sdk/objc/base/RTCMacros.h
++++ b/third_party/libwebrtc/sdk/objc/base/RTCMacros.h
+@@ -41,7 +41,9 @@
+ //
+ // This macro must be defined uniformily across all the translation units.
+ #ifndef RTC_OBJC_TYPE_PREFIX
+-#define RTC_OBJC_TYPE_PREFIX
++// Whimsy: Gecko's WebRTC classes carry a "Gecko" prefix so they never
++// share a name with the Chromium engine's own WebRTC classes in one process.
++#define RTC_OBJC_TYPE_PREFIX Gecko
+ #endif
+ 
+ // RCT_OBJC_TYPE

@@ -1,0 +1,78 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "nsISupports.idl"
+
+// W32 Chromium SPIKE only: the measurements browser_whimsy_chromium_spike.js
+// reads to answer the design's gates. Never part of the shipped seam.
+[scriptable, uuid(e8d088ae-652d-4e42-be0a-c23df0dc97cb)]
+interface nsIWhimsyChromiumSpike : nsISupports
+{
+  // "unloaded", "ready", "failed", or "shutdown".
+  readonly attribute ACString state;
+
+  // Loads and initializes CEF now (createTab does it on demand). Returns the
+  // stats JSON, which carries the error when it failed.
+  AString initializeForTesting();
+
+  // Everything the spike measures, as JSON: init timings and error, the
+  // settings and switches used, the pump counters, the NSApplication
+  // protocol adoption, the malloc zones before/after loading CEF, helper
+  // processes, memory footprint, request contexts, and tab count.
+  AString statsJson();
+
+  // The runtime style the next createTab asks for: "alloy" (default),
+  // "default", or "chrome".
+  attribute ACString requestedRuntimeStyle;
+
+  // JSON {requested, actual} for a tab (actual from GetRuntimeStyle).
+  AString runtimeStyleInfo(in uint32_t aId);
+
+  // Turns one group of CEF handlers on or off (on by default):
+  // "cert" (OnCertificateError), "loaderror" (OnLoadError -> "neterror"),
+  // "jsdialog", "permission", "media", "auth" (GetAuthCredentials).
+  void setHandlerEnabled(in ACString aGroup, in boolean aEnabled);
+
+  // The last events the engine sent (every tab), JSON [{id, type, data}].
+  AString recentEventsJson();
+  void clearRecentEvents();
+
+  // JSON for the request context of a data store: {cachePath, isGlobal,
+  // sameAsGlobal, rootCachePath}.
+  AString contextInfo(in AString aDataStoreId);
+  // Creates the data store's request context if needed; true once CEF has
+  // initialized it (OnRequestContextInitialized). CEF creates a profile's
+  // context asynchronously and createTab refuses a context that isn't
+  // ready yet, so callers wait for this first.
+  boolean contextReady(in AString aDataStoreId);
+
+  // JSON list of NSApp's windows: class, title, visible, level, sheet, and
+  // the text of any NSAlert.
+  AString windowsJson();
+
+  // Presses the first button of every NSAlert sheet or panel; returns how
+  // many it closed.
+  uint32_t dismissNativeAlerts();
+
+  // For aMs, a timer in every run loop mode (so it fires inside a modal
+  // alert's loop too) records each alert window it sees in statsJson's
+  // alertLog, then presses its first button.
+  void armAlertAutoDismiss(in uint32_t aMs);
+
+  // JSON for a tab's host NSView: frame, layer cornerRadius and
+  // masksToBounds, and the class tree of what CEF put inside it.
+  AString hostViewInfo(in uint32_t aId);
+
+  // The next console message equal to "whimsy-spike-nest" spins a nested
+  // Gecko event loop for aMs from inside CEF's callback (gate 3).
+  void armNestedLoop(in uint32_t aMs);
+
+  // Keychain matching semantics in a throwaway keychain file under aDir
+  // (never the login keychain). JSON.
+  AString keychainProbe(in AString aDir);
+
+  // Closes every browser, runs CefShutdown, and reports timing and helper
+  // processes. CEF can't start again in this process afterwards.
+  AString shutdownForTesting();
+};

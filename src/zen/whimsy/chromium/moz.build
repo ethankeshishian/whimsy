@@ -1,0 +1,39 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+# W32 Chromium SPIKE (lane/w32-chromium-spike, never merged to dev): an
+# in-process CEF (Alloy style) engine tab, loaded with dlopen from a CEF
+# distribution kept outside the repo. Only CEF's C API headers are used at
+# build time; nothing links against the framework.
+
+# Spike only: the local CEF distribution (see helper/build_helper.sh and
+# ~/Repos/whimsy-handoff/chromium/spike.md). -isystem keeps CEF's headers out
+# of Gecko's warnings-as-errors.
+cef_dist = "/Users/ethankeshishian/Repos/whimsy-handoff/chromium/cef-dist/current"
+
+CMMFLAGS += ["-isystem", cef_dist]
+CXXFLAGS += ["-isystem", cef_dist]
+
+DEFINES["CEF_API_VERSION"] = 15800
+DEFINES["WHIMSY_CEF_DIST"] = '"%s"' % cef_dist
+
+XPIDL_SOURCES += [
+    "nsIWhimsyChromiumSpike.idl",
+]
+
+XPIDL_MODULE = "whimsy_chromium"
+
+EXPORTS.mozilla.whimsy += [
+    "nsWhimsyChromium.h",
+]
+
+SOURCES += [
+    "nsWhimsyChromium.mm",
+]
+
+XPCOM_MANIFESTS += [
+    "components.conf",
+]
+
+FINAL_LIBRARY = "xul"

@@ -1,0 +1,14 @@
+diff --git a/third_party/libwebrtc/modules/desktop_capture/mac/screen_capturer_sck.mm b/third_party/libwebrtc/modules/desktop_capture/mac/screen_capturer_sck.mm
+--- a/third_party/libwebrtc/modules/desktop_capture/mac/screen_capturer_sck.mm
++++ b/third_party/libwebrtc/modules/desktop_capture/mac/screen_capturer_sck.mm
+@@ -24,6 +24,10 @@
+ #include "rtc_base/time_utils.h"
+ #include "sck_picker_handle.h"
+ #include "sdk/objc/helpers/scoped_cftyperef.h"
++
++// Whimsy: Chromium has its own SckHelper; Gecko's gets another name so the
++// two never collide in one process.
++#define SckHelper GeckoSckHelper
+ 
+ namespace webrtc {
+ class ScreenCapturerSck;
