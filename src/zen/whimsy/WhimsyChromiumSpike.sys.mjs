@@ -15,6 +15,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyChromiumEngine: "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs",
   WhimsyChromiumNotifications: "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs",
+  WhimsyChromiumPermissionBubble: "resource:///modules/whimsy/WhimsyChromiumPermissionBubble.sys.mjs",
   WhimsyChromiumPrompts: "resource:///modules/whimsy/WhimsyChromiumPrompts.sys.mjs",
   WhimsyProfiles: "resource:///modules/whimsy/WhimsyProfiles.sys.mjs",
   WhimsyWebKit: "resource:///modules/whimsy/WhimsyWebKit.sys.mjs",
@@ -320,7 +321,19 @@ export const WhimsyChromiumSpike = {
     lazy.WhimsyChromiumPrompts.restoreMediaSessionChoice(tab, choice);
   },
 
-  refreshWindowUI() {},
+  // N3 A: the selected tab's "blocked" chip, and the permission bubble
+  // only over its own tab.
+  refreshWindowUI(win) {
+    const doc = win?.document;
+    if (
+      doc &&
+      (doc.getElementById("whimsy-permission-chip") ||
+        doc.getElementById("whimsy-permission-bubble") ||
+        WhimsyEngineTabs.stateOf(win.gBrowser?.selectedTab)?.permissionChip)
+    ) {
+      lazy.WhimsyChromiumPermissionBubble.render(win);
+    }
+  },
   onGeckoLocationChange() {},
 };
 

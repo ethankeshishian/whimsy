@@ -2614,10 +2614,11 @@ FEATURES = [
     {"id": "chromium-media-firefox", "help_name": "Chromium Media Fallback", "section": "Media",
      "title": "Media fallback for Chromium tabs: when a video or audio needs a format Chromium can't play, such as H.264, AAC, or MP4, the tab switches to Firefox and keeps the page",
      "detect": [("src/zen", r"(?i)zen[-_.]?chromium[-_.]?(codec|media)")]},
-    # W32 Chromium UI (N3): Chromium pages' notifications use Firefox's
-    # prompt, permission list, and alerts.
+    # W32 Chromium UI (N3 A): Chromium pages' notifications ask with
+    # Chromium's own bubble and blocked chip, and use Firefox's permission
+    # list and alerts.
     {"id": "chromium-notifications", "help_name": "Chromium Notifications", "section": "Privacy",
-     "title": "Notifications in Chromium tabs: a site asks with Firefox's own prompt, the answer is shared with Firefox tabs, and notifications show like Firefox's",
+     "title": "Notifications in Chromium tabs: a site asks with Chromium's own bubble, a blocked site shows a chip in the address bar, the answer is shared with Firefox tabs, and notifications show like Firefox's",
      "detect": [("src/zen", r"(?i)zen[-_.]?chromium[-_.]?notif")]},
 ]
 

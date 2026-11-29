@@ -9363,6 +9363,17 @@ whimsy-vpn-chromium-continue = Continue Without VPN
 # H.264, AAC, or MP4), so the tab switched to Firefox by itself.
 whimsy-chromium-media-firefox-toast = Switched to Firefox for this site
 
+# W32 Chromium UI (N3 A): Chromium's own permission bubble, under the
+# address bar's left icon, and the chip the address bar shows when a
+# site's request is blocked.
+# Variables:
+#   $host (String) - the site asking, such as "figma.com"
+whimsy-chromium-permission-asks = { $host } wants to
+whimsy-chromium-permission-notifications = Show notifications
+whimsy-chromium-permission-allow = Allow
+whimsy-chromium-permission-block = Block
+whimsy-chromium-permission-notifications-blocked = Notifications blocked
+
 # W32 Chromium UI (chromium-download-copy): the engine downloads on first
 # use, through Firefox's tab prompt.
 whimsy-chromium-download-title = Download Chromium?

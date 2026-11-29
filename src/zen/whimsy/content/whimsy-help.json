@@ -2733,7 +2733,7 @@
     {
       "id": "chromium-notifications",
       "name": "Chromium Notifications",
-      "text": "Notifications in Chromium tabs: a site asks with Firefox's own prompt, the answer is shared with Firefox tabs, and notifications show like Firefox's",
+      "text": "Notifications in Chromium tabs: a site asks with Chromium's own bubble, a blocked site shows a chip in the address bar, the answer is shared with Firefox tabs, and notifications show like Firefox's",
       "section": "Tabs and spaces",
       "pref": "whimsy.feature.chromium-notifications",
       "pane": null,

@@ -13,9 +13,11 @@
 //   item) runs before anything starts CEF.
 // - C2 (codec switch): media Chromium can't play switches the tab to
 //   Firefox, once per site for the tab, and a toast says so.
-// - N3: Notification in a Chromium page asks with Firefox's prompt, stores
-//   the answer in Firefox's permission list, shows through the alerts
-//   service, and follows changes made elsewhere.
+// - N3 A: Notification in a Chromium page asks with Chromium's own bubble
+//   (Allow and Block; Esc decides nothing), a blocked request shows the
+//   "Notifications blocked" chip, which opens Firefox's site-permission
+//   panel, the answer lives in Firefox's permission list, shows through
+//   the alerts service, and follows changes made elsewhere.
 
 const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
@@ -28,6 +30,9 @@ const { WhimsyChromiumPrompts } = ChromeUtils.importESModule(
 );
 const { WhimsyChromiumNotifications } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyChromiumNotifications.sys.mjs"
+);
+const { WhimsyChromiumPermissionBubble } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyChromiumPermissionBubble.sys.mjs"
 );
 const { WhimsyChromiumEngine } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyChromiumEngine.sys.mjs"
@@ -1094,6 +1099,64 @@ function principalOf(tab) {
   return WhimsyChromiumNotifications.principalFor(tab, gServer.origin);
 }
 
+function bubble() {
+  return document.getElementById(WhimsyChromiumPermissionBubble.BUBBLE_ID);
+}
+
+function chip() {
+  return document.getElementById(WhimsyChromiumPermissionBubble.CHIP_ID);
+}
+
+// The page asks; resolves once the bubble is open.
+async function askInPage(tab) {
+  await evalIn(tab, "window.__result = 'pending'; Notification.requestPermission().then(p => (window.__result = p)); 'asked'");
+  await TestUtils.waitForCondition(() => bubble()?.state == "open", "the permission bubble opens");
+  return bubble();
+}
+
+async function pageResult(tab, want, message) {
+  await TestUtils.waitForCondition(async () => (await evalIn(tab, "String(window.__result)")) == want, message);
+}
+
+function luminance([r, g, b]) {
+  const lin = c => {
+    c /= 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// A colour as drawn over `base` (each painted in turn on a canvas).
+function drawnRGB(value, base) {
+  const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d");
+  for (const fill of [base, value]) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, 1, 1);
+  }
+  return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+}
+
+// Text on a filled element meets WCAG AA, its fill drawn over `under`.
+function assertAA(element, under, what) {
+  const style = getComputedStyle(element);
+  const bg = drawnRGB(style.backgroundColor, under);
+  const fg = drawnRGB(style.color, `rgb(${bg.join(",")})`);
+  const ratio = contrastRatio(fg, bg);
+  Assert.greaterOrEqual(ratio, 4.5, `${what}: ${ratio.toFixed(2)}:1`);
+}
+
+function panelBackground(panel, dark) {
+  const value = getComputedStyle(panel).getPropertyValue("--arrowpanel-background").trim();
+  return `rgb(${drawnRGB(value || (dark ? "#000" : "#fff"), dark ? "#000" : "#fff").join(",")})`;
+}
+
 add_task(async function test_notifications_permission_and_show() {
   if (!requireChromium()) {
     return;
@@ -1116,26 +1179,39 @@ add_task(async function test_notifications_permission_and_show() {
       "the Permissions API agrees"
     );
 
-    // Firefox's own prompt asks.
-    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    await evalIn(tab, "Notification.requestPermission().then(p => (window.__result = p)); 'asked'");
-    await shown;
-    const notification = PopupNotifications.getNotification("web-notifications", tab.linkedBrowser);
-    Assert.ok(notification, "it's Firefox's notification prompt, on this tab");
-    const hidden = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popuphidden");
-    PopupNotifications.panel.firstElementChild.button.click();
-    await hidden;
-    await TestUtils.waitForCondition(
-      async () => (await evalIn(tab, "String(window.__result)")) == "granted",
-      "the page hears Allow"
+    // Chromium's own bubble asks, under the address bar's left icon.
+    const panel = await askInPage(tab);
+    Assert.ok(
+      !PopupNotifications.getNotification("web-notifications", tab.linkedBrowser),
+      "not Firefox's prompt"
     );
-    Assert.equal(await evalIn(tab, "Notification.permission"), "granted", "Notification.permission follows");
+    const anchor = panel.anchorNode;
+    Assert.ok(
+      anchor && ["zen-site-data-icon-button", "identity-icon-box", "urlbar"].includes(anchor.id),
+      `it hangs off the address bar's left icon (${anchor?.id})`
+    );
     Assert.equal(
-      SitePermissions.getForPrincipal(principal, "desktop-notification").state,
-      SitePermissions.ALLOW,
-      "the answer is in Firefox's permission list"
+      await textOf(panel.querySelector(".whimsy-surface-title")),
+      `${new URL(gServer.origin).host} wants to`,
+      "its header names the site"
     );
-
+    Assert.ok(panel.querySelector(".whimsy-surface-close"), "with a close button");
+    Assert.equal(await textOf(panel.querySelector(".whimsy-permission-bubble-label")), "Show notifications", "its row");
+    Assert.equal(
+      panel.querySelector(".whimsy-permission-bubble-icon").getAttribute("src"),
+      "chrome://browser/skin/notification-icons/desktop-notification.svg",
+      "with the bell"
+    );
+    const buttons = [...panel.querySelectorAll(".whimsy-permission-bubble-button")];
+    Assert.deepEqual(
+      await Promise.all(buttons.map(b => textOf(b))),
+      ["Allow", "Block"],
+      "Allow, then Block"
+    );
+    const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+    EventUtils.synthesizeMouseAtCenter(buttons[0], {});
+    await hidden;
+    await pageResult(tab, "granted", "the page hears Allow");
     // A notification shows through Firefox's alerts.
     await evalIn(
       tab,
@@ -1220,19 +1296,171 @@ add_task(async function test_notifications_need_a_click_to_ask() {
     ],
   });
   const tab = await openChromiumTab();
+  const principal = principalOf(tab);
   try {
     const result = await evalIn(tab, "Notification.requestPermission()");
     Assert.equal(result, "default", "without a click the page isn't asked for");
+    Assert.ok(!bubble(), "and no bubble opens over it");
     Assert.ok(
       !PopupNotifications.panel.state || PopupNotifications.panel.state == "closed",
-      "and no prompt opens over it"
+      "nor Firefox's prompt"
     );
-    const anchor = document.getElementById("web-notifications-notification-icon");
     await TestUtils.waitForCondition(
-      () => anchor && BrowserTestUtils.isVisible(anchor),
-      "Firefox's crossed-out bell shows in the address bar instead"
+      () => chip() && BrowserTestUtils.isVisible(chip()),
+      "the \"Notifications blocked\" chip shows in the address bar instead"
     );
+    Assert.equal(
+      await textOf(chip().querySelector(".whimsy-permission-chip-label")),
+      "Notifications blocked",
+      "with its words"
+    );
+
+    // Nothing is in the list yet: a click on the chip asks in the bubble,
+    // and Allow reaches the page.
+    const shown = TestUtils.waitForCondition(() => bubble()?.state == "open", "the chip's click asks");
+    EventUtils.synthesizeMouseAtCenter(chip(), {});
+    await shown;
+    const hidden = BrowserTestUtils.waitForEvent(bubble(), "popuphidden");
+    EventUtils.synthesizeMouseAtCenter(bubble().querySelector(".whimsy-permission-bubble-button"), {});
+    await hidden;
+    Assert.equal(
+      SitePermissions.getForPrincipal(principal, "desktop-notification").state,
+      SitePermissions.ALLOW,
+      "Allow is stored"
+    );
+    await TestUtils.waitForCondition(
+      async () => (await evalIn(tab, "Notification.permission")) == "granted",
+      "and the page hears it"
+    );
+    await TestUtils.waitForCondition(() => !chip(), "the chip goes once the site is allowed");
   } finally {
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
+    await SpecialPowers.popPrefEnv();
+    await removeTab(tab);
+  }
+});
+
+add_task(async function test_notifications_bubble_block_dismiss_and_chip() {
+  if (!requireChromium()) {
+    return;
+  }
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.webnotifications.requireuserinteraction", false]],
+  });
+  const tab = await openChromiumTab();
+  const principal = principalOf(tab);
+  const stored = () => SitePermissions.getForPrincipal(principal, "desktop-notification").state;
+  try {
+    // Esc decides nothing.
+    let panel = await askInPage(tab);
+    let hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+    EventUtils.synthesizeKey("KEY_Escape", {});
+    await hidden;
+    await pageResult(tab, "default", "Esc: the page hears default");
+    Assert.equal(stored(), SitePermissions.UNKNOWN, "and nothing is stored");
+    Assert.ok(!chip(), "nor does a chip show");
+
+    // The close button decides nothing either.
+    panel = await askInPage(tab);
+    hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+    EventUtils.synthesizeMouseAtCenter(panel.querySelector(".whimsy-surface-close"), {});
+    await hidden;
+    await pageResult(tab, "default", "the close button: default");
+    Assert.equal(stored(), SitePermissions.UNKNOWN, "still nothing stored");
+
+    // Both buttons and the chip meet AA, light and dark.
+    panel = await askInPage(tab);
+    for (const dark of [false, true]) {
+      await whimsySetScheme(dark);
+      try {
+        const under = panelBackground(panel, dark);
+        for (const button of panel.querySelectorAll(".whimsy-permission-bubble-button")) {
+          assertAA(button, under, `${dark ? "dark" : "light"} ${button.id}`);
+        }
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
+    }
+
+    // Block is stored, the page hears it, and the chip shows.
+    hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+    EventUtils.synthesizeMouseAtCenter(panel.querySelector(`#${WhimsyChromiumPermissionBubble.BUBBLE_ID}-block`), {});
+    await hidden;
+    await pageResult(tab, "denied", "the page hears Block");
+    Assert.equal(stored(), SitePermissions.BLOCK, "Block is in Firefox's permission list");
+    await TestUtils.waitForCondition(() => chip() && BrowserTestUtils.isVisible(chip()), "the chip shows");
+    const label = chip().querySelector(".whimsy-permission-chip-label");
+    Assert.equal(await textOf(label), "Notifications blocked", "with its words");
+    Assert.equal(
+      chip().querySelector(".whimsy-permission-chip-icon").getAttribute("src"),
+      "chrome://browser/skin/notification-icons/desktop-notification-blocked.svg",
+      "and the crossed-out bell"
+    );
+    Assert.ok(!chip().hasAttribute("shrunk"), "its words show first");
+    for (const dark of [false, true]) {
+      await whimsySetScheme(dark);
+      try {
+        const urlbar = document.getElementById("urlbar-background") ?? gURLBar;
+        const base = drawnRGB(getComputedStyle(urlbar).backgroundColor, dark ? "#000" : "#fff");
+        assertAA(chip(), `rgb(${base.join(",")})`, `${dark ? "dark" : "light"} chip`);
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
+    }
+
+    // Like Chrome's, it shrinks to the bell (the timer's end, run now).
+    const state = WhimsyEngineTabs.stateOf(tab);
+    WhimsyChromiumPermissionBubble.shrinkChip(state);
+    Assert.ok(chip().hasAttribute("shrunk"), "then shrinks to the bell");
+    await TestUtils.waitForCondition(
+      () => label.getBoundingClientRect().width < 1,
+      "its words fold away"
+    );
+    Assert.ok(BrowserTestUtils.isVisible(chip()), "the bell stays");
+
+    // A blocked site asked again: denied at once, no bubble.
+    await evalIn(tab, "window.__result = 'pending'; Notification.requestPermission().then(p => (window.__result = p)); 'asked'");
+    await pageResult(tab, "denied", "a blocked site is told at once");
+    Assert.ok(!bubble(), "without a bubble");
+    Assert.ok(!chip().hasAttribute("shrunk"), "and the chip says so again");
+    WhimsyChromiumPermissionBubble.shrinkChip(state);
+
+    // A click opens Firefox's own site-permission panel, for this site.
+    const popupShown = BrowserTestUtils.waitForEvent(window, "popupshown", true, e => e.target.id == "permission-popup");
+    EventUtils.synthesizeMouseAtCenter(chip(), {});
+    await popupShown;
+    const popup = document.getElementById("permission-popup");
+    Assert.ok(
+      popup.querySelector("[id^='permission-popup-desktop-notification']") ||
+        [...popup.querySelectorAll(".permission-popup-permission-label")].some(l => /notification/i.test(l.textContent)),
+      "the panel lists the site's notifications permission"
+    );
+    Assert.equal(
+      tab.linkedBrowser.contentPrincipal.origin,
+      principal.origin,
+      "for the Chromium page's site"
+    );
+    const popupHidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+    popup.hidePopup();
+    await popupHidden;
+    Assert.notEqual(
+      tab.linkedBrowser.contentPrincipal.origin,
+      principal.origin,
+      "the parked page's own principal comes back"
+    );
+
+    // Firefox tabs are unchanged: no chip there.
+    const firefoxTab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "about:blank");
+    Assert.ok(!chip(), "a Firefox tab shows no chip");
+    BrowserTestUtils.removeTab(firefoxTab);
+    await TestUtils.waitForCondition(() => gBrowser.selectedTab == tab, "back on the Chromium tab");
+    await TestUtils.waitForCondition(() => chip()?.hasAttribute("shrunk"), "its chip, still shrunk, comes back");
+
+    // A new page drops it.
+    svc().loadURL(state.id, gServer.url("/two"));
+    await TestUtils.waitForCondition(() => !chip(), "a new page drops the chip");
+  } finally {
+    SitePermissions.removeFromPrincipal(principal, "desktop-notification");
     await SpecialPowers.popPrefEnv();
     await removeTab(tab);
   }
