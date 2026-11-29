@@ -123,6 +123,8 @@ const WHIMSY_SHARED_LEAK_PREFS = [
   "whimsy.profiles.extensions",
   "whimsy.useragent.sites",
   "whimsy.webkit.sites",
+  "whimsy.chromium.sites",
+  "whimsy.chromium.remove-pending",
   "whimsy.webkit.datastores",
   "whimsy.stats.zapped",
   "screenshots.browser.component.last-screenshot-method",

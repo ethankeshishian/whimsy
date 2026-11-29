@@ -8,6 +8,10 @@
 // W32: what any engine's tabs share lives in WhimsyEngineTabs; this module
 // keeps WebKit's own parts (its service, data stores, site rules, cookies,
 // and UI) and still exports everything it did.
+// W32 Chromium entry points: the engine UI (the address-bar pill, the
+// Engine rows, the ⌘K verbs, and the site rules) covers Chromium tabs too,
+// so every engine is chosen in the same places. One site has one engine:
+// whimsy.webkit.sites and whimsy.chromium.sites never share a host.
 
 import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs";
 
@@ -16,6 +20,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PanelMultiView: "moz-src:///browser/components/customizableui/PanelMultiView.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   ReaderMode: "moz-src:///toolkit/components/reader/ReaderMode.sys.mjs",
+  WhimsyChromiumPrompts: "resource:///modules/whimsy/WhimsyChromiumPrompts.sys.mjs",
+  WhimsyChromiumSpike: "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
   WhimsyPanels: "resource:///modules/whimsy/WhimsyPanels.sys.mjs",
   WhimsyPrivate: "resource:///modules/whimsy/WhimsyPrivate.sys.mjs",
@@ -29,8 +35,15 @@ ChromeUtils.defineESModuleGetters(lazy, {
 const FEATURE_PREF = "whimsy.feature.webkit-tabs";
 const SITES_PREF = "whimsy.webkit.sites";
 const DATASTORES_PREF = "whimsy.webkit.datastores";
+// W32 Chromium entry points (U22, U23).
+const CHROMIUM_FEATURE_PREF = "whimsy.feature.chromium-tabs";
+const CHROMIUM_SITES_PREF = "whimsy.chromium.sites";
+// Engines a site rule can pick, each with its own list in the same format.
+const RULE_ENGINES = ["webkit", "chromium"];
+const RULE_PREFS = { webkit: SITES_PREF, chromium: CHROMIUM_SITES_PREF };
 
-const PILL_ID = "whimsy-webkit-pill";
+// U6: one pill for every engine; Firefox tabs show none.
+const PILL_ID = "whimsy-engine-pill";
 const EXT_PANEL_ID = "unified-extensions-panel";
 const EXT_SECTION_ID = "whimsy-webkit-extensions-engine-section";
 const SITE_PANEL_ID = "zen-unified-site-data-panel";
@@ -123,6 +136,16 @@ export const WhimsyWebKit = {
     return !!win && this.available(win) && !this.isTabPrivate(tab);
   },
 
+  // W32: whether the window offers any engine besides Firefox (the puzzle
+  // button's Engine section).
+  engineUIAvailable(win) {
+    if (this.available(win)) {
+      return true;
+    }
+    const tab = win?.gBrowser?.selectedTab;
+    return this.chromiumOfferedForTab(tab) || this.isChromiumTab(tab);
+  },
+
   isWebKitTab(tab) {
     return this.stateOf(tab)?.engine == "webkit";
   },
@@ -175,12 +198,14 @@ export const WhimsyWebKit = {
   },
 
   // -------------------------------------------------------------------------
-  // Engine choice model: whimsy.webkit.sites (JSON list of host patterns, per
-  // profile) and per-tab override.
+  // Engine choice model: whimsy.webkit.sites and whimsy.chromium.sites (JSON
+  // lists of host patterns, per profile) and per-tab override.
 
-  _readSitesPref() {
+  _readSitesPref(engine = "webkit") {
     try {
-      const raw = Services.prefs.getStringPref(SITES_PREF, "[]").trim();
+      const raw = Services.prefs
+        .getStringPref(RULE_PREFS[engine] ?? SITES_PREF, "[]")
+        .trim();
       if (!raw) {
         return [];
       }
@@ -198,8 +223,8 @@ export const WhimsyWebKit = {
       .replace(/\/.*$/, "");
   },
 
-  getSites(userContextId = 0) {
-    const parsed = this._readSitesPref();
+  getSites(userContextId = 0, engine = "webkit") {
+    const parsed = this._readSitesPref(engine);
     const key = this.profileKeyOf(userContextId);
     let list = [];
     if (Array.isArray(parsed)) {
@@ -224,7 +249,8 @@ export const WhimsyWebKit = {
     return out;
   },
 
-  setSites(sites, userContextId = 0) {
+  setSites(sites, userContextId = 0, engine = "webkit") {
+    const pref = RULE_PREFS[engine] ?? SITES_PREF;
     const clean = [];
     for (const item of sites ?? []) {
       const norm = this.normalizePattern(item);
@@ -232,13 +258,13 @@ export const WhimsyWebKit = {
         clean.push(norm);
       }
     }
-    const parsed = this._readSitesPref();
+    const parsed = this._readSitesPref(engine);
     const key = this.profileKeyOf(userContextId);
     if (
       userContextId == 0 &&
       (Array.isArray(parsed) || !parsed || typeof parsed != "object")
     ) {
-      Services.prefs.setStringPref(SITES_PREF, JSON.stringify(clean));
+      Services.prefs.setStringPref(pref, JSON.stringify(clean));
       return clean;
     }
     const map =
@@ -246,7 +272,7 @@ export const WhimsyWebKit = {
         ? { ...parsed }
         : { [this.profileKeyOf(0)]: Array.isArray(parsed) ? parsed : [] };
     map[key] = clean;
-    Services.prefs.setStringPref(SITES_PREF, JSON.stringify(map));
+    Services.prefs.setStringPref(pref, JSON.stringify(map));
     return clean;
   },
 
@@ -266,38 +292,154 @@ export const WhimsyWebKit = {
     return false;
   },
 
-  isSiteInWebKit(host, userContextId = 0) {
+  isSiteIn(host, userContextId = 0, engine = "webkit") {
     if (!host) {
       return false;
     }
-    return this.getSites(userContextId).some(pattern =>
+    return this.getSites(userContextId, engine).some(pattern =>
       this.matchesHostPattern(host, pattern)
     );
   },
 
-  addSite(host, userContextId = 0) {
+  isSiteInWebKit(host, userContextId = 0) {
+    return this.isSiteIn(host, userContextId, "webkit");
+  },
+
+  // The engine a site's rule picks ("webkit" or "chromium"), or null.
+  siteEngine(host, userContextId = 0) {
+    return (
+      RULE_ENGINES.find(engine => this.isSiteIn(host, userContextId, engine)) ??
+      null
+    );
+  },
+
+  // Adding a site to one engine's list takes it out of the other's, so a
+  // site has one engine ("Always Open in Chromium" on a WebKit site swaps).
+  addSite(host, userContextId = 0, engine = "webkit") {
     const norm = this.normalizePattern(host);
-    if (!norm) {
+    if (!norm || !RULE_PREFS[engine]) {
       return false;
     }
-    const sites = this.getSites(userContextId);
+    for (const other of RULE_ENGINES) {
+      if (other != engine) {
+        this.removeSite(norm, userContextId, other);
+      }
+    }
+    const sites = this.getSites(userContextId, engine);
     if (!sites.includes(norm)) {
       sites.push(norm);
-      this.setSites(sites, userContextId);
+      this.setSites(sites, userContextId, engine);
     }
     return true;
   },
 
-  removeSite(host, userContextId = 0) {
+  removeSite(host, userContextId = 0, engine = "webkit") {
     const norm = this.normalizePattern(host);
-    if (!norm) {
+    if (!norm || !RULE_PREFS[engine]) {
       return false;
     }
-    const sites = this.getSites(userContextId).filter(
+    const before = this.getSites(userContextId, engine);
+    const sites = before.filter(
       pattern => pattern != norm && !this.matchesHostPattern(norm, pattern)
     );
-    this.setSites(sites, userContextId);
+    if (sites.length != before.length) {
+      this.setSites(sites, userContextId, engine);
+    }
     return true;
+  },
+
+  // No rule for the site: it uses Firefox.
+  clearSite(host, userContextId = 0) {
+    for (const engine of RULE_ENGINES) {
+      this.removeSite(host, userContextId, engine);
+    }
+  },
+
+  // U23 Engines for Sites (Settings): every profile's rules as one list.
+  // An engine's pref is a list (the Default profile's) or a map of profile
+  // key to list; _ruleLists reads both as a map and _writeRuleLists keeps
+  // the list form while only the Default profile has rules.
+  _ruleLists(engine) {
+    const parsed = this._readSitesPref(engine);
+    if (Array.isArray(parsed)) {
+      return { [this.profileKeyOf(0)]: parsed };
+    }
+    const lists = {};
+    if (parsed && typeof parsed == "object") {
+      for (const [key, list] of Object.entries(parsed)) {
+        if (Array.isArray(list)) {
+          lists[key] = list;
+        }
+      }
+    }
+    return lists;
+  },
+
+  _writeRuleLists(engine, lists) {
+    const keys = Object.keys(lists);
+    const value =
+      !keys.length || (keys.length == 1 && keys[0] == this.profileKeyOf(0))
+        ? lists[keys[0]] ?? []
+        : lists;
+    Services.prefs.setStringPref(RULE_PREFS[engine], JSON.stringify(value));
+  },
+
+  // [{ host, engine }], each host once, in the order the rules were added
+  // (WebKit's first).
+  listSiteRules() {
+    const rules = [];
+    const seen = new Set();
+    for (const engine of RULE_ENGINES) {
+      for (const list of Object.values(this._ruleLists(engine))) {
+        for (const item of list) {
+          const host = this.normalizePattern(item);
+          if (host && !seen.has(host)) {
+            seen.add(host);
+            rules.push({ host, engine });
+          }
+        }
+      }
+    }
+    return rules;
+  },
+
+  // Moves a host's rule, in every profile that has one, to `engine`
+  // ("webkit" or "chromium"), or removes it (null).
+  setSiteRuleEverywhere(host, engine) {
+    const norm = this.normalizePattern(host);
+    if (!norm || (engine && !RULE_PREFS[engine])) {
+      return;
+    }
+    const keys = new Set();
+    for (const from of RULE_ENGINES) {
+      if (from == engine) {
+        continue;
+      }
+      const lists = this._ruleLists(from);
+      let changed = false;
+      for (const [key, list] of Object.entries(lists)) {
+        const kept = list.filter(item => this.normalizePattern(item) != norm);
+        if (kept.length != list.length) {
+          lists[key] = kept;
+          keys.add(key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this._writeRuleLists(from, lists);
+      }
+    }
+    if (!engine || !keys.size) {
+      return;
+    }
+    const lists = this._ruleLists(engine);
+    for (const key of keys) {
+      const list = lists[key] ?? [];
+      if (!list.some(item => this.normalizePattern(item) == norm)) {
+        lists[key] = [...list, norm];
+      }
+    }
+    this._writeRuleLists(engine, lists);
   },
 
   currentURIOf(tab) {
@@ -334,32 +476,130 @@ export const WhimsyWebKit = {
   // -------------------------------------------------------------------------
   // Switching a tab between Firefox (Gecko) and WebKit in place.
 
+  // W32: the engine a tab uses now: "firefox", "webkit", or "chromium".
+  engineOf(tab) {
+    return this.stateOf(tab)?.engine ?? "firefox";
+  },
+
+  isChromiumTab(tab) {
+    return this.stateOf(tab)?.engine == "chromium";
+  },
+
+  get chromiumEnabled() {
+    return Services.prefs.getBoolPref(CHROMIUM_FEATURE_PREF, true);
+  },
+
+  // Whether this tab can be offered Chromium (the ⌘K verbs, the Engine
+  // segment): the switch on, a tab that isn't private, and an engine that
+  // runs or can be downloaded.
+  chromiumOfferedForTab(tab) {
+    if (!tab || !this.chromiumEnabled) {
+      return false;
+    }
+    const win = tab.ownerDocument?.defaultView;
+    if (!win || this.isWindowPrivate(win) || win._whimsyQuickWindow) {
+      return false;
+    }
+    if (this.isTabPrivate(tab)) {
+      return false;
+    }
+    return lazy.WhimsyChromiumSpike.offeredForWindow(win);
+  },
+
+  // Whether a tab may switch to `engine` from where it is.
+  canUseEngine(tab, engine) {
+    if (engine == "webkit") {
+      return this.availableForTab(tab);
+    }
+    if (engine == "chromium") {
+      return this.chromiumOfferedForTab(tab);
+    }
+    if (engine == "firefox") {
+      return (
+        this.engineOf(tab) != "firefox" ||
+        this.availableForTab(tab) ||
+        this.chromiumOfferedForTab(tab)
+      );
+    }
+    return false;
+  },
+
+  // U19, U20: Chromium's first use downloads it (Firefox's tab prompt asks
+  // first). Asked before anything changes, so Cancel leaves the tab's
+  // engine and the site's rule as they were.
+  async _readyForChromium(tab) {
+    if (this.isChromiumTab(tab)) {
+      return true;
+    }
+    return !!(await lazy.WhimsyChromiumPrompts.ensureEngine(tab));
+  },
+
   async setTabEngine(tab, engine, { persistSite = null, waitForLoad = true } = {}) {
-    if (!tab || !this.availableForTab(tab)) {
+    // Any engine other than WebKit or Chromium is Firefox ("gecko" too).
+    if (engine != "webkit" && engine != "chromium") {
+      engine = "firefox";
+    }
+    if (!tab || !this.canUseEngine(tab, engine)) {
+      return false;
+    }
+    if (engine == "chromium" && !(await this._readyForChromium(tab))) {
       return false;
     }
     const host = this.currentHostOf(tab);
     const userContextId = tab.userContextId || 0;
     if (persistSite === true && host) {
-      this.addSite(host, userContextId);
+      if (engine == "firefox") {
+        this.clearSite(host, userContextId);
+      } else {
+        this.addSite(host, userContextId, engine);
+      }
     } else if (persistSite === false && host) {
-      this.removeSite(host, userContextId);
+      this.removeSite(host, userContextId, engine == "chromium" ? "chromium" : "webkit");
     }
 
-    if (engine == "webkit") {
-      tab._whimsyWebKitOverride = "webkit";
-      tab._whimsyWebKitOverrideHost = host;
-      WhimsyEngineTabs.saveEngineChoice(tab);
-      return this.switchTab(tab, "webkit", { waitForLoad });
-    }
-    tab._whimsyWebKitOverride = "firefox";
+    tab._whimsyWebKitOverride = engine;
     tab._whimsyWebKitOverrideHost = host;
     WhimsyEngineTabs.saveEngineChoice(tab);
-    return this.switchTab(tab, "firefox", { waitForLoad });
+    return this._moveTab(tab, engine, { waitForLoad });
   },
 
-  async setAlwaysUseForTab(tab, alwaysUse) {
-    if (!tab || !this.availableForTab(tab)) {
+  // Puts the tab in `engine`. A tab uses one engine at a time, so WebKit
+  // and Chromium switch through Firefox: the engine it leaves loads the
+  // page in Gecko, and the tab's override (set by the caller) has the
+  // other engine's onGeckoLocationChange take it from there.
+  async _moveTab(tab, engine, { waitForLoad = true } = {}) {
+    const current = this.engineOf(tab);
+    const win = tab.ownerDocument?.defaultView;
+    if (current == engine && engine != "webkit") {
+      this.refreshUI(win);
+      return true;
+    }
+    if (current == "chromium") {
+      return lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", {
+        keepOverride: true,
+      });
+    }
+    if (engine == "chromium") {
+      if (current == "webkit") {
+        return this.switchTab(tab, "firefox", { waitForLoad: false });
+      }
+      return lazy.WhimsyChromiumSpike.switchTab(tab, "chromium", { waitForLoad });
+    }
+    return this.switchTab(tab, engine, { waitForLoad });
+  },
+
+  // "Always use for this site" (U10) and the ⌘K "Always Open … in" verbs.
+  // `engine` is the rule's engine; it defaults to the tab's own (WebKit for
+  // a Firefox tab, as before Chromium).
+  async setAlwaysUseForTab(tab, alwaysUse, engine = null) {
+    if (!tab) {
+      return false;
+    }
+    engine ??= this.isChromiumTab(tab) ? "chromium" : "webkit";
+    if (alwaysUse && !this.canUseEngine(tab, engine)) {
+      return false;
+    }
+    if (!alwaysUse && !this.canUseEngine(tab, "firefox")) {
       return false;
     }
     const host = this.currentHostOf(tab);
@@ -367,28 +607,56 @@ export const WhimsyWebKit = {
       return false;
     }
     const userContextId = tab.userContextId || 0;
+    const current = this.engineOf(tab);
     if (alwaysUse) {
-      this.addSite(host, userContextId);
-      tab._whimsyWebKitOverride = "webkit";
+      if (engine == "chromium" && !(await this._readyForChromium(tab))) {
+        return false;
+      }
+      this.addSite(host, userContextId, engine);
+      tab._whimsyWebKitOverride = engine;
       tab._whimsyWebKitOverrideHost = host;
       WhimsyEngineTabs.saveEngineChoice(tab);
-      if (!this.isWebKitTab(tab)) {
-        await this.switchTab(tab, "webkit");
+      if (current != engine) {
+        await this._moveTab(tab, engine);
       } else {
         this.refreshUI(tab.ownerDocument?.defaultView);
       }
       return true;
     }
-    this.removeSite(host, userContextId);
+    this.removeSite(host, userContextId, engine);
     tab._whimsyWebKitOverride = null;
     tab._whimsyWebKitOverrideHost = null;
     WhimsyEngineTabs.saveEngineChoice(tab);
-    if (this.isWebKitTab(tab)) {
-      await this.switchTab(tab, "firefox");
+    if (current == engine) {
+      await this._moveTab(tab, "firefox");
     } else {
       this.refreshUI(tab.ownerDocument?.defaultView);
     }
     return true;
+  },
+
+  // U10: a Firefox tab's "Always use for this site" turned on: the site's
+  // WebKit or Chromium rule goes, so it opens in Firefox like every other.
+  useFirefoxForSite(tab) {
+    const host = this.currentHostOf(tab);
+    if (!host) {
+      return false;
+    }
+    this.clearSite(host, tab.userContextId || 0);
+    this.refreshUI(tab.ownerDocument?.defaultView);
+    return true;
+  },
+
+  // A tab's override that was for another site goes (the tab navigated).
+  clearStaleOverride(tab, host) {
+    if (
+      tab._whimsyWebKitOverrideHost &&
+      tab._whimsyWebKitOverrideHost != host
+    ) {
+      tab._whimsyWebKitOverride = null;
+      tab._whimsyWebKitOverrideHost = null;
+      WhimsyEngineTabs.saveEngineChoice(tab);
+    }
   },
 
   async switchTab(tab, engine, { url = null, waitForLoad = true } = {}) {
@@ -563,26 +831,18 @@ export const WhimsyWebKit = {
     // (whimsy-navigation.css:351-385).
     pill = doc.createXULElement("hbox");
     pill.id = PILL_ID;
-    pill.className = "urlbar-page-action whimsy-webkit-pill";
+    pill.className = "urlbar-page-action whimsy-engine-pill";
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("align", "center");
     pill.hidden = true;
-    doc.l10n.setAttributes(pill, "whimsy-webkit-pill");
 
-    // The engine icons live in WhimsyEngineTabs (WebKit's compass, Firefox's
-    // fox), so every engine pill draws its engine the same way.
-    const svg = WhimsyEngineTabs.engineIcon(
-      doc,
-      "webkit",
-      "whimsy-webkit-pill-icon"
-    );
-
+    // U6: one pill for every engine. updatePill gives it the engine's icon
+    // (WhimsyEngineTabs' ENGINE_ICONS, so every engine pill draws its
+    // engine the same way) and name.
     const label = doc.createXULElement("label");
-    label.className = "whimsy-webkit-pill-label";
-    doc.l10n.setAttributes(label, "whimsy-webkit-pill-label");
-
-    pill.append(svg, label);
+    label.className = "whimsy-engine-pill-label";
+    pill.append(label);
 
     const openEnginePanel = event => {
       event.stopPropagation();
@@ -605,6 +865,19 @@ export const WhimsyWebKit = {
     return pill;
   },
 
+  // The selected tab's engine for the pill: WebKit or Chromium, or null
+  // (Firefox tabs show none).
+  _pillEngine(tab) {
+    const engine = this.engineOf(tab);
+    if (engine == "webkit" && this.availableForTab(tab)) {
+      return "webkit";
+    }
+    if (engine == "chromium" && this.chromiumEnabled) {
+      return "chromium";
+    }
+    return null;
+  },
+
   updatePill(win) {
     if (!win || win.closed) {
       return;
@@ -613,22 +886,47 @@ export const WhimsyWebKit = {
     if (!pill) {
       return;
     }
-    const tab = win.gBrowser?.selectedTab;
-    const show = this.availableForTab(tab) && this.isWebKitTab(tab);
-    pill.hidden = !show;
+    const engine = this._pillEngine(win.gBrowser?.selectedTab);
+    pill.hidden = !engine;
+    if (!engine || pill.getAttribute("engine") == engine) {
+      return;
+    }
+    const doc = win.document;
+    pill.setAttribute("engine", engine);
+    doc.l10n.setAttributes(pill, `whimsy-${engine}-pill`);
+    pill.querySelector(".whimsy-engine-pill-icon")?.remove();
+    const svg = WhimsyEngineTabs.engineIcon(doc, engine, "whimsy-engine-pill-icon");
+    const label = pill.querySelector(".whimsy-engine-pill-label");
+    if (svg) {
+      pill.insertBefore(svg, label);
+    }
+    doc.l10n.setAttributes(label, `whimsy-${engine}-pill-label`);
   },
 
   /**
-   * Builds the WhimsySurface Engine rows ("Engine: Firefox | WebKit" segmented
-   * control, "Always use for this site" switch, and the WebKit feature note
-   * when WebKit is active). Reuses WhimsySurface.row
-   * (WhimsySurface.sys.mjs:391-452), WhimsySurface.seg
-   * (WhimsySurface.sys.mjs:750-818), and WhimsySurface.switch
-   * (WhimsySurface.sys.mjs:684-725).
+   * Builds the WhimsySurface Engine rows ("Engine: Firefox | WebKit |
+   * Chromium" segmented control, "Always use for this site" switch, and the
+   * engine's feature note in a WebKit or Chromium tab). Reuses
+   * WhimsySurface.row (WhimsySurface.sys.mjs:677), WhimsySurface.seg
+   * (WhimsySurface.sys.mjs:750), and WhimsySurface.switch
+   * (WhimsySurface.sys.mjs:821).
    */
   buildEngineRows(win, { idPrefix = "whimsy-site-settings" } = {}) {
     const tab = win?.gBrowser?.selectedTab;
-    if (!tab || !this.availableForTab(tab)) {
+    if (!tab) {
+      return null;
+    }
+    const engine = this.engineOf(tab);
+    // U8: Chromium is the third segment, last; each shows while its engine
+    // can be used here (or the tab uses it).
+    const engines = ["firefox"];
+    if (this.availableForTab(tab) || engine == "webkit") {
+      engines.push("webkit");
+    }
+    if (this.chromiumOfferedForTab(tab) || engine == "chromium") {
+      engines.push("chromium");
+    }
+    if (engines.length < 2) {
       return null;
     }
     const host = this.currentHostOf(tab);
@@ -637,24 +935,29 @@ export const WhimsyWebKit = {
     }
     const doc = win.document;
     const userContextId = tab.userContextId || 0;
-    const isWebKit = this.isWebKitTab(tab);
-    const alwaysUse = this.isSiteInWebKit(host, userContextId);
+    const isWebKit = engine == "webkit";
+    const rule = this.siteEngine(host, userContextId);
 
     const engineLabelId = `${idPrefix}-engine-label`;
     // seg() returns { group, select }: the group is the element.
     const { group: seg, select } = lazy.WhimsySurface.seg(doc, {
       name: `${idPrefix}-engine`,
-      options: [
-        { value: "firefox", l10nId: "whimsy-webkit-engine-firefox" },
-        { value: "webkit", l10nId: "whimsy-webkit-engine-webkit" },
-      ],
+      options: engines.map(value => ({
+        value,
+        l10nId: `whimsy-webkit-engine-${value}`,
+      })),
       onPick: value => {
-        this.setTabEngine(tab, value);
+        this.setTabEngine(tab, value).then(switched => {
+          // Cancel (Chromium's download) leaves the tab where it was.
+          if (!switched) {
+            this.refreshUI(win);
+          }
+        });
       },
     });
     seg.id = `${idPrefix}-engine-seg`;
     seg.setAttribute("aria-labelledby", engineLabelId);
-    select(isWebKit ? "webkit" : "firefox");
+    select(engine);
 
     const { row: engineRow, label: engineLabel } = lazy.WhimsySurface.row(doc, {
       l10nId: "whimsy-webkit-engine-label",
@@ -666,16 +969,40 @@ export const WhimsyWebKit = {
       "whimsy-site-settings-engine"
     );
     engineRow.setAttribute("whimsy-site-setting", "engine");
-    engineRow.setAttribute("state", isWebKit ? "allow" : "block");
+    engineRow.setAttribute("state", engine == "firefox" ? "block" : "allow");
     doc.l10n.setAttributes(engineRow, "whimsy-webkit-engine-tooltip");
 
+    // U10: the switch follows the engine picked above. In a Firefox tab it
+    // is on (and locked) while the site has no rule, and turning it on
+    // clears a WebKit or Chromium rule.
+    let alwaysUse = false;
+    let checked = false;
+    let locked = false;
+    const tooltip = `whimsy-${engine}-always-use-tooltip`;
+    if (engine == "firefox") {
+      checked = !rule;
+      locked = !rule;
+    } else {
+      alwaysUse = checked = rule == engine;
+    }
     const alwaysLabelId = `${idPrefix}-engine-always-label`;
     const toggle = lazy.WhimsySurface.switch(doc, {
       id: `${idPrefix}-engine-always-switch`,
-      checked: alwaysUse,
+      checked,
+      disabled: locked,
       labelledBy: alwaysLabelId,
-      onChange: checked => {
-        this.setAlwaysUseForTab(tab, checked);
+      onChange: on => {
+        if (engine == "firefox") {
+          if (on) {
+            this.useFirefoxForSite(tab);
+          }
+          return;
+        }
+        this.setAlwaysUseForTab(tab, on, engine).then(done => {
+          if (!done) {
+            this.refreshUI(win);
+          }
+        });
       },
     });
     const { row: alwaysRow, label: alwaysLabel } = lazy.WhimsySurface.row(doc, {
@@ -688,17 +1015,28 @@ export const WhimsyWebKit = {
       "whimsy-site-settings-engine-always"
     );
     alwaysRow.setAttribute("whimsy-site-setting", "engine-always");
-    alwaysRow.setAttribute("state", alwaysUse ? "allow" : "block");
-    doc.l10n.setAttributes(alwaysRow, "whimsy-webkit-always-use-tooltip");
+    alwaysRow.setAttribute("state", checked ? "allow" : "block");
+    if (locked) {
+      // whimsy-webkit-other-sites-firefox is a sentence (Settings shows
+      // it too), so the row takes it as its tooltip text.
+      doc.l10n
+        .formatValue("whimsy-webkit-other-sites-firefox")
+        .then(text => alwaysRow.setAttribute("tooltiptext", text))
+        .catch(console.error);
+    } else {
+      doc.l10n.setAttributes(alwaysRow, tooltip);
+    }
 
+    // U11: the engine's note, only in its tabs.
     let note = null;
-    if (isWebKit) {
+    if (engine != "firefox") {
       note = doc.createElementNS(HTML_NS, "p");
       note.className = "whimsy-webkit-engine-note";
-      doc.l10n.setAttributes(note, "whimsy-webkit-engine-note");
+      doc.l10n.setAttributes(note, `whimsy-${engine}-engine-note`);
     }
 
     return {
+      engine,
       isWebKit,
       alwaysUse,
       host,
@@ -721,14 +1059,15 @@ export const WhimsyWebKit = {
     if (!item) {
       return;
     }
-    const tab = win.gBrowser?.selectedTab;
-    const isWebKit = this.availableForTab(tab) && this.isWebKitTab(tab);
-    item.toggleAttribute("whimsy-webkit-off", isWebKit);
+    // U12: "Off in WebKit" or "Off in Chromium", dimmed.
+    const engine = this._pillEngine(win.gBrowser?.selectedTab);
+    item.toggleAttribute("whimsy-webkit-off", engine == "webkit");
+    item.toggleAttribute("whimsy-chromium-off", engine == "chromium");
     const stateLabel = item.querySelector(
       ".zen-permission-popup-permission-state-label"
     );
-    if (stateLabel && isWebKit) {
-      doc.l10n.setAttributes(stateLabel, "whimsy-webkit-protections-off");
+    if (stateLabel && engine) {
+      doc.l10n.setAttributes(stateLabel, `whimsy-${engine}-protections-off`);
     }
   },
 
@@ -833,12 +1172,15 @@ export const WhimsyWebKit = {
     section.hidden = false;
     who.textContent = parts.host;
     list.append(parts.engineRow, parts.alwaysRow);
-    note.hidden = !parts.isWebKit;
+    note.hidden = parts.engine == "firefox";
+    if (!note.hidden) {
+      doc.l10n.setAttributes(note, `whimsy-${parts.engine}-engine-note`);
+    }
     return section;
   },
 
   async openExtensionsPanel(win) {
-    if (!win || !this.available(win)) {
+    if (!win || !this.engineUIAvailable(win)) {
       return null;
     }
     const doc = win.document;
@@ -960,7 +1302,76 @@ export const WhimsyWebKit = {
         const tab = win.gBrowser.selectedTab;
         const host = this.currentHostOf(tab);
         const inList = this.isSiteInWebKit(host, tab?.userContextId || 0);
-        await this.setAlwaysUseForTab(tab, !inList);
+        await this.setAlwaysUseForTab(tab, !inList, "webkit");
+      },
+    });
+
+    // W32 Chromium entry points (U1-U4), after WebKit's rows in the same
+    // order. Each engine's "Open in" row reads "Open in Firefox" only in
+    // that engine's tabs, so it never shows twice.
+    // 3. "Open in Chromium" / "Open in Firefox" (This tab)
+    lazy.WhimsyVerbs.registerVerb({
+      id: "chromium:switch-tab",
+      group: "page",
+      scope: "page",
+      icon: GLOBE,
+      isAvailable: win => {
+        const tab = win?.gBrowser?.selectedTab;
+        return (
+          (this.chromiumOfferedForTab(tab) || this.isChromiumTab(tab)) &&
+          !!this.currentHostOf(tab)
+        );
+      },
+      l10n: win => ({
+        id: this.isChromiumTab(win?.gBrowser?.selectedTab)
+          ? "whimsy-webkit-cmd-open-firefox"
+          : "whimsy-chromium-cmd-open",
+      }),
+      tag: () =>
+        lazy.WhimsyVerbs.labelFor({ l10nId: "whimsy-webkit-cmd-tag-tab" }, {}),
+      run: async win => {
+        win.gURLBar?.view?.close();
+        const tab = win.gBrowser.selectedTab;
+        await this.setTabEngine(
+          tab,
+          this.isChromiumTab(tab) ? "firefox" : "chromium"
+        );
+      },
+    });
+
+    // 4. "Always Open {host} in Chromium" / "Stop Opening {host} in
+    // Chromium" (This site). On a WebKit site it swaps the rule.
+    lazy.WhimsyVerbs.registerVerb({
+      id: "chromium:toggle-site",
+      group: "page",
+      scope: "page",
+      icon: GLOBE,
+      isAvailable: win => {
+        const tab = win?.gBrowser?.selectedTab;
+        return (
+          (this.chromiumOfferedForTab(tab) || this.isChromiumTab(tab)) &&
+          !!this.currentHostOf(tab)
+        );
+      },
+      l10n: win => {
+        const tab = win?.gBrowser?.selectedTab;
+        const host = this.currentHostOf(tab);
+        const inList = this.isSiteIn(host, tab?.userContextId || 0, "chromium");
+        return {
+          id: inList
+            ? "whimsy-chromium-cmd-stop-opening"
+            : "whimsy-chromium-cmd-always-open",
+          args: { host },
+        };
+      },
+      tag: () =>
+        lazy.WhimsyVerbs.labelFor({ l10nId: "whimsy-webkit-cmd-tag-site" }, {}),
+      run: async win => {
+        win.gURLBar?.view?.close();
+        const tab = win.gBrowser.selectedTab;
+        const host = this.currentHostOf(tab);
+        const inList = this.isSiteIn(host, tab?.userContextId || 0, "chromium");
+        await this.setAlwaysUseForTab(tab, !inList, "chromium");
       },
     });
   },
@@ -989,9 +1400,28 @@ export const WhimsyWebKit = {
       icon: GLOBE,
       isAvailable: w => {
         const tab = w.gBrowser?.selectedTab;
-        return this.availableForTab(tab) && this.isWebKitTab(tab);
+        return (
+          (this.availableForTab(tab) && this.isWebKitTab(tab)) ||
+          this.isChromiumTab(tab)
+        );
       },
       run: w => this.setTabEngine(w.gBrowser.selectedTab, "firefox"),
+    });
+
+    // U5: Chromium's, with no shortcut and no menu-bar item.
+    lazy.WhimsyCommands.register(win, {
+      id: "cmd_whimsyOpenInChromium",
+      l10nId: "whimsy-chromium-cmd-open",
+      icon: GLOBE,
+      isAvailable: w => {
+        const tab = w.gBrowser?.selectedTab;
+        return (
+          this.chromiumOfferedForTab(tab) &&
+          !this.isChromiumTab(tab) &&
+          !!this.currentHostOf(tab)
+        );
+      },
+      run: w => this.setTabEngine(w.gBrowser.selectedTab, "chromium"),
     });
   },
 
@@ -1017,7 +1447,7 @@ export const WhimsyWebKit = {
     // renders and opens the unified extensions panel with the Engine rows.
     const puzzleBtn = doc.getElementById("unified-extensions-button");
     const onPuzzleCommand = event => {
-      if (win._whimsyQuickWindow || !this.available(win)) {
+      if (win._whimsyQuickWindow || !this.engineUIAvailable(win)) {
         return;
       }
       if (
@@ -1041,6 +1471,9 @@ export const WhimsyWebKit = {
     // W32: engine tabs' own wiring (navigation, selection, close, discards,
     // commands, focus, and layout).
     WhimsyEngineTabs.initWindow(win);
+    // W32 Chromium entry points: Chromium's adapter registers when its
+    // module loads, so a Firefox tab can follow a Chromium rule.
+    lazy.WhimsyChromiumSpike.initWindow(win);
 
     // Pref observer so changes to whimsy.feature.webkit-tabs or
     // whimsy.webkit.sites refresh the window's UI immediately.
@@ -1052,16 +1485,34 @@ export const WhimsyWebKit = {
           }
         }
       }
+      // U22: Chromium switched off moves its tabs to Firefox.
+      if (data == CHROMIUM_FEATURE_PREF && !this.chromiumEnabled) {
+        for (const tab of gBrowser.tabs) {
+          if (this.isChromiumTab(tab)) {
+            lazy.WhimsyChromiumSpike.switchTab(tab, "firefox", {
+              waitForLoad: false,
+            });
+          }
+        }
+      }
       this.refreshUI(win);
     };
-    Services.prefs.addObserver(FEATURE_PREF, onPrefChange);
-    Services.prefs.addObserver(SITES_PREF, onPrefChange);
+    const observed = [
+      FEATURE_PREF,
+      SITES_PREF,
+      CHROMIUM_FEATURE_PREF,
+      CHROMIUM_SITES_PREF,
+    ];
+    for (const pref of observed) {
+      Services.prefs.addObserver(pref, onPrefChange);
+    }
 
     win.addEventListener(
       "unload",
       () => {
-        Services.prefs.removeObserver(FEATURE_PREF, onPrefChange);
-        Services.prefs.removeObserver(SITES_PREF, onPrefChange);
+        for (const pref of observed) {
+          Services.prefs.removeObserver(pref, onPrefChange);
+        }
         puzzleBtn?.removeEventListener("command", onPuzzleCommand, true);
         puzzleBtn?.removeEventListener("click", onPuzzleCommand, true);
       },
@@ -1098,14 +1549,21 @@ export const WhimsyWebKit = {
   },
 
   // W32: SessionStore keeps a tab's engine choice for its site: the
-  // per-tab override ("webkit" or "firefox") and, for a WebKit tab, WebKit.
+  // per-tab override ("webkit", "chromium", or "firefox") and, for a WebKit
+  // or Chromium tab, its engine.
   sessionChoice(tab) {
     const override = tab._whimsyWebKitOverride;
     if (override == "webkit" || override == "firefox") {
       return { override, host: tab._whimsyWebKitOverrideHost || "" };
     }
+    if (override == "chromium") {
+      return { override, host: tab._whimsyWebKitOverrideHost || "" };
+    }
     if (this.isWebKitTab(tab)) {
       return { override: "webkit", host: this.currentHostOf(tab) };
+    }
+    if (this.isChromiumTab(tab)) {
+      return { override: "chromium", host: this.currentHostOf(tab) };
     }
     return null;
   },
@@ -1114,7 +1572,7 @@ export const WhimsyWebKit = {
   // and onGeckoLocationChange opens it in WebKit, as when the tab was
   // switched; a different site than the one chosen for clears it there.
   restoreSessionChoice(tab, choice, url) {
-    if (!choice || (choice.override != "webkit" && choice.override != "firefox")) {
+    if (!choice || !["webkit", "firefox", "chromium"].includes(choice.override)) {
       return;
     }
     let host = String(choice.host || "").toLowerCase();
@@ -1139,15 +1597,12 @@ export const WhimsyWebKit = {
     if (!host) {
       return;
     }
+    this.clearStaleOverride(tab, host);
+    // Firefox or Chromium (whose adapter takes it) picked for this tab.
     if (
-      tab._whimsyWebKitOverrideHost &&
-      tab._whimsyWebKitOverrideHost != host
+      tab._whimsyWebKitOverride == "firefox" ||
+      tab._whimsyWebKitOverride == "chromium"
     ) {
-      tab._whimsyWebKitOverride = null;
-      tab._whimsyWebKitOverrideHost = null;
-      WhimsyEngineTabs.saveEngineChoice(tab);
-    }
-    if (tab._whimsyWebKitOverride == "firefox") {
       return;
     }
     if (

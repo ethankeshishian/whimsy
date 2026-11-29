@@ -298,6 +298,41 @@
 .whimsy-passkey-head > .whimsy-passkey-delete {
   margin: 0;
 }
+/* W32 Engines for Sites: Passkeys' rows (host, then the engine menu and a
+   remove button with Zen's close icon, as .whimsy-hotkey-clear uses). */
+.whimsy-engine-sites-list[hidden] {
+  display: none;
+}
+.whimsy-engine-site-head {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.whimsy-engine-site-head > .whimsy-engine-site-engine {
+  margin: 0;
+  min-width: 120px;
+}
+.whimsy-engine-site-head > .whimsy-engine-site-remove {
+  margin: 0;
+  min-width: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  list-style-image: url("chrome://browser/skin/zen-icons/close.svg");
+  -moz-context-properties: fill;
+  fill: currentColor;
+
+  & .button-icon {
+    width: 12px;
+    height: 12px;
+  }
+}
+.whimsy-chromium-remove-row {
+  gap: 12px;
+  margin-top: 4px;
+
+  & > button {
+    margin: 0;
+  }
+}
 /* W28 verification codes: Passkeys' rows, with Copy code before Delete. */
 .whimsy-totp-head {
   grid-template-columns: 16px minmax(0, 1fr) auto auto;

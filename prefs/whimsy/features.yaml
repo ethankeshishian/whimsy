@@ -801,6 +801,9 @@
 - name: whimsy.feature.webkit-tabs
   value: true
 
+- name: whimsy.feature.chromium-tabs
+  value: true
+
 - name: whimsy.feature.applescript
   value: true
 

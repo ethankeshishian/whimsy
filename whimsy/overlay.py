@@ -2587,6 +2587,12 @@ FEATURES = [
     {"id": "webkit-tabs", "help_name": "WebKit Tabs", "section": "Tabs and spaces",
      "title": "WebKit tabs: open a tab or a site in macOS WebKit from ⌘K or the site panel, with a WebKit pill in the address bar",
      "detect": [("src/zen", r"(?i)zen[-_.]?webkit[-_.]?tabs|WKWebView")]},
+    # W32 Chromium entry points: open a tab or a site in Chromium from ⌘K
+    # or the site panel (WhimsyWebKit's engine UI). Needs the Chromium
+    # engine (WhimsyChromiumSpike).
+    {"id": "chromium-tabs", "help_name": "Chromium Tabs", "section": "Tabs and spaces",
+     "title": "Chromium tabs: open a tab or a site in Chromium from ⌘K or the site panel, with a Chromium pill in the address bar",
+     "detect": [("src/zen", r"(?i)zen[-_.]?chromium[-_.]?tabs")]},
     # W30: AppleScript (research/macos-integration.md option B).
     {"id": "applescript", "help_name": "AppleScript", "section": "Tabs and spaces",
      "title": "AppleScript: scripts can list windows, tabs, and spaces, and open, close, reload, and select tabs, like Chrome's dictionary, never in private windows or tabs (macOS)",

@@ -2,10 +2,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// W32 Chromium SPIKE (never merged to dev): the smallest adapter that puts a
-// Chromium (CEF, Alloy style) page in a tab through WhimsyEngineTabs, so
-// browser_whimsy_chromium_spike.js can measure the design's gates on the
-// real seam. No UI: nothing outside the test calls it.
+// W32 Chromium: the adapter that puts a Chromium (CEF, Alloy style) page in
+// a tab through WhimsyEngineTabs (first built as the spike's, hence the
+// name). Its entry points are WhimsyWebKit's engine UI (the ⌘K verbs, the
+// Engine segment, the address-bar pill, and the site rules), which load
+// this module from each window's initWindow.
 
 import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs";
 
@@ -29,6 +30,23 @@ const CONTEXT_READY_TOPIC = "whimsy-chromium-context-ready";
 const CONTEXT_READY_MS = 15000;
 
 const CONTRACT = "@mozilla.org/whimsy/engine-tab;1?engine=chromium";
+
+const FEATURE_PREF = "whimsy.feature.chromium-tabs";
+// U21: Remove Chromium while CEF runs from the installed engine removes it
+// once nothing has it loaded (the next launch).
+const REMOVE_PENDING_PREF = "whimsy.chromium.remove-pending";
+
+function isWebURI(uri) {
+  return !!uri && (uri.schemeIs("http") || uri.schemeIs("https"));
+}
+
+function isHeadless() {
+  try {
+    return Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).isHeadless;
+  } catch {
+    return false;
+  }
+}
 
 function newURI(spec) {
   try {
@@ -55,6 +73,108 @@ export const WhimsyChromiumSpike = {
 
   get spike() {
     return this.service?.QueryInterface(Ci.nsIWhimsyChromiumSpike) ?? null;
+  },
+
+  get enabled() {
+    return Services.prefs.getBoolPref(FEATURE_PREF, true);
+  },
+
+  // Whether the engine is downloaded: null until the first check (and
+  // after an install or a removal), then cached.
+  _installed: null,
+  _checkingInstalled: null,
+
+  checkInstalled() {
+    if (!this._checkingInstalled) {
+      this._checkingInstalled = (async () => {
+        let installed = false;
+        try {
+          installed =
+            (await lazy.WhimsyChromiumEngine.isInstalled()) &&
+            !Services.prefs.getBoolPref(REMOVE_PENDING_PREF, false);
+        } catch {}
+        this._installed = installed;
+        this._checkingInstalled = null;
+        return installed;
+      })();
+    }
+    return this._checkingInstalled;
+  },
+
+  // W32 Chromium entry points: Chromium is offered where it runs, or where
+  // it can be downloaded on first use (nsWhimsyChromium only reports
+  // available once the engine's files exist). Never headless: the
+  // download asks first.
+  offeredForWindow(win) {
+    if (!this.enabled || !win || !this.service) {
+      return false;
+    }
+    try {
+      if (this.service.available(win)) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    if (this._installed === null) {
+      this.checkInstalled();
+      return false;
+    }
+    return !this._installed && !isHeadless();
+  },
+
+  _windowReady: false,
+
+  initWindow(win) {
+    if (this._windowReady) {
+      return;
+    }
+    this._windowReady = true;
+    if (Services.prefs.getBoolPref(REMOVE_PENDING_PREF, false)) {
+      this._finishRemoval();
+    } else {
+      this.checkInstalled();
+    }
+  },
+
+  // U21 Remove Chromium: its tabs move to Firefox, then the engine's files
+  // go. CEF can't unload, so while it runs from the installed engine the
+  // files go on the next launch (or the next first use, before CEF loads).
+  async removeEngine() {
+    const engine = lazy.WhimsyChromiumEngine;
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      for (const tab of win.gBrowser?.tabs ?? []) {
+        if (WhimsyEngineTabs.stateOf(tab)?.engine == "chromium") {
+          await this.switchTab(tab, "firefox", { waitForLoad: false });
+        }
+      }
+    }
+    try {
+      await engine.uninstall();
+      Services.prefs.clearUserPref(REMOVE_PENDING_PREF);
+    } catch (e) {
+      if (e?.code != "busy") {
+        throw e;
+      }
+      Services.prefs.setBoolPref(REMOVE_PENDING_PREF, true);
+    }
+    this._installed = false;
+    return true;
+  },
+
+  async _finishRemoval() {
+    const engine = lazy.WhimsyChromiumEngine;
+    if (engine.runtime?.started && engine.loadedSerial !== null) {
+      return false;
+    }
+    try {
+      await engine.uninstall();
+      Services.prefs.clearUserPref(REMOVE_PENDING_PREF);
+    } catch (e) {
+      console.error("WhimsyChromium: couldn't remove the engine", e);
+    }
+    this._installed = false;
+    return true;
   },
 
   availableForTab(tab) {
@@ -150,7 +270,7 @@ export const WhimsyChromiumSpike = {
     });
   },
 
-  async switchTab(tab, engine, { url = null, waitForLoad = true, postData = null } = {}) {
+  async switchTab(tab, engine, { url = null, waitForLoad = true, postData = null, keepOverride = false } = {}) {
     const win = tab?.ownerDocument?.defaultView;
     if (!win || win.closed) {
       return false;
@@ -177,12 +297,21 @@ export const WhimsyChromiumSpike = {
         return false;
       }
       if (!state) {
+        // U21: an engine removed while CEF ran goes before CEF loads.
+        // Opened again while CEF still runs it: it stays.
+        if (
+          Services.prefs.getBoolPref(REMOVE_PENDING_PREF, false) &&
+          !(await this._finishRemoval())
+        ) {
+          Services.prefs.clearUserPref(REMOVE_PENDING_PREF);
+        }
         // W32 Chromium UI: the engine downloads on first use (Firefox's
         // prompt asks first), and ensureReady shares the keychain item
         // before anything starts CEF, so CEF never makes its own.
         if (!(await lazy.WhimsyChromiumPrompts.ensureEngine(tab))) {
           return false;
         }
+        this._installed = null;
         if (win.closed || !tab.isConnected || !this.availableForTab(tab)) {
           return false;
         }
@@ -227,6 +356,17 @@ export const WhimsyChromiumSpike = {
       }
       const spec = url || state.url || "about:blank";
       const browser = state.browser;
+      // A switch Whimsy made (the VPN, a codec, Chromium switched off)
+      // keeps the tab in Firefox for this site, so its rule or override
+      // doesn't bring it straight back; one you made set the override.
+      if (!keepOverride) {
+        const uri = newURI(spec);
+        const host = isWebURI(uri) ? (uri.asciiHost || "").toLowerCase() : "";
+        if (host) {
+          tab._whimsyWebKitOverride = "firefox";
+          tab._whimsyWebKitOverrideHost = host;
+        }
+      }
       WhimsyEngineTabs._destroyTabState(tab);
       if (browser?.isConnected) {
         // W32 Chromium UI (V1): a held form submission keeps its body.
@@ -334,7 +474,38 @@ export const WhimsyChromiumSpike = {
       lazy.WhimsyChromiumPermissionBubble.render(win);
     }
   },
-  onGeckoLocationChange() {},
+  // A Firefox tab navigated: a site in whimsy.chromium.sites (or the tab's
+  // Chromium override) opens in Chromium, as WhimsyWebKit's does for WebKit.
+  onGeckoLocationChange(tab, location) {
+    if (!isWebURI(location) || !lazy.WhimsyWebKit.chromiumOfferedForTab(tab)) {
+      return;
+    }
+    const host = (location.asciiHost || "").toLowerCase();
+    if (!host) {
+      return;
+    }
+    const WebKit = lazy.WhimsyWebKit;
+    WebKit.clearStaleOverride(tab, host);
+    const override = tab._whimsyWebKitOverride;
+    if (override == "firefox" || override == "webkit") {
+      return;
+    }
+    // WebKit's adapter (it runs first) took the tab.
+    if (WhimsyEngineTabs.stateOf(tab) || tab._whimsyChromiumOpening) {
+      return;
+    }
+    if (
+      override == "chromium" ||
+      WebKit.isSiteIn(host, tab.userContextId || 0, "chromium")
+    ) {
+      tab._whimsyChromiumOpening = true;
+      this.switchTab(tab, "chromium", { url: location.spec, waitForLoad: false })
+        .catch(e => console.error("WhimsyChromium: site rule", e))
+        .finally(() => {
+          tab._whimsyChromiumOpening = false;
+        });
+    }
+  },
 };
 
 WhimsyEngineTabs.registerEngine("chromium", WhimsyChromiumSpike);
