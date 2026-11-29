@@ -1247,7 +1247,10 @@ support-files = ["whimsy_ai_sensitive.html"]
 ["browser_whimsy_chat_threads.js"]
 
 ["browser_whimsy_screens_w23_chat-shell.js"]
-support-files = ["whimsy_chat_article.html"]
+support-files = ["head_chat_shell.js", "whimsy_chat_article.html"]
+
+["browser_whimsy_screens_w23_chat-shell-2.js"]
+support-files = ["head_chat_shell.js", "whimsy_chat_article.html"]
 
 # W23 chat-answers: chips in the composer, What AI sees, answers (thinking,
 # citations, the model menu, notes, errors), and pass-through.
