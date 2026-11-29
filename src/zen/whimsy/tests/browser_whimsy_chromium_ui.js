@@ -748,7 +748,15 @@ add_task(async function test_vpn_held_history_step() {
     }
     Assert.equal(state.title, "UI Two", "and waits");
     vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
-    await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "Continue goes back");
+    try {
+      await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "Continue goes back");
+    } catch (e) {
+      throw new Error(
+        `${e} title=${state.title} loading=${state.loading} page=${await evalIn(tab, "location.href + ' ' + history.length")} engine=${JSON.stringify(
+          recentEvents(state, ["vpnnavigate", "location", "loading", "title"])
+        )}`
+      );
+    }
     Assert.equal(await evalIn(tab, "history.length"), 2, "with no new entry");
 
     Services.prefs.setStringPref(VPN_PREF, "ask");
@@ -1045,17 +1053,21 @@ function fakeAlerts() {
     },
     closeAlert(name) {
       fake.closed.push(name);
+      fake.log.push(`closeAlert ${Math.round(Cu.now() - fake.t0)}ms`);
     },
     fire(name, topic) {
       const listener = fake.listeners.get(name);
       listener.observe ? listener.observe(null, topic, "") : listener(null, topic, "");
     },
-    // The page's messages Gecko heard, for a failure's evidence.
+    // The page's messages Gecko heard, and when, for a failure's evidence.
     heard: [],
+    log: [],
+    t0: Cu.now(),
   };
   const onMessage = WhimsyChromiumNotifications.onMessage;
   WhimsyChromiumNotifications.onMessage = function (tab, state, msg) {
     fake.heard.push(`${msg?.k}${msg?.id ? `#${msg.id}` : ""}${msg?.name ? `@${msg.name}` : ""}`);
+    fake.log.push(`${msg?.k} ${Math.round(Cu.now() - fake.t0)}ms`);
     return onMessage.apply(this, arguments);
   };
   fake.restore = () => {
@@ -1080,6 +1092,7 @@ function recentEvents(state, types) {
 // Waits for Firefox's alert aName to close; a timeout says what Gecko heard
 // from the page, what the engine passed on, and which alerts are open.
 async function waitAlertClosed(fake, tab, aName, what) {
+  const start = Math.round(Cu.now() - fake.t0);
   try {
     await TestUtils.waitForCondition(() => fake.closed.includes(aName), what);
     Assert.ok(true, what);
@@ -1088,7 +1101,7 @@ async function waitAlertClosed(fake, tab, aName, what) {
       false,
       `${what}: ${e} heard=${JSON.stringify(fake.heard)} engine=${JSON.stringify(
         recentEvents(WhimsyEngineTabs.stateOf(tab), ["notification"])
-      )} open=${JSON.stringify([...WhimsyChromiumNotifications._alerts.keys()])} closed=${JSON.stringify(fake.closed)}`
+      )} open=${JSON.stringify([...WhimsyChromiumNotifications._alerts.keys()])} closed=${JSON.stringify(fake.closed)} want=${JSON.stringify(aName)} shown=${JSON.stringify(fake.shown.map(a => a.name))} waited-from=${start}ms log=${JSON.stringify(fake.log)} now=${fake.closed.includes(aName)}`
     );
   }
 }
@@ -1161,7 +1174,7 @@ add_task(async function test_notifications_permission_and_show() {
       "and the page hears click"
     );
     BrowserTestUtils.removeTab(other);
-    await evalIn(tab, "window.__n.close(); 'closed'");
+    Assert.equal(await evalIn(tab, "window.__n.close(); 'closed'"), "closed", "the page calls close()");
     await waitAlertClosed(fake, tab, fake.shown[0].name, "close() closes the alert");
     await TestUtils.waitForCondition(
       async () => (await evalIn(tab, "window.__events.join()")) == "show,click,close",
