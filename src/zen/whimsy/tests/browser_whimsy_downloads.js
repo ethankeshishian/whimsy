@@ -22,38 +22,6 @@ function dockSupportOrNull() {
   }
 }
 
-// DIAG (temporary): where does a finished download's time go?
-add_task(async function diag_download_timing() {
-  const { DownloadIntegration } = ChromeUtils.importESModule("resource://gre/modules/DownloadIntegration.sys.mjs");
-  const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
-  const plat = Cc["@mozilla.org/toolkit/download-platform;1"].getService(Ci.mozIDownloadPlatform);
-  const path = PathUtils.join(PathUtils.tempDir, "whimsy-diag.bin");
-  await IOUtils.writeUTF8(path, "x");
-  let t = Date.now();
-  await plat.downloadDone(Services.io.newURI("https://example.com/x"), null, new FileUtils.File(path), "application/octet-stream", false);
-  info(`DIAG platform.downloadDone public took ${Math.round(Date.now() - t)}ms`);
-  t = Date.now();
-  await plat.downloadDone(Services.io.newURI("https://example.com/x"), null, new FileUtils.File(path), "application/octet-stream", true);
-  info(`DIAG platform.downloadDone private took ${Math.round(Date.now() - t)}ms`);
-  for (const stub of [false, true]) {
-    const real = DownloadIntegration.downloadDone;
-    if (stub) {
-      DownloadIntegration.downloadDone = async () => {};
-    }
-    try {
-      const url = getRootDirectory(gTestPath) + "whimsy_slow_download.sjs";
-      const d = await Downloads.createDownload({ source: url, target: PathUtils.join(PathUtils.tempDir, "whimsy-diag2.bin") });
-      t = Date.now();
-      await d.start();
-      info(`DIAG download (downloadDone stubbed: ${stub}) took ${Math.round(Date.now() - t)}ms`);
-    } finally {
-      DownloadIntegration.downloadDone = real;
-    }
-  }
-  await IOUtils.remove(path, { ignoreAbsent: true });
-  ok(true, "diag");
-});
-
 add_task(async function test_dock_badge_in_progress_and_done() {
   const dock = dockSupportOrNull();
   if (!dock) {

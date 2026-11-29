@@ -36,6 +36,21 @@ registerCleanupFunction(function whimsyCloseToasts() {
   registerCleanupFunction(() => WhimsyAgentGuard._setTrustedSitesForTesting(null));
 }
 
+// W32 verify: a finished download waits for macOS to tag the file (its
+// Spotlight "where from" and quarantine metadata, DownloadPlatform.cpp). That
+// call goes through Spotlight's mds, and when mds is slow or stuck each tag
+// waits out a 10s timeout, so every download took ~21s and the tests that
+// wait for one timed out. Whimsy's tests check Whimsy, not Spotlight: a
+// finished download only gets its usual permissions here.
+{
+  const { DownloadIntegration } = ChromeUtils.importESModule("resource://gre/modules/DownloadIntegration.sys.mjs");
+  const realDownloadDone = DownloadIntegration.downloadDone;
+  DownloadIntegration.downloadDone = async download => {
+    await IOUtils.setPermissions(download.target.path, 0o666).catch(() => {});
+  };
+  registerCleanupFunction(() => (DownloadIntegration.downloadDone = realDownloadDone));
+}
+
 // Form drafts and AI keys are encrypted with OSKeyStore. The real Keychain
 // item only answers the build that made it: a rebuilt (ad-hoc signed) binary
 // gets an "allow access" prompt nobody answers, and OSKeyStore's one serial
