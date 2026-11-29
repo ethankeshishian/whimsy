@@ -566,3 +566,38 @@ add_task(async function test_engine_sites_settings_and_remove_chromium() {
   Services.prefs.clearUserPref("whimsy.chromium.remove-pending");
   clearRules();
 });
+
+// U11: the site panel of a Chromium tab, for the owner's look before ship.
+add_task(async function screenshots_chromium_engine_panel() {
+  if (!requireChromium()) {
+    return;
+  }
+  clearRules();
+  const restore = acceptDownload();
+  const tab = await openFirefoxTab();
+  await WhimsyWebKit.setTabEngine(tab, "chromium");
+  await waitForEngine(tab, "chromium");
+  await whimsyBothSchemes("w32-chromium-engine-panel", async () => {
+    gNavToolbox.setAttribute("zen-has-implicit-hover", "true");
+    const panel = document.getElementById("zen-unified-site-data-panel");
+    const shown = BrowserTestUtils.waitForEvent(panel, "popupshown");
+    WhimsySiteSettings.open(window);
+    await shown;
+    await renderSitePanel();
+    const note = panel.querySelector(".whimsy-webkit-engine-note");
+    await TestUtils.waitForCondition(
+      () => note?.textContent.includes("Chromium tabs"),
+      "The panel shows Chromium's note"
+    );
+    await document.l10n.translateFragment(panel);
+    const undo = whimsyStandInPopups();
+    return async () => {
+      undo();
+      await WhimsySiteSettings.hidePanel(window);
+      gNavToolbox.removeAttribute("zen-has-implicit-hover");
+    };
+  });
+  await removeTab(tab);
+  restore();
+  clearRules();
+});
