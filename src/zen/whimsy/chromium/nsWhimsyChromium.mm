@@ -1072,7 +1072,7 @@ NSString* const kMediaPrefix = @"\u0001whimsy-media:";
 NSString* const kFrameScript =
     @"(() => {"
      "  const own = window.__whimsyFrame;"
-     "  if (own) { own.report(true); return; }"
+     "  if (own) { own.scan(); own.report(true); return; }"
      "  const log = console.debug.bind(console);"
      "  const key = Math.random().toString(36).slice(2) +"
      "    Date.now().toString(36);"
@@ -1174,14 +1174,24 @@ NSString* const kFrameScript =
      "      setTimeout(() => failed(m), 0);"
      "    }"
      "  }, true);"
+     // The script lands after the page's first parse, so media that had
+     // already failed by then (a cached file fails at once) never fires
+     // an error it hears: look at each element as it is.
+     "  const scan = () => {"
+     "    for (const m of document.querySelectorAll('video, audio')) {"
+     "      watch(m);"
+     "      if (m.error || m.networkState === 3) { failed(m); }"
+     "    }"
+     "  };"
      "  addEventListener('pagehide', () => {"
      "    last = false;"
      "    log('\\u0001whimsy-audio:' + key + ':0');"
      "  });"
      "  addEventListener('pageshow', e => { if (e.persisted) report(true); });"
      "  Object.defineProperty(window, '__whimsyFrame', {"
-     "    value: Object.freeze({ target: () => target, report }),"
+     "    value: Object.freeze({ target: () => target, report, scan }),"
      "  });"
+     "  scan();"
      "  report(true);"
      "})();";
 
@@ -1903,7 +1913,10 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
       @"AutofillServerCommunication,Prewarm,HttpDiskCachePrewarming,"
       @"PrewarmServiceWorkerRegistrationForDSE,DeviceBoundSessionsDsePrewarmer,"
       @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
-      @"AimServerRequestOnIdentityChangeEnabled";
+      @"AimServerRequestOnIdentityChangeEnabled,"
+      // A page brought back from the back/forward cache skips
+      // OnBeforeBrowse, so a VPN space couldn't hold the step.
+      @"BackForwardCache";
   AppendSwitch(aCmd, @"disable-background-networking");
   AppendSwitch(aCmd, @"disable-domain-reliability");
   AppendSwitch(aCmd, @"disable-component-update");
@@ -2650,9 +2663,9 @@ int CEF_CALLBACK VisitNavEntry(cef_navigation_entry_visitor_t*,
   return 1;
 }
 
-// A step back or forward: which one, from the entry next to the current
-// one with this URL. Empty when it can't be told (a jump of more than one,
-// or the same URL on both sides).
+// A step back or forward: which one, from the entries next to the one the
+// page is on. Empty when it can't be told (a jump of more than one, or the
+// same URL on both sides).
 std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
   cef_browser_host_t* host = aBrowser->get_host(aBrowser);
   if (!host) {
@@ -2677,17 +2690,27 @@ std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
     return "";
   }
   const std::string url = UTF8Of(aURL);
-  const bool back = cur > 0 && entries.mURLs[cur - 1] == url;
-  const bool forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  bool back = false;
+  bool forward = false;
+  if (entries.mURLs[cur] == url) {
+    // Chromium counts a step's pending entry as the current one, so this
+    // is where the step goes: the page's own entry sits next to it.
+    cef_frame_t* frame = aBrowser->get_main_frame(aBrowser);
+    const std::string committed =
+        frame ? UTF8Of(FromUserFree(frame->get_url(frame))) : "";
+    Rel(frame);
+    back = cur + 1 < count && entries.mURLs[cur + 1] == committed;
+    forward = cur > 0 && entries.mURLs[cur - 1] == committed;
+  } else {
+    back = cur > 0 && entries.mURLs[cur - 1] == url;
+    forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  }
   if (back == forward) {
     return "";
   }
   return back ? "back" : "forward";
 }
 
-// A form submission Chromium can send again as it was: its body is bytes
-// (no files, nothing left out) under 4 MB, and it goes to the page's own
-// origin (LoadRequest refuses another one). False lets it through.
 // The request's body when it's all bytes and at most 4 MB (a file upload
 // isn't copied: Firefox couldn't send the same files).
 bool CopyPostBody(cef_request_t* aRequest, std::vector<uint8_t>& aOut) {
