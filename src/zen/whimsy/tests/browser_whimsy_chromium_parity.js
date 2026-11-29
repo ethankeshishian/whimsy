@@ -574,7 +574,11 @@ add_parity_task(async function test_crash_shows_tabcrashed_and_restores() {
   Assert.ok(!tab.hasAttribute("busy"), "A crashed tab isn't left busy");
 
   const restore = await TestUtils.waitForCondition(
-    () => browser.contentDocument?.getElementById("restoreTab"),
+    // Its buttons answer clicks once the page's DOMContentLoaded handler
+    // has run, which a document that has finished loading is past.
+    () =>
+      browser.contentDocument?.readyState == "complete" &&
+      browser.contentDocument.getElementById("restoreTab"),
     "The tab-crashed page has its Restore button"
   );
   restore.click();
