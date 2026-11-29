@@ -42,3 +42,31 @@ add_task(async function test_glance_closed_while_its_preview_is_drawn() {
   });
   BrowserTestUtils.removeTab(parent);
 });
+
+// W33 flaky (security_actor_principals, side_panel_pip_resize): a Glance
+// opened without a rect grows out of the last element pressed, and a press
+// on a tall page records a rect taller than any surface. Its preview can't
+// be drawn (drawSnapshot rejects), and the opening threw from its async
+// executor: it never settled and left the page hidden. The overlay's
+// glance-preview-failure hotfix opens it without a preview instead.
+add_task(async function test_glance_opens_when_its_preview_cant_be_drawn() {
+  const parent = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.org/");
+  const saved = gZenGlanceManager.lastLinkClickData;
+  gZenGlanceManager.lastLinkClickData = { clientX: 0, clientY: 0, width: 1130, height: 70000 };
+  const glance = await gZenGlanceManager.openGlance({
+    url: "https://example.com/?preview-too-tall",
+    triggeringPrincipal: SYSTEM_PRINCIPAL,
+  });
+  gZenGlanceManager.lastLinkClickData = saved;
+  ok(glance?.hasAttribute("zen-glance-tab"), "The opening settles with the Glance's tab");
+  const wrapper = glance.linkedBrowser.closest(".browserContainer");
+  await TestUtils.waitForCondition(
+    () => wrapper.getAttribute("has-finished-animation") == "true",
+    "The Glance finishes opening"
+  );
+  ok(!gZenGlanceManager.animatingOpen, "Nothing is left animating");
+  is(gZenGlanceManager.contentWrapper.style.opacity, "", "The Glance's page is shown");
+  await gZenGlanceManager.closeGlance({ onTabClose: true, skipPermitUnload: true });
+  await TestUtils.waitForCondition(() => !glance.isConnected, "The Glance's tab is gone");
+  BrowserTestUtils.removeTab(parent);
+});
