@@ -246,6 +246,11 @@ export const SETTINGS = [
   // bar offers only Turn Off here; the shortcut still flips it.
   { name: "vpn", setting: "whimsyVpnEnabled", pref: "browser.ipProtection.enabled", feature: ["vpn"],
     onCommand: "cmd_whimsyVPNToggle" },
+  // W32 Chromium UI (V1): the same question a Chromium tab asks while the
+  // VPN is on, answered there; the command bar has no row for it.
+  { name: "vpn-chromium", setting: "whimsyVpnChromium", pref: "whimsy.chromium.vpn", feature: ["vpn", "chromium-vpn-ask"],
+    covers: "#whimsyVpnChromium",
+    exempt: "the answer to the question a Chromium tab asks while the VPN is on" },
   { name: "email-aliases", setting: "whimsyEmailAliasesButton", pref: "whimsy.email-aliases.button",
     feature: ["email-aliases"] },
   { name: "field-editor-button", setting: "whimsyFieldEditorButton", pref: "whimsy.field-editor.button" },
@@ -258,6 +263,11 @@ export const SETTINGS = [
     ] },
   { name: "claude", setting: "whimsyAIOutsideEnable", pref: "whimsy.ai.outside-agents", feature: ["ai-outside-agents"],
     when: aiAllowed },
+  // W32 Ask 1–3: which steps the agent pauses before, one switch each,
+  // read beside what each pause guards; Settings is the one place to turn
+  // a safety pause off.
+  { name: "agent-pauses", setting: "whimsyAIAgentPauses", covers: "#whimsyAIAgentPauses", when: aiAllowed,
+    exempt: "one switch per agent pause, each read beside what it guards" },
   { name: "outside-own-space", setting: "whimsyAIOutsideOwnSpace", pref: "whimsy.ai.outside-agents.own-space",
     feature: ["ai-outside-agents"], when: aiAllowed, exempt: "only shown once outside agents are on" },
   { name: "claude-replay", setting: "whimsyAIActivityKeep", pref: "whimsy.claude.replay", feature: ["ai-activity"],
