@@ -735,8 +735,17 @@ add_task(async function test_vpn_held_history_step() {
     Assert.equal(await evalIn(tab, "history.length"), 2, "two entries");
 
     Services.prefs.setStringPref(VPN_PREF, "ask");
+    spike().clearRecentEvents();
     await evalIn(tab, "history.back(); 'went'");
-    await TestUtils.waitForCondition(() => vpnCard(tab), "a step back asks");
+    try {
+      await TestUtils.waitForCondition(() => vpnCard(tab), "a step back asks");
+    } catch (e) {
+      throw new Error(
+        `${e} title=${state.title} page=${await evalIn(tab, "location.href + ' ' + history.length")} engine=${JSON.stringify(
+          recentEvents(state, ["vpnnavigate", "location", "loading", "title"])
+        )}`
+      );
+    }
     Assert.equal(state.title, "UI Two", "and waits");
     vpnCard(tab).querySelector("#whimsy-chromium-vpn-continue").click();
     await TestUtils.waitForCondition(() => state.title == "UI One" && !state.loading, "Continue goes back");
@@ -1041,8 +1050,47 @@ function fakeAlerts() {
       const listener = fake.listeners.get(name);
       listener.observe ? listener.observe(null, topic, "") : listener(null, topic, "");
     },
+    // The page's messages Gecko heard, for a failure's evidence.
+    heard: [],
+  };
+  const onMessage = WhimsyChromiumNotifications.onMessage;
+  WhimsyChromiumNotifications.onMessage = function (tab, state, msg) {
+    fake.heard.push(`${msg?.k}${msg?.id ? `#${msg.id}` : ""}${msg?.name ? `@${msg.name}` : ""}`);
+    return onMessage.apply(this, arguments);
+  };
+  fake.restore = () => {
+    WhimsyChromiumNotifications.onMessage = onMessage;
+    WhimsyChromiumNotifications.alertsService = null;
   };
   return fake;
+}
+
+// The engine's recent events of these types for this tab, for a failure's
+// evidence.
+function recentEvents(state, types) {
+  try {
+    return JSON.parse(spike().recentEventsJson())
+      .filter(ev => ev.id == state?.id && types.includes(ev.type))
+      .map(ev => `${ev.type}:${String(ev.data).slice(0, 200)}`);
+  } catch (e) {
+    return [`unavailable: ${e}`];
+  }
+}
+
+// Waits for Firefox's alert aName to close; a timeout says what Gecko heard
+// from the page, what the engine passed on, and which alerts are open.
+async function waitAlertClosed(fake, tab, aName, what) {
+  try {
+    await TestUtils.waitForCondition(() => fake.closed.includes(aName), what);
+    Assert.ok(true, what);
+  } catch (e) {
+    Assert.ok(
+      false,
+      `${what}: ${e} heard=${JSON.stringify(fake.heard)} engine=${JSON.stringify(
+        recentEvents(WhimsyEngineTabs.stateOf(tab), ["notification"])
+      )} open=${JSON.stringify([...WhimsyChromiumNotifications._alerts.keys()])} closed=${JSON.stringify(fake.closed)}`
+    );
+  }
 }
 
 function principalOf(tab) {
@@ -1114,7 +1162,7 @@ add_task(async function test_notifications_permission_and_show() {
     );
     BrowserTestUtils.removeTab(other);
     await evalIn(tab, "window.__n.close(); 'closed'");
-    await TestUtils.waitForCondition(() => fake.closed.includes(fake.shown[0].name), "close() closes the alert");
+    await waitAlertClosed(fake, tab, fake.shown[0].name, "close() closes the alert");
     await TestUtils.waitForCondition(
       async () => (await evalIn(tab, "window.__events.join()")) == "show,click,close",
       "and the page hears close"
@@ -1135,7 +1183,7 @@ add_task(async function test_notifications_permission_and_show() {
       "removing it puts the page back to default"
     );
   } finally {
-    WhimsyChromiumNotifications.alertsService = null;
+    fake.restore();
     SitePermissions.removeFromPrincipal(principal, "desktop-notification");
     await SpecialPowers.popPrefEnv();
     await removeTab(tab);
@@ -1239,7 +1287,7 @@ add_task(async function test_notifications_from_service_worker() {
       "closed",
       "close() on a listed notification"
     );
-    await TestUtils.waitForCondition(() => fake.closed.includes(fake.shown[0].name), "closes the alert");
+    await waitAlertClosed(fake, tab, fake.shown[0].name, "closes the alert");
     Assert.equal(await evalIn(tab, list()), "Bye:two:null", "and it's off the list");
 
     // They outlive the page: a new document still lists them, and a click
@@ -1270,7 +1318,7 @@ add_task(async function test_notifications_from_service_worker() {
     Assert.equal(fake.shown.length, 2, "and shows nothing");
   } finally {
     await evalIn(tab, "window.__reg ? window.__reg.unregister().then(() => 'gone') : 'none'");
-    WhimsyChromiumNotifications.alertsService = null;
+    fake.restore();
     SitePermissions.removeFromPrincipal(principal, "desktop-notification");
     await removeTab(tab);
   }

@@ -2685,9 +2685,6 @@ std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
   return back ? "back" : "forward";
 }
 
-// A form submission Chromium can send again as it was: its body is bytes
-// (no files, nothing left out) under 4 MB, and it goes to the page's own
-// origin (LoadRequest refuses another one). False lets it through.
 // The request's body when it's all bytes and at most 4 MB (a file upload
 // isn't copied: Firefox couldn't send the same files).
 bool CopyPostBody(cef_request_t* aRequest, std::vector<uint8_t>& aOut) {
