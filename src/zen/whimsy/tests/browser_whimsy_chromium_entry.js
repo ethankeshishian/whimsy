@@ -137,10 +137,27 @@ function requireChromium() {
   return true;
 }
 
+// Each stubbed method's own original, put back when the file ends, so a
+// task that fails before its restore doesn't leave a stand-in for the
+// files after it (a later stub would otherwise save the stand-in).
+const gOriginals = [];
+registerCleanupFunction(() => {
+  for (const { object, name, had, original } of gOriginals.reverse()) {
+    if (had) {
+      object[name] = original;
+    } else {
+      delete object[name];
+    }
+  }
+});
+
 // Swaps in a stand-in for a module method until the task ends.
 function stub(object, name, value) {
   const had = Object.prototype.hasOwnProperty.call(object, name);
   const original = object[name];
+  if (!gOriginals.some(o => o.object == object && o.name == name)) {
+    gOriginals.push({ object, name, had, original });
+  }
   object[name] = value;
   return () => {
     if (had) {
@@ -160,9 +177,7 @@ function clearRules() {
 // The engine download's prompt answered yes (the engine is already here in
 // a test build); every task puts it back.
 function acceptDownload() {
-  const restore = stub(WhimsyChromiumPrompts, "ensureEngine", async () => true);
-  registerCleanupFunction(restore);
-  return restore;
+  return stub(WhimsyChromiumPrompts, "ensureEngine", async () => true);
 }
 
 async function openFirefoxTab() {
@@ -293,6 +308,39 @@ add_task(async function test_cmdk_rows_per_engine() {
   await removeTab(tab);
   clearRules();
   restore();
+});
+
+// Open in Firefox while the Chromium tab's Gecko <browser> is still on its
+// way to about:blank: the page loads in Firefox, not the blank page.
+add_task(async function test_firefox_while_gecko_parks() {
+  if (!requireChromium()) {
+    return;
+  }
+  clearRules();
+  const restore = acceptDownload();
+  const tab = await openFirefoxTab();
+  let toFirefox = null;
+  const realPark = WhimsyEngineTabs._parkGecko;
+  const restorePark = stub(WhimsyEngineTabs, "_parkGecko", function (t, state) {
+    realPark.call(this, t, state);
+    if (t == tab && state.parkingGecko && !toFirefox) {
+      toFirefox = new Promise(resolve =>
+        // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+        setTimeout(() => resolve(WhimsyWebKit.setTabEngine(tab, "firefox")), 0)
+      );
+    }
+  });
+  try {
+    await WhimsyWebKit.setTabEngine(tab, "chromium");
+    await TestUtils.waitForCondition(() => toFirefox, "Gecko started parking");
+    Assert.ok(await toFirefox, "Open in Firefox went ahead");
+    await waitForEngine(tab, "firefox");
+  } finally {
+    restorePark();
+    await removeTab(tab);
+    clearRules();
+    restore();
+  }
 });
 
 // U6, U7: one pill, per engine.
