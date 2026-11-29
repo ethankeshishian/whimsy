@@ -343,6 +343,46 @@ add_task(async function test_firefox_while_gecko_parks() {
   }
 });
 
+// Open in Firefox while the parked Gecko page's about:blank load is still
+// held up behind a busy content process (a slow page script; the verify
+// saw autoconsent's run past the slow-script limit): the page loads in
+// Firefox, not the blank page the park lands on afterwards.
+add_task(async function test_firefox_while_content_is_busy_parking() {
+  if (!requireChromium()) {
+    return;
+  }
+  clearRules();
+  const restore = acceptDownload();
+  const tab = await openFirefoxTab();
+  // Keeps the page's content process busy, so the park's about:blank
+  // waits behind it.
+  const busy = SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+    const end = Date.now() + 2500;
+    while (Date.now() < end) {
+      // Busy on purpose.
+    }
+  }).catch(() => {});
+  try {
+    await WhimsyWebKit.setTabEngine(tab, "chromium");
+    await waitForEngine(tab, "chromium");
+    info(`Still parking when Firefox is asked for: ${!!WhimsyEngineTabs.stateOf(tab)?.parkingGecko}`);
+    Assert.ok(await WhimsyWebKit.setTabEngine(tab, "firefox"), "Open in Firefox went ahead");
+    await waitForEngine(tab, "firefox");
+    await busy;
+    await TestUtils.waitForTick();
+    Assert.equal(
+      tab.linkedBrowser.currentURI?.spec,
+      gServer.url(),
+      "The page stays in Firefox once the park settles"
+    );
+  } finally {
+    await busy;
+    await removeTab(tab);
+    clearRules();
+    restore();
+  }
+});
+
 // U6, U7: one pill, per engine.
 add_task(async function test_engine_pill_per_engine() {
   if (!requireChromium()) {

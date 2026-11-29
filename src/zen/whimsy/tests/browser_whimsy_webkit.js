@@ -1615,6 +1615,64 @@ add_webkit_task(async function test_w32_http_auth_uses_firefox_auth_prompt() {
   );
 });
 
+// DIAGNOSTIC (temporary): a camera request answered while the parked Gecko
+// page's about:blank is still held up behind a busy content process.
+add_webkit_task(async function diag_camera_while_parking() {
+  if (!requireWebKit()) {
+    return;
+  }
+  await SpecialPowers.pushPrefEnv({ set: [["media.navigator.streams.fake", true]] });
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, gServer.url("/page1"));
+  const busy = SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+    const end = Date.now() + 2500;
+    while (Date.now() < end) {
+      // Busy on purpose.
+    }
+  }).catch(() => {});
+  await WhimsyWebKit.setTabEngine(tab, "webkit");
+  await TestUtils.waitForCondition(
+    () => tab.label == "WebKit Test Page One" && !tab.hasAttribute("busy"),
+    "WebKit loaded"
+  );
+  const state = WhimsyWebKit.stateOf(tab);
+  info(`DIAG parkingGecko at request: ${!!state.parkingGecko}`);
+  const origin = `http://127.0.0.1:${gServer.port}`;
+  const responses = [];
+  const origRespond = WhimsyWebKit._respond;
+  const origDevices = WhimsyWebKit._captureDevices;
+  WhimsyWebKit._respond = (id, req, response) => responses.push({ req, ...response });
+  WhimsyWebKit._captureDevices = () => ({
+    camera: { name: "Whimsy Test Camera", id: "whimsy-test-camera" },
+  });
+  let shownAt = 0;
+  const onShown = () => (shownAt = Date.now());
+  PopupNotifications.panel.addEventListener("popupshown", onShown);
+  try {
+    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 91, origin, camera: true });
+    info(`DIAG notification right after: ${!!PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)}`);
+    await busy;
+    await TestUtils.waitForCondition(() => !state.parkingGecko, "parked", 100, 50).catch(() => {});
+    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+    await new Promise(r => setTimeout(r, 1000));
+    info(`DIAG after park: shown=${!!shownAt} notification=${!!PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)} responses=${JSON.stringify(responses)} uri=${tab.linkedBrowser.browsingContext?.currentURI?.spec}`);
+    Assert.ok(true, "diag done");
+  } finally {
+    PopupNotifications.panel.removeEventListener("popupshown", onShown);
+    PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)?.remove();
+    if (PopupNotifications.panel.state != "closed") {
+      PopupNotifications.panel.hidePopup();
+    }
+    WhimsyWebKit._respond = origRespond;
+    WhimsyWebKit._captureDevices = origDevices;
+    Services.perms.removeFromPrincipal(
+      Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin),
+      "MediaManagerVideo"
+    );
+    await SpecialPowers.popPrefEnv();
+    BrowserTestUtils.removeTab(tab);
+  }
+});
+
 add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
   if (!requireWebKit()) {
     return;
