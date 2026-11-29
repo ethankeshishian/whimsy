@@ -535,6 +535,10 @@ export const WhimsyWebKit = {
   },
 
   async setTabEngine(tab, engine, { persistSite = null, waitForLoad = true } = {}) {
+    // Any engine other than WebKit or Chromium is Firefox ("gecko" too).
+    if (engine != "webkit" && engine != "chromium") {
+      engine = "firefox";
+    }
     if (!tab || !this.canUseEngine(tab, engine)) {
       return false;
     }
