@@ -933,8 +933,8 @@ export const WhimsyEngineTabs = {
         this._whenParked(state)
           .then(() => this._onMedia(tab, state, id, parseJSON(data)))
           .catch(e => {
-          console.error("WhimsyWebKit: media request failed", e);
-        });
+            console.error("WhimsyWebKit: media request failed", e);
+          });
         break;
       // W32 Chromium UI: what only the adapter handles (media that can't
       // play, Notification shim messages, and navigations held for the
