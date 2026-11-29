@@ -352,6 +352,9 @@ export const WhimsyChromiumNotifications = {
       fail();
       return;
     }
+    // The alerts service knows a web notification by a hash of the name and
+    // the origin, not by the name itself, so that's what closeAlert() takes.
+    entry.alertName = alert.name;
     const observer = (subject, topic) => {
       if (this._alerts.get(name) != entry) {
         return;
@@ -454,7 +457,7 @@ export const WhimsyChromiumNotifications = {
     }
     this._alerts.delete(name);
     try {
-      this._alertsService?.closeAlert(name, false);
+      this._alertsService?.closeAlert(entry.alertName, false);
     } catch {}
   },
 
@@ -474,7 +477,7 @@ export const WhimsyChromiumNotifications = {
       ) {
         this._alerts.delete(name);
         try {
-          this._alertsService?.closeAlert(name, !id);
+          this._alertsService?.closeAlert(entry.alertName, !id);
         } catch {}
         if (id) {
           this._event(entry, "close");
