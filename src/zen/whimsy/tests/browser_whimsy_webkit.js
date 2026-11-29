@@ -1435,10 +1435,12 @@ add_webkit_task(async function test_w32_crash_shows_tabcrashed_and_restores() {
   Assert.ok(!tab.hasAttribute("busy"), "A crashed tab isn't left busy");
 
   const restore = await TestUtils.waitForCondition(
-    // Its buttons answer clicks once the page's DOMContentLoaded handler
-    // has run, which a document that has finished loading is past.
+    // Its buttons answer clicks once the page's DOMContentLoaded handler has
+    // run. The page is in this process, so a document past "loading" has
+    // finished that dispatch. (An error page never reaches "complete".)
     () =>
-      browser.contentDocument?.readyState == "complete" &&
+      browser.contentDocument &&
+      browser.contentDocument.readyState != "loading" &&
       browser.contentDocument.getElementById("restoreTab"),
     "The tab-crashed page has its Restore button"
   );
