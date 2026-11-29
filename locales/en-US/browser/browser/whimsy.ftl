@@ -9340,3 +9340,39 @@ whimsy-webkit-other-sites-firefox = Every other site uses Firefox.
 # W30 drm-webkit: the toast when a site asking for Widevine switched its tab
 # to WebKit (WhimsyWebKitDRM.sys.mjs).
 whimsy-webkit-drm-toast = Switched to WebKit for this site
+
+# W32 Chromium UI (V1 A): a Chromium tab asks before it loads without the
+# VPN (WhimsyChromiumPrompts.sys.mjs), and Settings, under VPN, changes the
+# answer.
+# Variables:
+#   $host (String) - the site the tab is about to load.
+whimsy-chromium-vpn-title = Open { $host } without VPN?
+# Variables:
+#   $host (String) - the site the tab is about to load.
+whimsy-chromium-vpn-body = Chromium tabs can’t use the VPN, so { $host } would see your real location. Firefox tabs keep the VPN on.
+whimsy-chromium-vpn-firefox = Open in Firefox
+whimsy-chromium-vpn-continue = Continue Without VPN
+whimsy-chromium-vpn-once = Whimsy asks once and uses your answer for every Chromium tab. You can change it in Settings, under VPN.
+whimsy-chromium-vpn-toast = Opened in Firefox to keep the VPN on
+whimsy-vpn-chromium-setting = Chromium tabs while the VPN is on
+whimsy-vpn-chromium-ask = Ask
+whimsy-vpn-chromium-firefox = Open in Firefox
+whimsy-vpn-chromium-continue = Continue Without VPN
+
+# W32 Chromium UI (C2 A): a video or audio in a Chromium tab can't play
+# (no H.264, AAC, or MP4); the toast's button is Open in Firefox.
+whimsy-chromium-media-video = This video can’t play in Chromium
+whimsy-chromium-media-audio = This audio can’t play in Chromium
+whimsy-chromium-media-detail = Firefox tabs can play it.
+
+# W32 Chromium UI (chromium-download-copy): the engine downloads on first
+# use, through Firefox's tab prompt.
+whimsy-chromium-download-title = Download Chromium?
+whimsy-chromium-download-body = Chromium tabs need a one-time download of about 100 MB. Whimsy keeps it updated with security fixes.
+whimsy-chromium-download-confirm = Download
+whimsy-chromium-download-cancel = Cancel
+# Variables:
+#   $percent (Number) - how much has downloaded, from 0 to 100.
+whimsy-chromium-downloading = Downloading Chromium… { $percent }%
+whimsy-chromium-download-failed = Chromium couldn’t be downloaded. Check your connection, then try again.
+whimsy-chromium-download-retry = Try Again

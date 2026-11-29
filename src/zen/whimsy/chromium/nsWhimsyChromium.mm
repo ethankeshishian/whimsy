@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,13 +51,17 @@
 #include "include/capi/cef_jsdialog_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
+#include "include/capi/cef_navigation_entry_capi.h"
 #include "include/capi/cef_permission_handler_capi.h"
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_context_handler_capi.h"
+#include "include/capi/cef_request_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_resource_request_handler_capi.h"
 #include "include/capi/cef_task_manager_capi.h"
 #include "include/capi/cef_values_capi.h"
 #include "include/internal/cef_string_list.h"
+#include "include/internal/cef_string_multimap.h"
 
 #include "gfxPlatform.h"
 #include "mozilla/ClearOnShutdown.h"
@@ -694,7 +699,88 @@ struct TabEntry {
   std::string mEpoch;
   std::string mLoginPost;
   std::string mLoginAct;
+  // W32 Chromium UI (N3): the same per-document secrets for the main
+  // frame's Notification shim (kNotifyScript).
+  std::string mNotifyPost;
+  std::string mNotifyAct;
+  // W32 Chromium UI (V1): the VPN covers this tab and Whimsy hasn't been
+  // told to continue without it (setNavigationGate). A navigation the page
+  // starts itself is cancelled here and goes to Gecko as "vpnnavigate",
+  // which asks (or opens it in Firefox) before it loads.
+  bool mNavGate = false;
+  // The next main-frame navigation is a held one Gecko let through
+  // (replayNavigation), so the gate passes it.
+  bool mNavBypass = false;
 };
+
+// W32 Chromium UI (V1): a step back or forward the gate held, per tab id,
+// which Chromium takes again with GoBack or GoForward. "load" ones are
+// plain GETs that Gecko loads again by URL.
+struct HeldNav {
+  uint32_t mToken = 0;
+  std::string mKind;  // "back" or "forward"
+  std::string mURL;
+};
+
+std::map<uint32_t, HeldNav>& HeldNavs() {
+  static std::map<uint32_t, HeldNav> sHeld;
+  return sHeld;
+}
+// Taken on CEF's UI thread (Gecko's main thread) and its IO thread.
+std::atomic<uint32_t> gNextHeldToken{1};
+
+// W32 Chromium UI (V1): a form submission in a gated tab isn't cancelled.
+// OnBeforeBrowse notes it (by browser), and it goes on to Chromium's
+// network stack, where OnBeforePostLoad holds the request the page made,
+// with its body, until Gecko answers: the callback continues it as it was
+// (replayNavigation) or cancels it (dropNavigation, or the tab going).
+struct PendingPost {
+  uint32_t mTabId = 0;
+  std::string mURL;
+  bool mGesture = false;
+};
+struct HeldPost {
+  uint32_t mTabId = 0;
+  cef_callback_t* mCallback = nullptr;  // holds a reference
+};
+std::mutex gPostLock;
+// By browser identifier, from OnBeforeBrowse to the IO thread.
+std::map<int, PendingPost> gPendingPosts;
+// By token.
+std::map<uint32_t, HeldPost> gHeldPosts;
+
+// The held post aToken of tab aId (any of the tab's with aToken 0), taken
+// out of the map, so it's continued or cancelled once.
+std::vector<cef_callback_t*> TakeHeldPosts(uint32_t aId, uint32_t aToken) {
+  std::vector<cef_callback_t*> taken;
+  std::lock_guard<std::mutex> lock(gPostLock);
+  for (auto it = gHeldPosts.begin(); it != gHeldPosts.end();) {
+    if (it->second.mTabId == aId && (!aToken || it->first == aToken)) {
+      taken.push_back(it->second.mCallback);
+      it = gHeldPosts.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return taken;
+}
+
+void CancelHeldPosts(uint32_t aId, uint32_t aToken = 0) {
+  for (cef_callback_t* cb : TakeHeldPosts(aId, aToken)) {
+    cb->cancel(cb);
+    Rel(cb);
+  }
+}
+
+// W32 Chromium UI (N3): what Gecko's permission list says of
+// notifications, per "<data store>|<origin>" ("granted", "denied", or
+// "default"), so a new document's Notification.permission is right before
+// its first script runs. Gecko keeps it current (setNotificationPermission
+// and notifyAction's n-state and n-result).
+std::map<std::string, std::string>& NotifyPermissions() {
+  static std::map<std::string, std::string> sPermissions;
+  return sPermissions;
+}
 
 StaticAutoPtr<nsTArray<TabEntry>> gTabs;
 // The address that names Chromium's holes among every engine's.
@@ -980,10 +1066,13 @@ NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
 // Context menu: the element the last right-click hit, which the context
 // menu's rows act on (evaluateInFrame's whimsyContextTarget()).
 NSString* const kAudioPrefix = @"\u0001whimsy-audio:";
+// W32 Chromium UI (C2): a frame's media failed for want of a codec this
+// build lacks (H.264, AAC, MP4); "video" or "audio".
+NSString* const kMediaPrefix = @"\u0001whimsy-media:";
 NSString* const kFrameScript =
     @"(() => {"
      "  const own = window.__whimsyFrame;"
-     "  if (own) { own.report(true); return; }"
+     "  if (own) { own.scan(); own.report(true); return; }"
      "  const log = console.debug.bind(console);"
      "  const key = Math.random().toString(36).slice(2) +"
      "    Date.now().toString(36);"
@@ -1018,6 +1107,7 @@ NSString* const kFrameScript =
      "    if (m && !media.has(m)) {"
      "      media.add(m);"
      "      for (const t of events) { m.addEventListener(t, () => report()); }"
+     "      m.addEventListener('error', () => failed(m));"
      "    }"
      "  };"
      "  for (const t of events) {"
@@ -1056,14 +1146,52 @@ NSString* const kFrameScript =
      "      return c;"
      "    } });"
      "  }"
+     "  let mediaSent = false;"
+     "  const MP4 = /\\.(mp4|m4v|m4a|mov|aac|3gp)(\\?|#|$)|mp4|aac|avc|h264|hevc|quicktime/i;"
+     "  const FORMAT = /NO_SUPPORTED_STREAMS|COULD_NOT_OPEN|DECODER_ERROR_NOT_SUPPORTED|PIPELINE_ERROR_DECODE|no supported/i;"
+     "  const failed = m => {"
+     "    if (mediaSent || !(m instanceof HTMLMediaElement)) { return; }"
+     "    const err = m.error;"
+     "    let hit = false;"
+     "    if (err && err.code === 4) {"
+     "      hit = FORMAT.test(err.message || '') ||"
+     "        MP4.test(m.currentSrc || m.src || '');"
+     "    } else if (!err && m.networkState === 3) {"
+     "      hit = [...m.querySelectorAll('source')].some(s =>"
+     "        MP4.test(s.type || '') || MP4.test(s.src || ''));"
+     "    }"
+     "    if (!hit) { return; }"
+     "    mediaSent = true;"
+     "    log('\\u0001whimsy-media:' +"
+     "      (m instanceof HTMLVideoElement ? 'video' : 'audio'));"
+     "  };"
+     "  document.addEventListener('error', e => {"
+     "    const t = e.target;"
+     "    if (t instanceof HTMLMediaElement) { failed(t); }"
+     "    else if (t instanceof HTMLSourceElement &&"
+     "             t.parentElement instanceof HTMLMediaElement) {"
+     "      const m = t.parentElement;"
+     "      setTimeout(() => failed(m), 0);"
+     "    }"
+     "  }, true);"
+     // The script lands after the page's first parse, so media that had
+     // already failed by then (a cached file fails at once) never fires
+     // an error it hears: look at each element as it is.
+     "  const scan = () => {"
+     "    for (const m of document.querySelectorAll('video, audio')) {"
+     "      watch(m);"
+     "      if (m.error || m.networkState === 3) { failed(m); }"
+     "    }"
+     "  };"
      "  addEventListener('pagehide', () => {"
      "    last = false;"
      "    log('\\u0001whimsy-audio:' + key + ':0');"
      "  });"
      "  addEventListener('pageshow', e => { if (e.persisted) report(true); });"
      "  Object.defineProperty(window, '__whimsyFrame', {"
-     "    value: Object.freeze({ target: () => target, report }),"
+     "    value: Object.freeze({ target: () => target, report, scan }),"
      "  });"
+     "  scan();"
      "  report(true);"
      "})();";
 
@@ -1345,6 +1473,353 @@ NSString* const kLoginScript =
      "  );\n"
      "})();\n";
 
+// W32 Chromium UI (N3): Notification for Chromium pages, answered by
+// Gecko. Blink's own Notifications stay off (design.md 1); this shim
+// defines window.Notification in the main frame's world, posts requests
+// and notifications on the console with the per-document token P, and
+// takes Gecko's answers (permission, show, click, and close) on the
+// CustomEvent named by the secret A. __WHIMSY_PERMISSION__ is what
+// Gecko's permission list says of this origin when the document starts.
+NSString* const kNotifyPrefix = @"\u0001whimsy-notify:";
+NSString* const kNotifyScript =
+    @"(() => {\n"
+     "  const P = __WHIMSY_POST__;\n"
+     "  const A = __WHIMSY_ACT__;\n"
+     "  const probe = { here: false };\n"
+     "  try {\n"
+     "    window.dispatchEvent(new CustomEvent(A, { detail: { k: \"ping\", probe } }));\n"
+     "  } catch (_) {}\n"
+     "  if (probe.here) {\n"
+     "    return;\n"
+     "  }\n"
+     "  const log = console.debug.bind(console);\n"
+     "  const post = (k, m) => {\n"
+     "    try {\n"
+     "      log(__WHIMSY_PREFIX__ + P + \":\" + JSON.stringify(Object.assign({ k }, m)));\n"
+     "    } catch (_) {}\n"
+     "  };\n"
+     "  const STATES = [\"granted\", \"denied\", \"default\"];\n"
+     "  let permission = __WHIMSY_PERMISSION__;\n"
+     "  let next = 1;\n"
+     "  const requests = new Map();\n"
+     "  const live = new Map();\n"
+     "  const ids = new WeakMap();\n"
+     "  const statuses = new Set();\n"
+     "  const setPermission = p => {\n"
+     "    if (!STATES.includes(p) || p == permission) {\n"
+     "      return;\n"
+     "    }\n"
+     "    permission = p;\n"
+     "    for (const s of statuses) {\n"
+     "      s.fire();\n"
+     "    }\n"
+     "  };\n"
+     "  const fire = (n, type) => {\n"
+     "    const ev = new Event(type, { cancelable: type == \"click\" });\n"
+     "    const handler = n[\"on\" + type];\n"
+     "    if (typeof handler == \"function\") {\n"
+     "      try {\n"
+     "        handler.call(n, ev);\n"
+     "      } catch (e) {\n"
+     "        setTimeout(() => {\n"
+     "          throw e;\n"
+     "        });\n"
+     "      }\n"
+     "    }\n"
+     "    n.dispatchEvent(ev);\n"
+     "  };\n"
+     "  const text = v => (v === undefined || v === null ? \"\" : String(v));\n"
+     "  const names = new WeakMap();\n"
+     "  const shows = new Map();\n"
+     "  const lists = new Map();\n"
+     "  let building = null;\n"
+     "  const absolute = v => {\n"
+     "    try {\n"
+     "      return v ? new URL(String(v), document.baseURI).href : \"\";\n"
+     "    } catch (_) {\n"
+     "      return \"\";\n"
+     "    }\n"
+     "  };\n"
+     "  const fieldsOf = (title, options) => {\n"
+     "    const o = options && typeof options == \"object\" ? options : {};\n"
+     "    return {\n"
+     "      title: text(title),\n"
+     "      body: text(o.body),\n"
+     "      icon: absolute(o.icon),\n"
+     "      tag: text(o.tag),\n"
+     "      dir: [\"ltr\", \"rtl\"].includes(o.dir) ? o.dir : \"auto\",\n"
+     "      lang: text(o.lang),\n"
+     "      data: o.data === undefined ? null : o.data,\n"
+     "      requireInteraction: !!o.requireInteraction,\n"
+     "      silent: o.silent === undefined ? null : !!o.silent,\n"
+     "      timestamp: typeof o.timestamp == \"number\" ? o.timestamp : Date.now(),\n"
+     "      badge: absolute(o.badge),\n"
+     "      image: absolute(o.image),\n"
+     "      renotify: !!o.renotify,\n"
+     "      actions: [],\n"
+     "      vibrate: [],\n"
+     "    };\n"
+     "  };\n"
+     "  const define = (n, fields) => {\n"
+     "    for (const [name, value] of Object.entries(fields)) {\n"
+     "      Object.defineProperty(n, name, { value, enumerable: true });\n"
+     "    }\n"
+     "  };\n"
+     "  const payload = fields => ({\n"
+     "    title: fields.title,\n"
+     "    body: fields.body,\n"
+     "    icon: fields.icon,\n"
+     "    tag: fields.tag,\n"
+     "    dir: fields.dir,\n"
+     "    lang: fields.lang,\n"
+     "    requireInteraction: fields.requireInteraction,\n"
+     "    silent: !!fields.silent,\n"
+     "  });\n"
+     "  // A notification's data, as Gecko keeps it for getNotifications(): what\n"
+     "  // JSON can carry, up to 64 KB.\n"
+     "  const dataOf = value => {\n"
+     "    try {\n"
+     "      const json = JSON.stringify(value === undefined ? null : value);\n"
+     "      return json && json.length <= 65536 ? json : \"null\";\n"
+     "    } catch (_) {\n"
+     "      return \"null\";\n"
+     "    }\n"
+     "  };\n"
+     "  class Notification extends EventTarget {\n"
+     "    constructor(title, options) {\n"
+     "      super();\n"
+     "      if (arguments.length < 1) {\n"
+     "        throw new TypeError(\"Notification constructor: At least 1 argument required, but only 0 passed\");\n"
+     "      }\n"
+     "      const fields = building ? building.fields : fieldsOf(title, options);\n"
+     "      define(this, fields);\n"
+     "      this.onclick = null;\n"
+     "      this.onshow = null;\n"
+     "      this.onclose = null;\n"
+     "      this.onerror = null;\n"
+     "      if (building) {\n"
+     "        // getNotifications(): one Gecko already shows.\n"
+     "        names.set(this, building.name);\n"
+     "        return;\n"
+     "      }\n"
+     "      const id = next++;\n"
+     "      ids.set(this, id);\n"
+     "      if (permission != \"granted\") {\n"
+     "        setTimeout(() => fire(this, \"error\"));\n"
+     "        return;\n"
+     "      }\n"
+     "      live.set(id, this);\n"
+     "      post(\"n-show\", Object.assign(payload(fields), { id }));\n"
+     "    }\n"
+     "    close() {\n"
+     "      const name = names.get(this);\n"
+     "      if (name) {\n"
+     "        post(\"n-close-name\", { name });\n"
+     "        return;\n"
+     "      }\n"
+     "      const id = ids.get(this);\n"
+     "      if (live.has(id)) {\n"
+     "        post(\"n-close\", { id });\n"
+     "      }\n"
+     "    }\n"
+     "    static get permission() {\n"
+     "      return permission;\n"
+     "    }\n"
+     "    static get maxActions() {\n"
+     "      return 0;\n"
+     "    }\n"
+     "    static requestPermission(callback) {\n"
+     "      const id = next++;\n"
+     "      const gesture = !!(navigator.userActivation && navigator.userActivation.isActive);\n"
+     "      return new Promise(resolve => {\n"
+     "        requests.set(id, p => {\n"
+     "          if (typeof callback == \"function\") {\n"
+     "            try {\n"
+     "              callback(p);\n"
+     "            } catch (_) {}\n"
+     "          }\n"
+     "          resolve(p);\n"
+     "        });\n"
+     "        post(\"n-request\", { id, gesture });\n"
+     "      });\n"
+     "    }\n"
+     "  }\n"
+     "  Object.defineProperty(window, \"Notification\", {\n"
+     "    value: Notification,\n"
+     "    writable: true,\n"
+     "    configurable: true,\n"
+     "    enumerable: false,\n"
+     "  });\n"
+     "  // A service worker registration's notifications (showNotification and\n"
+     "  // getNotifications), shown by Gecko like the page's own. They outlive\n"
+     "  // the page; the worker itself hears no events (it runs where no script\n"
+     "  // of Whimsy's can reach).\n"
+     "  const SWR = window.ServiceWorkerRegistration;\n"
+     "  if (SWR && SWR.prototype) {\n"
+     "    const method = (name, fn) =>\n"
+     "      Object.defineProperty(SWR.prototype, name, {\n"
+     "        value: fn,\n"
+     "        writable: true,\n"
+     "        configurable: true,\n"
+     "        enumerable: true,\n"
+     "      });\n"
+     "    method(\"showNotification\", function showNotification(title, options) {\n"
+     "      const reg = this;\n"
+     "      const argc = arguments.length;\n"
+     "      return new Promise((resolve, reject) => {\n"
+     "        const fail = m => reject(new TypeError(\"ServiceWorkerRegistration.showNotification: \" + m));\n"
+     "        if (!(reg instanceof SWR)) {\n"
+     "          fail(\"'showNotification' called on an object that does not implement interface ServiceWorkerRegistration.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (argc < 1) {\n"
+     "          fail(\"At least 1 argument required, but only 0 passed\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (!reg.active) {\n"
+     "          fail(\"No active worker.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        if (permission != \"granted\") {\n"
+     "          fail(\"Permission to show Notification denied.\");\n"
+     "          return;\n"
+     "        }\n"
+     "        const fields = fieldsOf(title, options);\n"
+     "        const id = next++;\n"
+     "        shows.set(id, { resolve, fail });\n"
+     "        post(\n"
+     "          \"n-show\",\n"
+     "          Object.assign(payload(fields), {\n"
+     "            id,\n"
+     "            persistent: true,\n"
+     "            scope: text(reg.scope),\n"
+     "            data: dataOf(fields.data),\n"
+     "            timestamp: fields.timestamp,\n"
+     "          })\n"
+     "        );\n"
+     "      });\n"
+     "    });\n"
+     "    method(\"getNotifications\", function getNotifications(filter) {\n"
+     "      const reg = this;\n"
+     "      return new Promise((resolve, reject) => {\n"
+     "        if (!(reg instanceof SWR)) {\n"
+     "          reject(new TypeError(\"'getNotifications' called on an object that does not implement interface ServiceWorkerRegistration.\"));\n"
+     "          return;\n"
+     "        }\n"
+     "        const id = next++;\n"
+     "        lists.set(id, resolve);\n"
+     "        post(\"n-list\", {\n"
+     "          id,\n"
+     "          scope: text(reg.scope),\n"
+     "          tag: filter && typeof filter == \"object\" ? text(filter.tag) : \"\",\n"
+     "        });\n"
+     "      });\n"
+     "    });\n"
+     "  }\n"
+     "  const fromItem = item => {\n"
+     "    let data = null;\n"
+     "    try {\n"
+     "      data = JSON.parse(typeof item.data == \"string\" ? item.data : \"null\");\n"
+     "    } catch (_) {}\n"
+     "    const fields = fieldsOf(item.title, {\n"
+     "      body: item.body,\n"
+     "      icon: item.icon,\n"
+     "      tag: item.tag,\n"
+     "      dir: item.dir,\n"
+     "      lang: item.lang,\n"
+     "      data,\n"
+     "      requireInteraction: item.requireInteraction,\n"
+     "      silent: item.silent,\n"
+     "      timestamp: item.timestamp,\n"
+     "    });\n"
+     "    building = { fields, name: text(item.name) };\n"
+     "    try {\n"
+     "      return new Notification(fields.title);\n"
+     "    } finally {\n"
+     "      building = null;\n"
+     "    }\n"
+     "  };\n"
+     "  // navigator.permissions answers for notifications from the same state.\n"
+     "  const perms = navigator.permissions;\n"
+     "  const query = perms && perms.query;\n"
+     "  if (typeof query == \"function\") {\n"
+     "    const stateOf = () => (permission == \"default\" ? \"prompt\" : permission);\n"
+     "    perms.query = function (descriptor) {\n"
+     "      if (descriptor && descriptor.name == \"notifications\") {\n"
+     "        const status = new EventTarget();\n"
+     "        let last = stateOf();\n"
+     "        Object.defineProperty(status, \"name\", { value: \"notifications\" });\n"
+     "        Object.defineProperty(status, \"state\", { get: () => stateOf() });\n"
+     "        status.onchange = null;\n"
+     "        Object.defineProperty(status, \"fire\", {\n"
+     "          value: () => {\n"
+     "            if (stateOf() == last) {\n"
+     "              return;\n"
+     "            }\n"
+     "            last = stateOf();\n"
+     "            const ev = new Event(\"change\");\n"
+     "            if (typeof status.onchange == \"function\") {\n"
+     "              try {\n"
+     "                status.onchange.call(status, ev);\n"
+     "              } catch (_) {}\n"
+     "            }\n"
+     "            status.dispatchEvent(ev);\n"
+     "          },\n"
+     "        });\n"
+     "        statuses.add(status);\n"
+     "        return Promise.resolve(status);\n"
+     "      }\n"
+     "      return query.apply(this, arguments);\n"
+     "    };\n"
+     "  }\n"
+     "  addEventListener(\n"
+     "    A,\n"
+     "    ev => {\n"
+     "      const d = ev.detail;\n"
+     "      if (!d || typeof d != \"object\") {\n"
+     "        return;\n"
+     "      }\n"
+     "      if (d.k == \"ping\" && d.probe) {\n"
+     "        d.probe.here = true;\n"
+     "      } else if (d.k == \"n-state\") {\n"
+     "        setPermission(d.permission);\n"
+     "      } else if (d.k == \"n-result\") {\n"
+     "        setPermission(d.permission);\n"
+     "        const done = requests.get(d.id);\n"
+     "        requests.delete(d.id);\n"
+     "        if (done) {\n"
+     "          done(permission);\n"
+     "        }\n"
+     "      } else if (d.k == \"n-list\") {\n"
+     "        const done = lists.get(d.id);\n"
+     "        lists.delete(d.id);\n"
+     "        if (done) {\n"
+     "          done(Array.isArray(d.items) ? d.items.map(fromItem) : []);\n"
+     "        }\n"
+     "      } else if (d.k == \"n-event\" && shows.has(d.id)) {\n"
+     "        const pending = shows.get(d.id);\n"
+     "        shows.delete(d.id);\n"
+     "        if (d.type == \"show\") {\n"
+     "          pending.resolve(undefined);\n"
+     "        } else {\n"
+     "          pending.fail(\"Permission to show Notification denied.\");\n"
+     "        }\n"
+     "      } else if (d.k == \"n-event\") {\n"
+     "        const n = live.get(d.id);\n"
+     "        if (!n) {\n"
+     "          return;\n"
+     "        }\n"
+     "        if (d.type == \"close\" || d.type == \"error\") {\n"
+     "          live.delete(d.id);\n"
+     "        }\n"
+     "        fire(n, d.type);\n"
+     "      }\n"
+     "    },\n"
+     "    true\n"
+     "  );\n"
+     "  post(\"n-ready\", {});\n"
+     "})();\n";
+
 // Handler switches (setHandlerEnabled); all on by default.
 bool gCertHandler = true;
 bool gLoadErrorHandler = true;
@@ -1438,7 +1913,10 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
       @"AutofillServerCommunication,Prewarm,HttpDiskCachePrewarming,"
       @"PrewarmServiceWorkerRegistrationForDSE,DeviceBoundSessionsDsePrewarmer,"
       @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
-      @"AimServerRequestOnIdentityChangeEnabled";
+      @"AimServerRequestOnIdentityChangeEnabled,"
+      // A page brought back from the back/forward cache skips
+      // OnBeforeBrowse, so a VPN space couldn't hold the step.
+      @"BackForwardCache";
   AppendSwitch(aCmd, @"disable-background-networking");
   AppendSwitch(aCmd, @"disable-domain-reliability");
   AppendSwitch(aCmd, @"disable-component-update");
@@ -1842,6 +2320,39 @@ void RunLoginScript(TabEntry* aEntry, cef_frame_t* aFrame) {
   RunScriptInFrame(aFrame, script);
 }
 
+// W32 Chromium UI (N3): what Gecko last said of notifications for this
+// tab's store and origin ("default" when it hasn't said).
+NSString* NotifyPermissionFor(TabEntry* aEntry, NSString* aOrigin) {
+  if (!aEntry || !aOrigin.length) {
+    return @"default";
+  }
+  std::string key = std::string(aEntry->mStore ? aEntry->mStore.UTF8String : "") +
+                    "|" + aOrigin.UTF8String;
+  auto it = NotifyPermissions().find(key);
+  return it == NotifyPermissions().end() ? @"default" : @(it->second.c_str());
+}
+
+void RunNotifyScript(TabEntry* aEntry, cef_frame_t* aFrame, NSString* aOrigin) {
+  if (aEntry->mNotifyPost.empty() || aEntry->mNotifyAct.empty() ||
+      !aOrigin.length) {
+    return;
+  }
+  NSString* script = [[kNotifyScript
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_POST__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mNotifyPost.c_str()))]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_ACT__"
+                                withString:JSStringLiteral(@(
+                                               aEntry->mNotifyAct.c_str()))];
+  script = [[script stringByReplacingOccurrencesOfString:@"__WHIMSY_PREFIX__"
+                                              withString:JSStringLiteral(
+                                                             kNotifyPrefix)]
+      stringByReplacingOccurrencesOfString:@"__WHIMSY_PERMISSION__"
+                                withString:JSStringLiteral(NotifyPermissionFor(
+                                               aEntry, aOrigin))];
+  RunScriptInFrame(aFrame, script);
+}
+
 // Load.
 // W32 gaps: each frame gets Whimsy's frame script as soon as its document
 // commits (before most of the page's own scripts), and again when it has
@@ -1858,6 +2369,9 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
       entry->mLoginPost = RandomToken();
       entry->mLoginAct = RandomToken();
       RunLoginScript(entry, aFrame);
+      entry->mNotifyPost = RandomToken();
+      entry->mNotifyAct = RandomToken();
+      RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
   }
   Rel(aFrame);
@@ -1871,6 +2385,7 @@ void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
     RunScriptInFrame(aFrame, kFrameScript);
     if (aFrame->is_main(aFrame)) {
       RunLoginScript(entry, aFrame);
+      RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
   }
   Rel(aFrame);
@@ -1976,6 +2491,46 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
     Rel(aBrowser);
     return 1;
   }
+  if ([msg hasPrefix:kMediaPrefix]) {
+    // Once per frame document; Gecko shows its toast once per page.
+    NSString* kind = [msg substringFromIndex:[kMediaPrefix length]];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    if (entry && ([kind isEqualToString:@"video"] ||
+                  [kind isEqualToString:@"audio"])) {
+      NotifyListener(entry->mId, @"mediaerror",
+                     ToJSON(@{@"kind" : kind,
+                              @"e" : @(entry->mEpoch.c_str())}));
+    }
+    Rel(aBrowser);
+    return 1;
+  }
+  if ([msg hasPrefix:kNotifyPrefix]) {
+    // "<mNotifyPost>:<json>", from the main frame's Notification shim.
+    NSString* rest = [msg substringFromIndex:[kNotifyPrefix length]];
+    NSRange colon = [rest rangeOfString:@":"];
+    TabEntry* entry = EntryForBrowser(aBrowser);
+    NSString* origin = entry ? MainFrameOriginOf(aBrowser) : @"";
+    if (entry && colon.location != NSNotFound && !entry->mNotifyPost.empty() &&
+        [[rest substringToIndex:colon.location]
+            isEqualToString:@(entry->mNotifyPost.c_str())] &&
+        origin.length) {
+      NSData* data = [[rest substringFromIndex:colon.location + 1]
+          dataUsingEncoding:NSUTF8StringEncoding];
+      id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                      options:0
+                                                        error:nil]
+                    : nil;
+      if ([obj isKindOfClass:[NSDictionary class]] &&
+          [((NSDictionary*)obj)[@"k"] isKindOfClass:[NSString class]]) {
+        NSMutableDictionary* payload = [[obj mutableCopy] autorelease];
+        payload[@"e"] = @(entry->mEpoch.c_str());
+        payload[@"origin"] = origin;
+        NotifyListener(entry->mId, @"notification", ToJSON(payload));
+      }
+    }
+    Rel(aBrowser);
+    return 1;
+  }
   if ([msg hasPrefix:kLoginPrefix]) {
     // "<mLoginPost>:<json>", from the main frame's login script only.
     NSString* rest = [msg substringFromIndex:[kLoginPrefix length]];
@@ -2056,6 +2611,301 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
 }
 
 // Request handler.
+
+// W32 Chromium UI (V1): a main-frame navigation in a tab the VPN covers
+// (mNavGate) waits for Gecko's answer. A form submission waits in the
+// network stack (PendingPost, OnBeforePostLoad), since only there does
+// CEF hand over its body. Any other is cancelled here and taken again
+// once the answer is to continue: a GET by URL (from Gecko), and a step
+// back or forward with GoBack or GoForward. Redirects belong to a
+// navigation that already went through.
+
+std::string UTF8Of(NSString* aStr) {
+  return std::string((aStr ?: @"").UTF8String ?: "");
+}
+
+NSString* OriginKey(NSString* aURL) {
+  NSURL* url = [NSURL URLWithString:aURL ?: @""];
+  if (!url.scheme || !url.host) {
+    return nil;
+  }
+  return [NSString stringWithFormat:@"%@://%@:%@", url.scheme.lowercaseString,
+                                    url.host.lowercaseString,
+                                    url.port ?: @-1];
+}
+
+struct NavEntries {
+  std::vector<std::string> mURLs;
+  int mCurrent = -1;
+};
+// The entries HistoryStep is collecting (the visitor runs before
+// get_navigation_entries returns).
+NavEntries* gVisiting = nullptr;
+
+int CEF_CALLBACK VisitNavEntry(cef_navigation_entry_visitor_t*,
+                               cef_navigation_entry_t* aEntry, int aCurrent,
+                               int aIndex, int aTotal) {
+  NavEntries* self = gVisiting;
+  if (!self) {
+    Rel(aEntry);
+    return 0;
+  }
+  if (aIndex >= 0 && aTotal > 0 && self->mURLs.size() < size_t(aTotal)) {
+    self->mURLs.resize(aTotal);
+  }
+  if (aEntry && aIndex >= 0 && size_t(aIndex) < self->mURLs.size()) {
+    self->mURLs[aIndex] = UTF8Of(FromUserFree(aEntry->get_url(aEntry)));
+  }
+  if (aCurrent) {
+    self->mCurrent = aIndex;
+  }
+  Rel(aEntry);
+  return 1;
+}
+
+// A step back or forward: which one, from the entries next to the one the
+// page is on. Empty when it can't be told (a jump of more than one, or the
+// same URL on both sides).
+std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
+  cef_browser_host_t* host = aBrowser->get_host(aBrowser);
+  if (!host) {
+    return "";
+  }
+  static cef_navigation_entry_visitor_t sVisitor;
+  static bool sReady = false;
+  if (!sReady) {
+    InitStatic(sVisitor);
+    sVisitor.visit = VisitNavEntry;
+    sReady = true;
+  }
+  NavEntries entries;
+  gVisiting = &entries;
+  // Runs the visitor before it returns: this is CEF's UI thread.
+  host->get_navigation_entries(host, &sVisitor, 0);
+  gVisiting = nullptr;
+  Rel(host);
+  const int cur = entries.mCurrent;
+  const int count = int(entries.mURLs.size());
+  if (cur < 0 || cur >= count) {
+    return "";
+  }
+  const std::string url = UTF8Of(aURL);
+  bool back = false;
+  bool forward = false;
+  if (entries.mURLs[cur] == url) {
+    // Chromium counts a step's pending entry as the current one, so this
+    // is where the step goes: the page's own entry sits next to it.
+    cef_frame_t* frame = aBrowser->get_main_frame(aBrowser);
+    const std::string committed =
+        frame ? UTF8Of(FromUserFree(frame->get_url(frame))) : "";
+    Rel(frame);
+    back = cur + 1 < count && entries.mURLs[cur + 1] == committed;
+    forward = cur > 0 && entries.mURLs[cur - 1] == committed;
+  } else {
+    back = cur > 0 && entries.mURLs[cur - 1] == url;
+    forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  }
+  if (back == forward) {
+    return "";
+  }
+  return back ? "back" : "forward";
+}
+
+// The request's body when it's all bytes and at most 4 MB (a file upload
+// isn't copied: Firefox couldn't send the same files).
+bool CopyPostBody(cef_request_t* aRequest, std::vector<uint8_t>& aOut) {
+  const size_t kMaxBody = 4 * 1024 * 1024;
+  cef_post_data_t* post = aRequest->get_post_data(aRequest);
+  if (!post) {
+    return true;
+  }
+  bool ok = !post->has_excluded_elements(post);
+  size_t count = ok ? post->get_element_count(post) : 0;
+  std::vector<cef_post_data_element_t*> elements(count, nullptr);
+  if (count) {
+    post->get_elements(post, &count, elements.data());
+  }
+  for (size_t i = 0; i < count; i++) {
+    cef_post_data_element_t* el = elements[i];
+    if (ok && el) {
+      cef_postdataelement_type_t type = el->get_type(el);
+      if (type == PDE_TYPE_BYTES) {
+        size_t n = el->get_bytes_count(el);
+        if (aOut.size() + n > kMaxBody) {
+          ok = false;
+        } else if (n) {
+          size_t at = aOut.size();
+          aOut.resize(at + n);
+          el->get_bytes(el, n, aOut.data() + at);
+        }
+      } else if (type != PDE_TYPE_EMPTY) {
+        ok = false;
+      }
+    }
+    Rel(el);
+  }
+  Rel(post);
+  return ok;
+}
+
+int CEF_CALLBACK OnBeforeBrowse(cef_request_handler_t*,
+                                cef_browser_t* aBrowser, cef_frame_t* aFrame,
+                                cef_request_t* aRequest, int aUserGesture,
+                                int aIsRedirect) {
+  int cancel = 0;
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (entry && aFrame && aRequest && !aIsRedirect && aFrame->is_main(aFrame)) {
+    if (entry->mNavBypass) {
+      entry->mNavBypass = false;
+    } else if (entry->mNavGate) {
+      NSString* url = FromUserFree(aRequest->get_url(aRequest));
+      NSString* scheme = [[NSURL URLWithString:url] scheme].lowercaseString;
+      if ([@[ @"http", @"https" ] containsObject:scheme ?: @""]) {
+        NSString* method =
+            FromUserFree(aRequest->get_method(aRequest)).uppercaseString;
+        const int transition = int(aRequest->get_transition_type(aRequest));
+        HeldNav held;
+        bool post = false;
+        if (transition & TT_FORWARD_BACK_FLAG) {
+          held.mKind = HistoryStep(aBrowser, url);
+          held.mURL = UTF8Of(url);
+        } else if (method.length && ![method isEqualToString:@"GET"]) {
+          // Held in the network stack, with its body (OnBeforePostLoad).
+          post = true;
+          std::lock_guard<std::mutex> lock(gPostLock);
+          gPendingPosts[aBrowser->get_identifier(aBrowser)] = {
+              entry->mId, UTF8Of(url), aUserGesture != 0};
+        } else {
+          held.mKind = "load";
+        }
+        // A step whose direction can't be told is still stopped and asked
+        // about: "stay" leaves the page where it is.
+        if (!post && held.mKind.empty()) {
+          held.mKind = "stay";
+        }
+        if (!post) {
+          cancel = 1;
+          NSMutableDictionary* detail = [NSMutableDictionary
+              dictionaryWithDictionary:@{
+                @"url" : url,
+                @"kind" : @(held.mKind.c_str()),
+                @"gesture" : @(aUserGesture != 0)
+              }];
+          if (held.mKind == "load" || held.mKind == "stay") {
+            HeldNavs().erase(entry->mId);
+          } else {
+            held.mToken = gNextHeldToken++;
+            detail[@"token"] = @(held.mToken);
+            HeldNavs()[entry->mId] = std::move(held);
+          }
+          NotifyListener(entry->mId, @"vpnnavigate", ToJSON(detail));
+        }
+      }
+    }
+  }
+  Rel(aRequest);
+  Rel(aFrame);
+  Rel(aBrowser);
+  return cancel;
+}
+
+// W32 Chromium UI (V1): the form submission OnBeforeBrowse let through,
+// on CEF's IO thread. It waits here (RV_CONTINUE_ASYNC) while Gecko asks;
+// its body goes to Gecko in case the answer is Firefox.
+cef_return_value_t CEF_CALLBACK OnBeforePostLoad(
+    cef_resource_request_handler_t*, cef_browser_t* aBrowser,
+    cef_frame_t* aFrame, cef_request_t* aRequest, cef_callback_t* aCallback) {
+  cef_return_value_t result = RV_CONTINUE;
+  @autoreleasepool {
+    std::string url = aRequest ? UTF8Of(FromUserFree(aRequest->get_url(aRequest)))
+                               : std::string();
+    PendingPost pending;
+    if (aBrowser && aCallback) {
+      std::lock_guard<std::mutex> lock(gPostLock);
+      auto it = gPendingPosts.find(aBrowser->get_identifier(aBrowser));
+      if (it != gPendingPosts.end() && it->second.mURL == url) {
+        pending = it->second;
+        gPendingPosts.erase(it);
+      }
+    }
+    if (pending.mTabId) {
+      std::vector<uint8_t> body;
+      const bool copied = CopyPostBody(aRequest, body);
+      CefStr name(@"Content-Type");
+      std::string contentType = UTF8Of(
+          FromUserFree(aRequest->get_header_by_name(aRequest, name.get())));
+      std::string method =
+          UTF8Of(FromUserFree(aRequest->get_method(aRequest)));
+      const uint32_t token = gNextHeldToken++;
+      {
+        // The callback's reference is the held post's.
+        std::lock_guard<std::mutex> lock(gPostLock);
+        gHeldPosts[token] = {pending.mTabId, aCallback};
+      }
+      aCallback = nullptr;
+      result = RV_CONTINUE_ASYNC;
+      NS_DispatchToMainThread(NS_NewRunnableFunction(
+          "WhimsyChromium::HeldPost",
+          [id = pending.mTabId, gesture = pending.mGesture, token, url, method,
+           contentType, copied, body = std::move(body)] {
+            if (!FindEntry(id)) {
+              CancelHeldPosts(id, token);
+              return;
+            }
+            NSMutableDictionary* detail =
+                [NSMutableDictionary dictionaryWithDictionary:@{
+                  @"url" : @(url.c_str()),
+                  @"kind" : @"post",
+                  @"token" : @(token),
+                  @"method" : @(method.c_str()),
+                  @"gesture" : @(gesture),
+                }];
+            // Firefox sends the same body if the answer is Firefox; one it
+            // can't (files, or too big) opens the form's page instead.
+            if (copied) {
+              NSData* data = [NSData dataWithBytes:body.data()
+                                            length:body.size()];
+              detail[@"body"] = [data base64EncodedStringWithOptions:0];
+              if (!contentType.empty()) {
+                detail[@"contentType"] = @(contentType.c_str());
+              }
+            }
+            NotifyListener(id, @"vpnnavigate", ToJSON(detail));
+          }));
+    }
+  }
+  Rel(aCallback);
+  Rel(aRequest);
+  Rel(aFrame);
+  Rel(aBrowser);
+  return result;
+}
+
+cef_resource_request_handler_t gPostHandler;
+
+// On CEF's IO thread: only the main-frame request of a form submission
+// OnBeforeBrowse let through gets a handler; everything else loads as it
+// would without one.
+cef_resource_request_handler_t* CEF_CALLBACK GetResourceRequestHandler(
+    cef_request_handler_t*, cef_browser_t* aBrowser, cef_frame_t* aFrame,
+    cef_request_t* aRequest, int aIsNavigation, int, const cef_string_t*,
+    int*) {
+  bool held = false;
+  if (aIsNavigation && aBrowser && aRequest &&
+      aRequest->get_resource_type(aRequest) == RT_MAIN_FRAME) {
+    @autoreleasepool {
+      std::string url = UTF8Of(FromUserFree(aRequest->get_url(aRequest)));
+      std::lock_guard<std::mutex> lock(gPostLock);
+      auto it = gPendingPosts.find(aBrowser->get_identifier(aBrowser));
+      held = it != gPendingPosts.end() && it->second.mURL == url;
+    }
+  }
+  Rel(aRequest);
+  Rel(aFrame);
+  Rel(aBrowser);
+  return held ? &gPostHandler : nullptr;
+}
+
 int CEF_CALLBACK GetAuthCredentials(cef_request_handler_t*,
                                     cef_browser_t* aBrowser,
                                     const cef_string_t* aOrigin, int aProxy,
@@ -2541,6 +3391,10 @@ void InitHandlers() {
   gRequest.get_auth_credentials = GetAuthCredentials;
   gRequest.on_certificate_error = OnCertificateError;
   gRequest.on_render_process_terminated = OnRenderProcessTerminated;
+  gRequest.on_before_browse = OnBeforeBrowse;
+  gRequest.get_resource_request_handler = GetResourceRequestHandler;
+  InitStatic(gPostHandler);
+  gPostHandler.on_before_resource_load = OnBeforePostLoad;
 
   InitStatic(gJSDialog);
   gJSDialog.on_jsdialog = OnJSDialog;
@@ -3194,6 +4048,7 @@ NSDictionary* DoShutdown(NSString* aReason, bool aDeferCef) {
         if (child && IsEntryFocused(entry)) {
           [[child window] makeFirstResponder:child];
         }
+        CancelHeldPosts(entry.mId);
         if (entry.mBrowser) {
           if (cef_browser_host_t* host =
                   entry.mBrowser->get_host(entry.mBrowser)) {
@@ -4261,6 +5116,14 @@ nsWhimsyChromium::DestroyTab(uint32_t aId) {
   [entry->mHost release];
   [entry->mStore release];
   gTabs->RemoveElementsBy([aId](const TabEntry& e) { return e.mId == aId; });
+  HeldNavs().erase(aId);
+  CancelHeldPosts(aId);
+  {
+    std::lock_guard<std::mutex> lock(gPostLock);
+    for (auto it = gPendingPosts.begin(); it != gPendingPosts.end();) {
+      it = it->second.mTabId == aId ? gPendingPosts.erase(it) : std::next(it);
+    }
+  }
   UpdateHoles(child);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
@@ -4407,6 +5270,194 @@ nsWhimsyChromium::LoginAction(uint32_t aId, const nsAString& aEpoch,
                             " { detail: %@ })); })();",
                            JSStringLiteral(origin),
                            JSStringLiteral(@(entry->mLoginAct.c_str())),
+                           ToJSON(detail)]);
+  Rel(frame);
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+namespace {
+bool IsNotifyPermission(NSString* aPermission) {
+  return [aPermission isKindOfClass:[NSString class]] &&
+         ([aPermission isEqualToString:@"granted"] ||
+          [aPermission isEqualToString:@"denied"] ||
+          [aPermission isEqualToString:@"default"]);
+}
+}  // namespace
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetNavigationGate(uint32_t aId, bool aGate) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  entry->mNavGate = aGate;
+  if (!aGate) {
+    // One OnBeforeBrowse noted that never reached the network stack (a
+    // cached page, say) mustn't hold a later one.
+    std::lock_guard<std::mutex> lock(gPostLock);
+    for (auto it = gPendingPosts.begin(); it != gPendingPosts.end();) {
+      it = it->second.mTabId == aId ? gPendingPosts.erase(it) : std::next(it);
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ReplayNavigation(uint32_t aId, uint32_t aToken,
+                                   bool* aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  *aOut = false;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_OK;
+  }
+  // A held form submission goes on as the page sent it.
+  std::vector<cef_callback_t*> posts = TakeHeldPosts(aId, aToken);
+  if (!posts.empty()) {
+    for (cef_callback_t* cb : posts) {
+      cb->cont(cb);
+      Rel(cb);
+    }
+    *aOut = true;
+    return NS_OK;
+  }
+  auto it = HeldNavs().find(aId);
+  if (it == HeldNavs().end() || it->second.mToken != aToken) {
+    return NS_OK;
+  }
+  HeldNav held = std::move(it->second);
+  HeldNavs().erase(it);
+  cef_browser_t* b = entry->mBrowser;
+  const bool back = held.mKind == "back";
+  if (!(back ? b->can_go_back(b) : b->can_go_forward(b))) {
+    return NS_OK;
+  }
+  // Only needed while the gate is on; a leftover one would let the
+  // next navigation through.
+  entry->mNavBypass = entry->mNavGate;
+  if (back) {
+    b->go_back(b);
+  } else {
+    b->go_forward(b);
+  }
+  *aOut = true;
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::DropNavigation(uint32_t aId, uint32_t aToken) {
+  CancelHeldPosts(aId, aToken);
+  auto it = HeldNavs().find(aId);
+  if (it != HeldNavs().end() && it->second.mToken == aToken) {
+    HeldNavs().erase(it);
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::SetNotificationPermission(const nsAString& aDataStoreId,
+                                            const nsAString& aOrigin,
+                                            const nsAString& aPermission) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSString* permission = nsCocoaUtils::ToNSString(aPermission);
+  if (!origin.length || ![WebOriginOf(origin) isEqualToString:origin] ||
+      !IsNotifyPermission(permission)) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  std::string key = std::string(nsCocoaUtils::ToNSString(aDataStoreId)
+                                    .UTF8String ?: "") +
+                    "|" + origin.UTF8String;
+  if ([permission isEqualToString:@"default"]) {
+    NotifyPermissions().erase(key);
+  } else {
+    NotifyPermissions()[key] = permission.UTF8String;
+  }
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::NotifyAction(uint32_t aId, const nsAString& aEpoch,
+                               const nsAString& aOrigin,
+                               const nsAString& aActionJson) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mBrowser) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  NSString* origin = nsCocoaUtils::ToNSString(aOrigin);
+  NSDictionary* action = DictFromJSON(aActionJson);
+  NSString* kind = action[@"k"];
+  // As loginAction: the same document and origin, checked here and again
+  // in the page (a new document has a new mNotifyAct).
+  if (aEpoch.IsEmpty() || entry->mNotifyAct.empty() ||
+      !aEpoch.Equals(NS_ConvertUTF8toUTF16(entry->mEpoch)) ||
+      !origin.length ||
+      ![origin isEqualToString:MainFrameOriginOf(entry->mBrowser)] ||
+      ![kind isKindOfClass:[NSString class]]) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  id rawId = action[@"id"];
+  NSNumber* nid = [rawId isKindOfClass:[NSNumber class]] ? rawId : nil;
+  NSDictionary* detail;
+  if ([kind isEqualToString:@"n-state"]) {
+    if (!IsNotifyPermission(action[@"permission"])) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"permission" : action[@"permission"]};
+  } else if ([kind isEqualToString:@"n-result"]) {
+    if (!nid || !IsNotifyPermission(action[@"permission"])) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"permission" : action[@"permission"]};
+  } else if ([kind isEqualToString:@"n-event"]) {
+    NSString* type = action[@"type"];
+    if (!nid || ![type isKindOfClass:[NSString class]] ||
+        ![@[ @"show", @"click", @"close", @"error" ] containsObject:type]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"type" : type};
+  } else if ([kind isEqualToString:@"n-list"]) {
+    // getNotifications(): the open notifications this origin's service
+    // worker registration showed, as Gecko keeps them.
+    NSArray* items = action[@"items"];
+    if (!nid || ![items isKindOfClass:[NSArray class]]) {
+      return NS_ERROR_INVALID_ARG;
+    }
+    for (id item in items) {
+      if (![item isKindOfClass:[NSDictionary class]]) {
+        return NS_ERROR_INVALID_ARG;
+      }
+    }
+    detail = @{@"k" : kind, @"id" : nid, @"items" : items};
+  } else {
+    return NS_ERROR_INVALID_ARG;
+  }
+  if (detail[@"permission"]) {
+    std::string key =
+        std::string(entry->mStore ? entry->mStore.UTF8String : "") + "|" +
+        origin.UTF8String;
+    if ([detail[@"permission"] isEqualToString:@"default"]) {
+      NotifyPermissions().erase(key);
+    } else {
+      NotifyPermissions()[key] = [detail[@"permission"] UTF8String];
+    }
+  }
+  cef_frame_t* frame = MainFrameOf(entry);
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  RunScriptInFrame(
+      frame,
+      [NSString
+          stringWithFormat:@"(() => { if (location.origin !== %@) { return; }"
+                            " window.dispatchEvent(new CustomEvent(%@,"
+                            " { detail: %@ })); })();",
+                           JSStringLiteral(origin),
+                           JSStringLiteral(@(entry->mNotifyAct.c_str())),
                            ToJSON(detail)]);
   Rel(frame);
   return NS_OK;

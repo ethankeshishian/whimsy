@@ -1131,3 +1131,14 @@ mark.whimsy-search-mark {
   font-size: 12px;
   color: var(--text-color-error, light-dark(#d0342c, #ff848b));
 }
+
+/* W32 Chromium UI (V1): the Chromium row in the VPN card, its label and
+   the three choices on one line. */
+#whimsyVpnChromium {
+  margin-block: 8px;
+
+  .whimsy-surface-seg {
+    flex: none;
+    min-width: 22em;
+  }
+}

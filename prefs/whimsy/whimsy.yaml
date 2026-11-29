@@ -6,6 +6,7 @@
 # whimsy/overlay.py into features.yaml, off when Zen ships the same feature.
 
 # The browser interface's zoom, in percent. Web pages keep their own zoom.
+
 - name: whimsy.ui-zoom
   value: 100
 
@@ -118,6 +119,7 @@
 # chevron; remembered for every tab).
 - name: whimsy.media.eq-bands-open
   value: false
+
 # Ambient sound (⌘K "Ambient Sound…"): the volume slider's last value
 # (0-100) and the last sound played ("", "rain", "cafe", "woods",
 # "fireplace", "ocean" or "brown"), remembered across sessions.
@@ -198,6 +200,7 @@
 # "islands" (Opera Tab Islands-style, one level, colored pill per root).
 - name: whimsy.tabs.tree-style
   value: tree
+
 # batch6 #7: Shift+click a link opens it in a split instead of Peek. Off by
 # default: Shift+click opens Peek (Glance) as in Arc (W8-16), beside Zen's
 # Option+click.
@@ -210,32 +213,41 @@
 # window instead.
 - name: whimsy.private.in-window
   value: true
+
 # W24: Settings → Privacy & Security → "Keep adult sites out of history".
 # The page loads normally; its visit isn't kept (WhimsyAdultHistory).
 - name: whimsy.adult-history.enabled
   value: true
+
 # W27/W29: Settings → Privacy & Security → "Remove details from photos you
 # upload". Photos chosen in file inputs, dropped on pages, or pasted lose the
 # kinds of details ticked below, losslessly (WhimsyImageMetadata). Off by
 # default. With .ask on, a sheet asks before each upload that has details.
 - name: whimsy.privacy.strip-image-metadata
   value: false
+
 - name: whimsy.privacy.strip-image-metadata.location
   value: true
+
 - name: whimsy.privacy.strip-image-metadata.camera
   value: true
+
 - name: whimsy.privacy.strip-image-metadata.date
   value: false
+
 - name: whimsy.privacy.strip-image-metadata.other
   value: true
+
 - name: whimsy.privacy.strip-image-metadata.ask
   value: true
+
 # batch10: Library sidebar panels.
 
 # Profile subdirectory a screenshot capture is saved into (Library → Files).
 # Empty means the default, "whimsy-captures".
 - name: whimsy.captures.folder
   value: ""
+
 # batch13: page & reading
 # Show Whimsy's menu bar icon (macOS, Settings → Look and Feel): a quick
 # window and recent tabs, reachable without focusing a Whimsy window first.
@@ -257,6 +269,7 @@
 # it faster, others find it distracting.
 - name: whimsy.reader.bionic
   value: false
+
 # batch7: seasonal themes
 # Seasonal touches (WhimsySeasons' calendar): loading colors, balloon costumes,
 # command bar trim, Balloon Dash and changelog art (Settings → Look and Feel → Look);
@@ -278,6 +291,7 @@
 # Library page-attached notes use Firefox canonical URLs and TabNotes storage.
 - name: browser.tabs.notes.enabled
   value: true
+
 # batch7b: offline game (whimsy://game). Visual style: "gradient" (the app
 # icon's colours) or "retro" (a pixel palette, chiptune off by default). Its
 # own switch is on the game page itself, not in Settings.
@@ -307,6 +321,7 @@
 # shown, so it only shows once a year.
 - name: whimsy.year.last-toast-year
   value: 0
+
 # tierC-claude, W23: outside agents' local MCP server on 127.0.0.1. Its
 # port (picked at random the first time, then kept so the connect command
 # keeps working) and the retired bearer-token pref (the token lives in a
@@ -316,6 +331,7 @@
 
 - name: whimsy.claude.token
   value: ""
+
 # meeting: Next meeting in the sidebar (Library → Meetings).
 # Read macOS Calendar (EventKit). Off until the person turns it on, which is
 # when Whimsy asks macOS for calendar access.
@@ -331,6 +347,7 @@
 # meeting until 10 minutes after it starts.
 - name: whimsy.next-meeting.sidebar-card
   value: true
+
 # ext: per-space extensions (WhimsySpaceExtensions.sys.mjs)
 # whimsy.extensions.space-visibility ({extensionId: {spaces: [uuid, ...]}})
 # and whimsy.extensions.space-isolation-managed ([extensionId, ...]) have no
@@ -366,6 +383,7 @@
 
 - name: app.releaseNotesURL.prompt
   value: "about:whimsy?tab=changelog"
+
 # tierC-vpn: VPN (Firefox's built-in IP Protection, engine/toolkit/components
 # and engine/browser/components/ipprotection). Firefox ships this off; Whimsy
 # turns on the master switch (Settings → Privacy & Security; also the real
@@ -389,6 +407,7 @@
 # vpnspace: empty protects all containers; otherwise comma-separated context IDs.
 - name: browser.ipProtection.whimsy.userContextIds
   value: ""
+
 # Nimbus rollouts let Mozilla flip the defaults of any unlocked pref
 # remotely, aimed at Firefox release users (Whimsy reports channel
 # "release"). They can undo Zen's and Whimsy's own defaults, and Whimsy gets
@@ -451,7 +470,6 @@
 - name: whimsy.spaces.emoji-skin-tone
   value: 0
 
-
 # wave3/glass: Liquid Glass (Settings → Look and Feel, macOS 26 and later).
 # The window's backdrop becomes the system glass material (NSGlassEffectView,
 # whimsy-nsCocoaWindow-mm.patch) and the sidebar and toolbars go see-through
@@ -468,12 +486,10 @@
 - name: whimsy.field-editor.button
   value: true
 
-
 # wave3: handoff. Offer the current page to your other Apple devices
 # (Firefox's Handoff; private tabs and Scratch are never offered).
 - name: whimsy.handoff.send
   value: true
-
 
 # wave3: playlist. Download saved media into the profile for offline play.
 - name: whimsy.playlist.offline-download
@@ -666,10 +682,12 @@
 
 - name: ui.textSelectAttentionForeground
   value: "#1d1a26"
+
 # wave7/focus: paste guard. The person's own on/off ("Turn Paste Guard On/Off"
 # in the command bar); whimsy.feature.paste-guard is the master switch.
 - name: whimsy.paste-guard.enabled
   value: true
+
 # wave7/teach: Teach once (WhimsyTeach.sys.mjs). "Show tips" in Settings →
 # General → Tips; the hints already shown (or already known: their shortcut
 # was used), comma-separated. Both sync, so a tip seen on one Mac isn't
@@ -771,6 +789,7 @@
 # wave9: Battery saver (threshold, auto-off, throttles).
 - name: whimsy.battery-saver.enabled
   value: true
+
 # wave7/easel: Sync of easels over Firefox Sync's prefs engine
 # (WhimsyEaselSync: text, shapes, drawings, links and capture pages; no
 # images; capped in size). Off: easels stay on this device.
@@ -910,6 +929,7 @@
 # The AI-off ⌘E toast has shown; the next ⌘E opens setup. Reset when AI turns on.
 - name: whimsy.chat.ai-off-toast-seen
   value: false
+
 # W23 agent-core
 # Outside agents (Claude Code and other MCP apps) may use Whimsy. Off until
 # turned on; never while AI is off.
@@ -1022,6 +1042,7 @@
 # Hold Fn (300ms) to dictate into the focused field (Settings › Media).
 - name: whimsy.dictation.hold-fn
   value: true
+
 # W23 page-act
 # Language pairs ("fr>en") where "Translate better with <provider>" is
 # ticked, as a JSON list. Empty: Firefox's translation for every pair.
@@ -1077,12 +1098,15 @@
 
 - name: whimsy.dark-pages.offered
   value: false
+
 # W24 annotations: last highlight color chosen ("yellow", "green", "blue", "pink").
 - name: whimsy.annotations.color
   value: "yellow"
+
 # W29 pen: last freehand pen line width ("thin" or "thick") and first-use hint count.
 - name: whimsy.annotations.pen-width
   value: "thin"
+
 - name: whimsy.annotations.pen-hint-shown
   value: 0
 
@@ -1090,6 +1114,7 @@
 # Minimap in the command bar). Off by default.
 - name: whimsy.minimap.enabled
   value: false
+
 # W28: Keep Window on Top (Settings → Look and Feel, macOS only). One
 # global setting for every Whimsy window, including Mini Whimsy; it
 # persists across restarts (WhimsyWindowOnTop.sys.mjs).
@@ -1105,8 +1130,6 @@
 - name: whimsy.webkit.datastores
   value: "{ }"
 
-
-
 # W30 svg-save: the Save image dialog's last Background choice: "clear",
 # "white" or "page" (the solid colour behind the SVG).
 - name: whimsy.svg-save.background
@@ -1118,14 +1141,19 @@
 # approved mockup draws it; the rest start on.
 - name: whimsy.ai.agent.pause.delete
   value: true
+
 - name: whimsy.ai.agent.pause.account
   value: true
+
 - name: whimsy.ai.agent.pause.submit
   value: false
+
 - name: whimsy.ai.agent.pause.new-site-data
   value: true
+
 - name: whimsy.ai.agent.pause.download
   value: true
+
 - name: whimsy.ai.agent.pause.sign-in
   value: true
 
@@ -1145,3 +1173,9 @@
 
 - name: whimsy.hover-connect.delay-ms
   value: 150
+
+# W32 Chromium UI (V1): what a Chromium tab does while the VPN is on:
+# "ask" (the in-tab question), "firefox" (open the page in Firefox), or
+# "continue" (load it in Chromium, without the VPN). Settings, under VPN.
+- name: whimsy.chromium.vpn
+  value: "ask"

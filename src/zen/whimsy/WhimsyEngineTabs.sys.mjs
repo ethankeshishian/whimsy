@@ -254,6 +254,7 @@ export const WhimsyEngineTabs = {
     tab.setAttribute(state.tabAttribute, "true");
     browser.setAttribute(state.tabAttribute, "true");
     this._sessionStates.set(browser.permanentKey, state);
+    this._adapterOf(state)?.onTabCreated?.(tab, state);
 
     // Expose the engine tab's live nsIURI through browser.currentURI so
     // WhimsySiteSettings, ZenSiteDataPanel, gURLBar, and ⌘K see the live site
@@ -459,6 +460,7 @@ export const WhimsyEngineTabs = {
     const { browser, id } = state;
     this._cancelMediaPrompts(state);
     this._closeLoginPopup(tab);
+    this._pageGone(tab, state);
     if (state.crashed) {
       tab.removeAttribute("crashed");
     }
@@ -570,13 +572,24 @@ export const WhimsyEngineTabs = {
   },
 
   async loadURLInTab(tab, url, { waitForLoad = true } = {}) {
-    const state = this.stateOf(tab);
+    let state = this.stateOf(tab);
     if (!state) {
       return false;
     }
     const uri = safeNewURI(url);
     if (!uri) {
       return false;
+    }
+    // W32 Chromium UI: the adapter may hold the load (Chromium asks before
+    // it skips the VPN) or send it to Firefox instead.
+    const adapter = this._adapterOf(state);
+    if (adapter?.beforeLoadURL) {
+      if (!(await adapter.beforeLoadURL(tab, state, uri))) {
+        return false;
+      }
+      if (this.stateOf(tab) != state) {
+        return false;
+      }
     }
     state.url = uri.spec;
     state.uri = uri;
@@ -801,6 +814,9 @@ export const WhimsyEngineTabs = {
         const loading = data == "true";
         state.loading = loading;
         if (loading) {
+          // W32 Chromium UI: a new load ends the page's toasts, prompts,
+          // and notifications.
+          this._pageGone(tab, state);
           tab.setAttribute("busy", "true");
         } else {
           tab.removeAttribute("busy");
@@ -861,6 +877,7 @@ export const WhimsyEngineTabs = {
       // W32: WebKit's delegate requests and failures, answered by Gecko's
       // own prompts, pages, and services.
       case "crashed":
+        this._pageGone(tab, state);
         this._onCrashed(tab, state);
         break;
       case "neterror":
@@ -882,6 +899,18 @@ export const WhimsyEngineTabs = {
         this._onMedia(tab, state, id, parseJSON(data)).catch(e => {
           console.error("WhimsyWebKit: media request failed", e);
         });
+        break;
+      // W32 Chromium UI: what only the adapter handles (media that can't
+      // play, Notification shim messages, and navigations held for the
+      // VPN question).
+      case "mediaerror":
+      case "notification":
+      case "vpnnavigate":
+        try {
+          this._adapterOf(state)?.onEngineEvent?.(tab, state, type, parseJSON(data));
+        } catch (e) {
+          console.error(`WhimsyEngineTabs: ${type} event failed`, e);
+        }
         break;
       // W32 parity: Gecko's own context menu (WhimsyEngineContextMenu).
       case "contextmenu":
@@ -968,6 +997,7 @@ export const WhimsyEngineTabs = {
     }
     this._cancelMediaPrompts(state);
     this._closeLoginPopup(tab);
+    this._pageGone(tab, state);
     try {
       svc.destroyTab(state.id);
     } catch {}
@@ -1081,6 +1111,13 @@ export const WhimsyEngineTabs = {
     if (!state || state.id || !svc || !tab.linkedPanel) {
       return;
     }
+    // W32 Chromium UI (V1): the adapter may ask first (Chromium, before
+    // the page comes back without the VPN); it resumes the tab itself
+    // once the answer is to continue.
+    const adapter = this._adapterOf(state);
+    if (adapter?.beforeResume && !adapter.beforeResume(tab, state)) {
+      return;
+    }
     const { win } = state;
     let id = 0;
     try {
@@ -1090,6 +1127,7 @@ export const WhimsyEngineTabs = {
       return;
     }
     state.id = id;
+    this._adapterOf(state)?.onTabCreated?.(tab, state);
     this._ignorePersonalWords(svc, id);
     if (!state.uriHooked) {
       this._hookURI(state);
@@ -1150,6 +1188,17 @@ export const WhimsyEngineTabs = {
   // W32: Gecko pages shown in place of the WKWebView (the certificate error
   // page and the tab-crashed page). The parked Gecko <browser> shows them,
   // with its own address, title, and Back/Reload handling.
+
+  // W32 Chromium UI: the engine's page went away (a new load, a discard, a
+  // crash, or the tab's engine state ending). The adapter drops what
+  // belonged to that page.
+  _pageGone(tab, state) {
+    try {
+      this._adapterOf(state)?.onPageGone?.(tab, state);
+    } catch (e) {
+      console.error("WhimsyEngineTabs: onPageGone failed", e);
+    }
+  },
 
   _enterGeckoPage(tab, state, kind) {
     state.geckoPage = kind;
