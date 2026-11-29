@@ -1903,7 +1903,10 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
       @"AutofillServerCommunication,Prewarm,HttpDiskCachePrewarming,"
       @"PrewarmServiceWorkerRegistrationForDSE,DeviceBoundSessionsDsePrewarmer,"
       @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
-      @"AimServerRequestOnIdentityChangeEnabled";
+      @"AimServerRequestOnIdentityChangeEnabled,"
+      // A page brought back from the back/forward cache skips
+      // OnBeforeBrowse, so a VPN space couldn't hold the step.
+      @"BackForwardCache";
   AppendSwitch(aCmd, @"disable-background-networking");
   AppendSwitch(aCmd, @"disable-domain-reliability");
   AppendSwitch(aCmd, @"disable-component-update");
