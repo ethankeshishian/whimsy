@@ -314,6 +314,7 @@ export const WhimsyChatContextUI = {
     const thread = panel.thread;
     const token = (panel._chipToken = (panel._chipToken ?? 0) + 1);
     if (!thread || lazy.WhimsyAIContext.isPrivate(win.gBrowser.selectedTab)) {
+      panel._chipsShown = null;
       panel.chips.replaceChildren();
       await this.markReadTabs(win);
       return;
@@ -325,6 +326,19 @@ export const WhimsyChatContextUI = {
     this._shown ??= new Map();
     this._shown.set(keyOf(thread), ctx.chips);
     panel.contextNeeds = this.needsOf(ctx);
+    // W33: a refresh that changes nothing a chip shows (the connectors'
+    // poll each minute during a meeting, a page load) keeps the chips'
+    // nodes, so a focused chip keeps focus and a click on one isn't lost
+    // to a node swapped out under the pointer.
+    const shown = JSON.stringify([
+      keyOf(thread),
+      ctx.chips.map(c => [c.id, c.kind, c.label ?? "", c.icon ?? "", c.counts ?? {}, !!c.live, c.warning || null]),
+    ]);
+    if (panel._chipsShown == shown && panel.chips.lastElementChild?.classList.contains("whimsy-chat-chip-add")) {
+      await this.markReadTabs(win);
+      return;
+    }
+    panel._chipsShown = shown;
     const nodes = ctx.chips.map(chip => this.chip(panel, chip));
     nodes.push(
       h(doc, "button", {

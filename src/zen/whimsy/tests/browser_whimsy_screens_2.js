@@ -272,7 +272,18 @@ add_task(async function video_captions() {
     await BrowserTestUtils.synthesizeMouseAtCenter("#video", { type: "mousemove" }, browser);
     await TestUtils.waitForCondition(async () => (await state())?.shown, "The control shows");
     const { cc } = await state();
+    // The pointer goes to CC first, as a hand would: a control the pointer
+    // is on doesn't fade on idle (2.5s, easily spent on a loaded machine)
+    // or when the pointer leaves the page.
+    await BrowserTestUtils.synthesizeMouseAtPoint(cc.x, cc.y, { type: "mousemove" }, browser);
+    await TestUtils.waitForCondition(async () => (await state())?.shown, "The control stays with the pointer on CC");
     await BrowserTestUtils.synthesizeMouseAtPoint(cc.x, cc.y, {}, browser);
+    // W33 flaky: say what the control was doing if CC didn't take.
+    const pressed = await TestUtils.waitForCondition(async () => (await state())?.cc.pressed, "CC is pressed").catch(e => e);
+    if (pressed !== true) {
+      info(`CC at ${JSON.stringify(cc)}; the control now: ${JSON.stringify(await state())}`);
+    }
+    ok(pressed === true, "CC is pressed");
     await SpecialPowers.spawn(browser, [], async () => {
       const video = content.document.getElementById("video");
       const seeked = new Promise(resolve => video.addEventListener("seeked", resolve, { once: true }));
@@ -282,7 +293,16 @@ add_task(async function video_captions() {
     await TestUtils.waitForCondition(
       async () => (await state())?.captions?.text == "Where is the library?",
       "The translated cue shows"
-    );
+    ).catch(async e => {
+      info(`The captions now: ${JSON.stringify((await state())?.captions)}`);
+      const media = await SpecialPowers.spawn(browser, [], () => {
+        const video = content.document.getElementById("video");
+        const track = video.textTracks[0];
+        return { time: video.currentTime, ready: video.readyState, mode: track.mode, cues: track.cues?.length ?? null, active: [...(track.activeCues ?? [])].map(c => c.text), trackState: video.querySelector("track").readyState };
+      });
+      info(`The video now: ${JSON.stringify(media)}`);
+      throw e;
+    });
     await BrowserTestUtils.synthesizeMouseAtCenter("#video", { type: "mousemove" }, browser);
     await new Promise(resolve => setTimeout(resolve, 200)); // The 120ms fades.
     await shot("wave5-video-captions", browser.browsingContext.currentWindowGlobal);

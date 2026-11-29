@@ -888,6 +888,61 @@ HOTFIXES = [
                "        }\n"
                "      }\n",
     },
+    # W33 flaky (security_actor_principals, side_panel_pip_resize): a Glance
+    # opened without a link's rect (a content message, the context menu, a
+    # popover) grows out of the last element pressed, which every mousedown
+    # records, links or not. After a press on a tall page that rect can be
+    # taller than any surface (GFX "invalid size (CDT) Size(1130,66569)"),
+    # so drawSnapshot rejects with NS_ERROR_FAILURE. The opening's async
+    # executor then throws: the promise never settles, animatingOpen stays
+    # set and the page stays at opacity 0. Without a preview Zen already
+    # opens the Glance directly, so a failed preview does the same.
+    {
+        "id": "glance-preview-failure",
+        "file": "src/zen/glance/ZenGlanceManager.mjs",
+        "why": "A link preview that can't be drawn must not leave the Glance "
+               "opening forever with its page hidden.",
+        "old": "    return await this.#imageBitmapToObjectURL(\n"
+               "      await window.browsingContext.currentWindowGlobal.drawSnapshot(\n"
+               "        rect,\n"
+               "        zoomLevel * (window.devicePixelRatio || 1),\n"
+               "        \"transparent\",\n"
+               "        undefined\n"
+               "      )\n"
+               "    );\n"
+               "  }\n",
+        "new": "    // Whimsy hotfix: a preview that can't be drawn (a rect larger than\n"
+               "    // any surface, a paint that fails) means no preview, not a stuck Glance.\n"
+               "    try {\n"
+               "      return await this.#imageBitmapToObjectURL(\n"
+               "        await window.browsingContext.currentWindowGlobal.drawSnapshot(\n"
+               "          rect,\n"
+               "          zoomLevel * (window.devicePixelRatio || 1),\n"
+               "          \"transparent\",\n"
+               "          undefined\n"
+               "        )\n"
+               "      );\n"
+               "    } catch (error) {\n"
+               "      console.warn(\"[glance]: no link preview:\", error);\n"
+               "      return null;\n"
+               "    }\n"
+               "  }\n",
+    },
+    {
+        "id": "glance-no-preview-shows-page",
+        "file": "src/zen/glance/ZenGlanceManager.mjs",
+        "why": "The opening hides the page until the preview fades it in; "
+               "with no preview it must show the page directly.",
+        "old": "    // we just fall back to always showing the browser directly.\n"
+               "    if (data.elementData) {\n",
+        "new": "    // we just fall back to always showing the browser directly.\n"
+               "    if (!data.elementData) {\n"
+               "      // Whimsy hotfix: the opening hid the page for a preview that\n"
+               "      // couldn't be drawn; show it directly.\n"
+               "      this.contentWrapper.style.opacity = \"\";\n"
+               "    }\n"
+               "    if (data.elementData) {\n",
+    },
     {
         "id": "window-sync-restore-events",
         "file": "src/zen/sessionstore/ZenWindowSync.sys.mjs",

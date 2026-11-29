@@ -478,14 +478,21 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
       data.width / zoomLevel,
       data.height / zoomLevel
     );
-    return await this.#imageBitmapToObjectURL(
-      await window.browsingContext.currentWindowGlobal.drawSnapshot(
-        rect,
-        zoomLevel * (window.devicePixelRatio || 1),
-        "transparent",
-        undefined
-      )
-    );
+    // Whimsy hotfix: a preview that can't be drawn (a rect larger than
+    // any surface, a paint that fails) means no preview, not a stuck Glance.
+    try {
+      return await this.#imageBitmapToObjectURL(
+        await window.browsingContext.currentWindowGlobal.drawSnapshot(
+          rect,
+          zoomLevel * (window.devicePixelRatio || 1),
+          "transparent",
+          undefined
+        )
+      );
+    } catch (error) {
+      console.warn("[glance]: no link preview:", error);
+      return null;
+    }
   }
 
   /**
@@ -746,6 +753,11 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
     // Only animate if there is element data, so we can apply a
     // nice fade-in effect to the content. But if it doesn't exist,
     // we just fall back to always showing the browser directly.
+    if (!data.elementData) {
+      // Whimsy hotfix: the opening hid the page for a preview that
+      // couldn't be drawn; show it directly.
+      this.contentWrapper.style.opacity = "";
+    }
     if (data.elementData) {
       gZenUIManager
         .elementAnimate(
