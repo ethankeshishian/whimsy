@@ -1053,7 +1053,7 @@ function fakeAlerts() {
     },
     closeAlert(name) {
       fake.closed.push(name);
-      fake.log.push(`closeAlert ${Math.round(Cu.now() - fake.t0)}ms`);
+      fake.log.push(`closeAlert ${Math.round(Date.now() - fake.t0)}ms`);
     },
     fire(name, topic) {
       const listener = fake.listeners.get(name);
@@ -1062,12 +1062,12 @@ function fakeAlerts() {
     // The page's messages Gecko heard, and when, for a failure's evidence.
     heard: [],
     log: [],
-    t0: Cu.now(),
+    t0: Date.now(),
   };
   const onMessage = WhimsyChromiumNotifications.onMessage;
   WhimsyChromiumNotifications.onMessage = function (tab, state, msg) {
     fake.heard.push(`${msg?.k}${msg?.id ? `#${msg.id}` : ""}${msg?.name ? `@${msg.name}` : ""}`);
-    fake.log.push(`${msg?.k} ${Math.round(Cu.now() - fake.t0)}ms`);
+    fake.log.push(`${msg?.k} ${Math.round(Date.now() - fake.t0)}ms`);
     return onMessage.apply(this, arguments);
   };
   fake.restore = () => {
@@ -1092,7 +1092,7 @@ function recentEvents(state, types) {
 // Waits for Firefox's alert aName to close; a timeout says what Gecko heard
 // from the page, what the engine passed on, and which alerts are open.
 async function waitAlertClosed(fake, tab, aName, what) {
-  const start = Math.round(Cu.now() - fake.t0);
+  const start = Math.round(Date.now() - fake.t0);
   try {
     await TestUtils.waitForCondition(() => fake.closed.includes(aName), what);
     Assert.ok(true, what);

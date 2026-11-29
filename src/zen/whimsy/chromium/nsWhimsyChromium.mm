@@ -2650,9 +2650,9 @@ int CEF_CALLBACK VisitNavEntry(cef_navigation_entry_visitor_t*,
   return 1;
 }
 
-// A step back or forward: which one, from the entry next to the current
-// one with this URL. Empty when it can't be told (a jump of more than one,
-// or the same URL on both sides).
+// A step back or forward: which one, from the entries next to the one the
+// page is on. Empty when it can't be told (a jump of more than one, or the
+// same URL on both sides).
 std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
   cef_browser_host_t* host = aBrowser->get_host(aBrowser);
   if (!host) {
@@ -2677,8 +2677,21 @@ std::string HistoryStep(cef_browser_t* aBrowser, NSString* aURL) {
     return "";
   }
   const std::string url = UTF8Of(aURL);
-  const bool back = cur > 0 && entries.mURLs[cur - 1] == url;
-  const bool forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  bool back = false;
+  bool forward = false;
+  if (entries.mURLs[cur] == url) {
+    // Chromium counts a step's pending entry as the current one, so this
+    // is where the step goes: the page's own entry sits next to it.
+    cef_frame_t* frame = aBrowser->get_main_frame(aBrowser);
+    const std::string committed =
+        frame ? UTF8Of(FromUserFree(frame->get_url(frame))) : "";
+    Rel(frame);
+    back = cur + 1 < count && entries.mURLs[cur + 1] == committed;
+    forward = cur > 0 && entries.mURLs[cur - 1] == committed;
+  } else {
+    back = cur > 0 && entries.mURLs[cur - 1] == url;
+    forward = cur + 1 < count && entries.mURLs[cur + 1] == url;
+  }
   if (back == forward) {
     return "";
   }
