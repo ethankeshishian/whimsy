@@ -373,6 +373,42 @@ add_task(async function test_firefox_while_gecko_parks() {
   }
 });
 
+// Open in Firefox loads the page in Gecko only once the park is done, so
+// the two top-level loads never overlap.
+add_task(async function test_firefox_load_waits_for_the_park() {
+  if (!requireChromium()) {
+    return;
+  }
+  clearRules();
+  const restore = acceptDownload();
+  const tab = await openFirefoxTab();
+  try {
+    await WhimsyWebKit.setTabEngine(tab, "chromium");
+    await waitForEngine(tab, "chromium");
+    const state = WhimsyEngineTabs.stateOf(tab);
+    await TestUtils.waitForCondition(() => !state.parkingGecko, "Gecko parked");
+    // A park still on its way.
+    state.parkingGecko = true;
+    let done = false;
+    const toFirefox = WhimsyWebKit.setTabEngine(tab, "firefox").then(ok => {
+      done = true;
+      return ok;
+    });
+    for (let i = 0; i < 5; i++) {
+      await TestUtils.waitForTick();
+    }
+    Assert.ok(!done, "Open in Firefox waits for the park");
+    Assert.equal(WhimsyWebKit.engineOf(tab), "chromium", "The tab stays in Chromium meanwhile");
+    WhimsyEngineTabs._parked(state);
+    Assert.ok(await toFirefox, "Open in Firefox went ahead once Gecko parked");
+    await waitForEngine(tab, "firefox");
+  } finally {
+    await removeTab(tab);
+    clearRules();
+    restore();
+  }
+});
+
 // Open in Firefox while the parked Gecko page's about:blank load is still
 // held up behind a busy content process (a slow page script; the verify
 // saw autoconsent's run past the slow-script limit): the page loads in
@@ -395,10 +431,7 @@ add_task(async function test_firefox_while_content_is_busy_parking() {
   try {
     await WhimsyWebKit.setTabEngine(tab, "chromium");
     await waitForEngine(tab, "chromium");
-    const state = WhimsyEngineTabs.stateOf(tab);
-    Assert.ok(state.parkingGecko, "Gecko is still parking when Firefox is asked for");
     Assert.ok(await WhimsyWebKit.setTabEngine(tab, "firefox"), "Open in Firefox went ahead");
-    Assert.ok(!state.parkingGecko, "Firefox's load waited for the park");
     await waitForEngine(tab, "firefox");
     await busy;
     await TestUtils.waitForTick();

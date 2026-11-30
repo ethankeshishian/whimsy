@@ -1616,20 +1616,18 @@ add_webkit_task(async function test_w32_http_auth_uses_firefox_auth_prompt() {
 });
 
 // A camera request that comes while the parked Gecko page's about:blank is
-// held up (here behind a busy content process) waits for the park: the
-// park's commit would otherwise take the doorhanger down unanswered.
+// still on its way waits for the park: the park's commit would otherwise
+// take the doorhanger down unanswered.
 add_webkit_task(async function test_w32_camera_waits_for_the_park() {
   if (!requireWebKit()) {
     return;
   }
+  const { WhimsyEngineTabs } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
+  );
   await SpecialPowers.pushPrefEnv({ set: [["media.navigator.streams.fake", true]] });
-  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, gServer.url("/page1"));
-  const busy = SpecialPowers.spawn(tab.linkedBrowser, [], () => {
-    const end = Date.now() + 2500;
-    while (Date.now() < end) {
-      // Busy on purpose.
-    }
-  }).catch(() => {});
+  const tab = await openWebKitTab();
+  const state = WhimsyWebKit.stateOf(tab);
   const origin = `http://127.0.0.1:${gServer.port}`;
   const responses = [];
   const origRespond = WhimsyWebKit._respond;
@@ -1639,26 +1637,26 @@ add_webkit_task(async function test_w32_camera_waits_for_the_park() {
     camera: { name: "Whimsy Test Camera", id: "whimsy-test-camera" },
   });
   try {
-    await WhimsyWebKit.setTabEngine(tab, "webkit");
-    await TestUtils.waitForCondition(
-      () => tab.label == "WebKit Test Page One" && !tab.hasAttribute("busy"),
-      "WebKit loaded"
-    );
-    const state = WhimsyWebKit.stateOf(tab);
-    Assert.ok(state.parkingGecko, "Gecko is still parking when the page asks");
+    await TestUtils.waitForCondition(() => !state.parkingGecko, "Gecko parked");
+    // A park still on its way.
+    state.parkingGecko = true;
     const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
     WhimsyWebKit._onNativeEvent(tab, state.id, "media", JSON.stringify({ req: 91, origin, camera: true }));
+    for (let i = 0; i < 5; i++) {
+      await TestUtils.waitForTick();
+    }
+    Assert.ok(
+      !PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser),
+      "The doorhanger waits for the park"
+    );
+    WhimsyEngineTabs._parked(state);
     await shown;
-    Assert.ok(!state.parkingGecko, "The doorhanger waited for the park");
-    await busy;
-    await TestUtils.waitForTick();
     Assert.ok(
       PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser),
-      "The doorhanger stays up"
+      "Then Firefox's camera doorhanger asks"
     );
     Assert.deepEqual(responses, [], "Nothing answered the request for you");
   } finally {
-    await busy;
     PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)?.remove();
     if (PopupNotifications.panel.state != "closed") {
       PopupNotifications.panel.hidePopup();
