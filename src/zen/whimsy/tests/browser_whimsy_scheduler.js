@@ -14,7 +14,9 @@
 // tab to sleep, never the selected, pinned, Essential, or recent one; and one
 // owner per tab: Gecko's TabUnloader never unloads pinned tabs, Essentials,
 // or the tabs Whimsy keeps awake, and while the memory watcher calls it the
-// scheduler discards nothing, so one pressure event unloads at most one tab.
+// scheduler discards nothing, so one pressure event unloads at most one tab;
+// and the memory response Whimsy ships (W33) unloads tabs and sends
+// low-memory, which Firefox's own default outside Nightly did neither of.
 
 const { Scheduler, WhimsyScheduler, parsePmset } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyScheduler.sys.mjs"
@@ -430,6 +432,91 @@ add_task(async function test_memory_pressure_discards_lru() {
   ok(!WhimsyScheduler.mayDiscard(older), "The tab you're on may not sleep");
   ok(!WhimsyScheduler.mayDiscard(pinned), "nor a pinned tab");
   ok(!WhimsyScheduler.mayDiscard(oldest), "nor one already asleep");
+
+  WhimsyScheduler._lastDiscard = null;
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_shipped_memory_response() {
+  // W33: Firefox ships browser.lowMemoryResponseMask 0 outside Nightly, so
+  // macOS memory pressure unloaded nothing and sent no low-memory. Whimsy
+  // ships 3. Leave the mask as shipped; the test profile turns
+  // unloadOnLowMemory off, so turn that back on (its shipped value on macOS).
+  is(
+    Services.prefs.getDefaultBranch("").getIntPref("browser.lowMemoryResponseMask", -1),
+    3,
+    "Whimsy ships the memory response with tab unloading and low-memory"
+  );
+  ok(!Services.prefs.prefHasUserValue("browser.lowMemoryResponseMask"), "and the test runs with that value");
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["browser.tabs.min_inactive_duration_before_unload", 0],
+      ["browser.tabs.unloadOnLowMemory", true],
+      ["whimsy.perf.discard-on-pressure", true],
+    ],
+  });
+  ok(WhimsyScheduler.tabUnloaderActive, "The memory watcher calls TabUnloader as shipped");
+
+  const open = async url => {
+    const tab = BrowserTestUtils.addTab(gBrowser, url);
+    await BrowserTestUtils.browserLoaded(tab.linkedBrowser);
+    return tab;
+  };
+  const plain = await open("https://example.com/?shipped-plain");
+  const pinned = await open("https://example.org/?shipped-pinned");
+  const essential = await open("https://example.net/?shipped-essential");
+  const typing = await open("https://example.com/?shipped-typing");
+  gBrowser.pinTab(pinned);
+  gZenPinnedTabManager.addToEssentials(essential);
+  typing._whimsyFormUndiscardable = true;
+  const front = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.org/?shipped-front");
+  registerCleanupFunction(() => {
+    delete typing._whimsyFormUndiscardable;
+    if (essential.isConnected && essential.hasAttribute("zen-essential")) {
+      gZenPinnedTabManager.removeEssentials(essential);
+    }
+    for (const tab of [pinned, essential]) {
+      if (tab.isConnected && tab.pinned) {
+        gBrowser.unpinTab(tab);
+      }
+    }
+    return whimsyCloseExtraTabs();
+  });
+  // Every exempt tab is older than the plain one, so only the exemptions
+  // keep them awake.
+  const now = Date.now();
+  for (const tab of gBrowser.tabs) {
+    if (![plain, pinned, essential, typing, front].includes(tab)) {
+      tab.updateLastAccessed(now - MINUTE);
+    }
+  }
+  essential.updateLastAccessed(now - 8 * 60 * MINUTE);
+  pinned.updateLastAccessed(now - 7 * 60 * MINUTE);
+  typing.updateLastAccessed(now - 6 * 60 * MINUTE);
+  plain.updateLastAccessed(now - 5 * 60 * MINUTE);
+
+  // Under pressure the watcher calls TabUnloader's unloadTabAsync (mask bit
+  // 1), as here; it puts the idle background tab to sleep.
+  const discarded = BrowserTestUtils.waitForEvent(plain, "TabBrowserDiscarded");
+  await TabUnloader.unloadTabAsync(0);
+  await discarded;
+  ok(!plain.linkedPanel, "Memory pressure puts the idle background tab to sleep");
+  ok(pinned.linkedPanel, "not the pinned tab");
+  ok(essential.linkedPanel, "nor the Essential");
+  ok(typing.linkedPanel, "nor the tab being typed in");
+  ok(front.linkedPanel, "nor the selected tab");
+
+  // When TabUnloader finds nothing, the watcher sends low-memory (mask bit
+  // 2), which the rest of the browser frees memory on. The scheduler leaves
+  // every tab to TabUnloader.
+  const watcher = Cc["@mozilla.org/xpcom/memory-watcher;1"].getService(Ci.nsIAvailableMemoryWatcherBase);
+  const lowMemory = TestUtils.topicObserved("memory-pressure", (subject, data) => data == "low-memory");
+  watcher.onUnloadAttemptCompleted(Cr.NS_ERROR_NOT_AVAILABLE);
+  await lowMemory;
+  ok(true, "Nothing to unload sends low-memory");
+  WhimsyScheduler._lastDiscard = null;
+  is(await WhimsyScheduler.onMemoryPressure("low-memory"), null, "and the scheduler discards nothing more");
+  ok(pinned.linkedPanel && essential.linkedPanel && typing.linkedPanel, "The exempt tabs stay awake");
 
   WhimsyScheduler._lastDiscard = null;
   await SpecialPowers.popPrefEnv();
