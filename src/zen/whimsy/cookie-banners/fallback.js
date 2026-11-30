@@ -57,6 +57,14 @@
       return;
     }
     for (const element of document.querySelectorAll('div, section, aside, footer, [role="dialog"], [role="banner"]')) {
+      // Only fixed or sticky elements can qualify (checked again below), and
+      // computed style is far cheaper than reading the text of every
+      // container on a page that keeps changing. Every test here is a pure
+      // read, so testing this first changes no result.
+      const style = getComputedStyle(element);
+      if (!["fixed", "sticky"].includes(style.position)) {
+        continue;
+      }
       // Limit both the scope of text matching and the geometry. Never hide a
       // page-sized container, a form, a modal, or an ordinary site dialog.
       const text = (element.textContent || "").replace(/\s+/g, " ").trim();
@@ -66,7 +74,6 @@
           !visible(element)) {
         continue;
       }
-      const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
       if (!["fixed", "sticky"].includes(style.position) ||
           rect.height > innerHeight * 0.35 ||

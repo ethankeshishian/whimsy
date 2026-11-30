@@ -40,6 +40,9 @@
       document.body.append(backdrop);
       notice.querySelector('[data-choice="dismiss"]').remove();
     }
+    if (mode === "inline") {
+      notice.style.position = "static";
+    }
     if (mode === "modal") {
       notice.setAttribute("aria-modal", "true");
       notice.setAttribute("role", "dialog");

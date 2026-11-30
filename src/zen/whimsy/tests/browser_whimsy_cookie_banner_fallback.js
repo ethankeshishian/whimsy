@@ -121,6 +121,8 @@ add_task(async function test_fallback_safety() {
       ["payment", true, null, true],
       ["modal", true, null, true],
       ["blocked", true, null, true],
+      // A notice in the page flow (not fixed or sticky) is never touched.
+      ["inline", true, null, true],
       ["dismiss", false, null, true],
     ]) {
       const url = `${UNKNOWN_PAGE}?mode=${mode}&probe=${encodeURIComponent(probeId)}-${probe++}`;
