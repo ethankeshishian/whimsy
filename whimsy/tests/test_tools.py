@@ -15,6 +15,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -225,6 +226,20 @@ class ListMergeTests(unittest.TestCase):
         exec(text, ns)
         ids = [f["id"] for f in ns["FEATURES"]]
         self.assertEqual(ids, ["cmd-tab-numbers", "image-drop", "ctrl-tab", "ui-zoom"])
+
+    def test_entries_are_kept_under_every_conflict_style(self):
+        ours = LIST_BASE.replace('    {"id": "ctrl-tab"', '    {"id": "a", "title": "A",\n     "detect": [("src", r"alpha")]},\n    {"id": "ctrl-tab"')
+        theirs = LIST_BASE.replace('    {"id": "ctrl-tab"', '    {"id": "b", "title": "B",\n     "detect": [("src", r"beta")]},\n    {"id": "ctrl-tab"')
+        for style in ("merge", "diff3", "zdiff3"):
+            # A user's global merge.conflictStyle (the owner's is zdiff3).
+            with tempfile.NamedTemporaryFile("w", suffix=".gitconfig") as cfg:
+                cfg.write(f"[merge]\n\tconflictStyle = {style}\n"); cfg.flush()
+                with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": cfg.name}):
+                    text, conflicts, unresolved = merge_listfile.merge_text(LIST_BASE, ours, theirs)
+            self.assertEqual((conflicts, unresolved), (1, 0), style)
+            ns = {}
+            exec(text, ns)
+            self.assertEqual([f["id"] for f in ns["FEATURES"]], ["a", "b", "ctrl-tab", "ui-zoom"], style)
 
     def test_same_entry_edited_both_ways_stays_a_conflict(self):
         ours = LIST_BASE.replace('"title": "Ctrl+Tab"', '"title": "Ours"')

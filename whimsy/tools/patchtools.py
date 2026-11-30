@@ -177,7 +177,7 @@ def merge(base_file, ours_file, theirs_file, path_in_repo, engine=None):
                     print(f"patch merge: the {name} version of {path_in_repo} does not apply: {msg}", file=sys.stderr)
                     return 1
             versions[name] = os.path.join(d, rel)
-        r = subprocess.run(["git", "merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs",
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs",
                             versions["ours"], versions["base"], versions["theirs"]], capture_output=True)
         if r.returncode < 0 or r.returncode > 127:
             print("patch merge: git merge-file failed: " + r.stderr.decode(errors="replace"), file=sys.stderr)
