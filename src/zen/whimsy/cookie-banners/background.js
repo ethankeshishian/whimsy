@@ -42,6 +42,8 @@ async function onMessage(msg, sender) {
       break;
     }
     case "report": {
+      // fallback.js answers reports inside the frame, so these normally
+      // never arrive; the same rule stays here for any that do.
       // A second detection attempt means the first full rule pass found no
       // CMP. Don't wait for nothingDetected: retries can wait a minute for a
       // DOM mutation. Known CMPs retain control as soon as they are detected.
@@ -82,8 +84,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
 });
 
 // Autoconsent's content script opens an "instance-<id>" port on load (its
-// own background uses it to notice the frame going away). Accept it; with no
-// listener, every page load rejects with "Receiving end does not exist".
+// own background uses it to notice the frame going away). fallback.js keeps
+// it in the frame; accept any that get through, since with no listener the
+// page load rejects with "Receiving end does not exist".
 browser.runtime.onConnect.addListener(port => {
   if (!port.name.startsWith("instance-")) {
     port.disconnect();
