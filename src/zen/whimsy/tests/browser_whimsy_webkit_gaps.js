@@ -237,6 +237,108 @@ async function withServiceMethod(name, impl, fn) {
   }
 }
 
+// What happened to a tab while a check waited: Gecko's top-level loads,
+// the tab's label and busy changes, and the engine's events. A failed wait
+// prints it.
+function traceTabs() {
+  const start = Date.now();
+  const steps = [];
+  const at = () => Date.now() - start;
+  const tabOf = browser => gBrowser.getTabForBrowser(browser);
+  const progress = {
+    onStateChange(browser, webProgress, request, flags) {
+      if (!webProgress?.isTopLevel || !(flags & Ci.nsIWebProgressListener.STATE_IS_WINDOW)) {
+        return;
+      }
+      const stop = flags & Ci.nsIWebProgressListener.STATE_STOP;
+      steps.push({
+        at: at(),
+        tab: tabOf(browser),
+        step: stop ? "gecko-stop" : "gecko-start",
+        url: request?.QueryInterface?.(Ci.nsIChannel)?.URI?.spec ?? "",
+      });
+    },
+    onLocationChange(browser, webProgress, request, location, flags) {
+      if (webProgress?.isTopLevel) {
+        steps.push({
+          at: at(),
+          tab: tabOf(browser),
+          step: "gecko-location",
+          url: location?.spec,
+          flags,
+        });
+      }
+    },
+  };
+  const onAttr = event => {
+    steps.push({
+      at: at(),
+      tab: event.target,
+      step: "attr",
+      changed: event.detail?.changed,
+      label: event.target.label,
+      busy: event.target.hasAttribute("busy"),
+    });
+  };
+  const realNative = WhimsyEngineTabs._onNativeEvent;
+  WhimsyEngineTabs._onNativeEvent = function (tab, id, type, data) {
+    if (["title", "location", "loading"].includes(type)) {
+      steps.push({ at: at(), tab, step: `engine-${type}`, id, data });
+    }
+    return realNative.apply(this, arguments);
+  };
+  gBrowser.addTabsProgressListener(progress);
+  gBrowser.tabContainer.addEventListener("TabAttrModified", onAttr);
+  const stop = () => {
+    gBrowser.removeTabsProgressListener(progress);
+    gBrowser.tabContainer.removeEventListener("TabAttrModified", onAttr);
+    if (WhimsyEngineTabs._onNativeEvent != realNative) {
+      WhimsyEngineTabs._onNativeEvent = realNative;
+    }
+  };
+  registerCleanupFunction(stop);
+  return {
+    stop,
+    // The steps for one tab, and what its engine state says now.
+    dump(tab) {
+      const state = WhimsyEngineTabs.stateOf(tab);
+      return JSON.stringify({
+        steps: steps
+          .filter(s => s.tab == tab)
+          .map(({ tab: _tab, ...rest }) => rest),
+        now: {
+          label: tab.label,
+          busy: tab.hasAttribute("busy"),
+          pending: tab.hasAttribute("pending"),
+          selected: tab.selected,
+          geckoDocument:
+            tab.linkedBrowser?.browsingContext?.currentWindowGlobal?.documentURI
+              ?.spec,
+          state: state && {
+            id: state.id,
+            url: state.url,
+            title: state.title,
+            loading: state.loading,
+            parkingGecko: !!state.parkingGecko,
+            parkAfterInsert: !!state.parkAfterInsert,
+            geckoPage: state.geckoPage || "",
+          },
+        },
+      });
+    },
+  };
+}
+
+// Waits like TestUtils.waitForCondition; a failure first prints the trace.
+async function waitTraced(trace, tab, condition, message) {
+  try {
+    await TestUtils.waitForCondition(condition, message);
+  } catch (e) {
+    info(`${message}: gave up: ${trace.dump(tab)}`);
+    throw e;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 1. SessionStore and the Archive
 
@@ -288,17 +390,32 @@ add_webkit_task(async function test_session_keeps_webkit_page_and_engine() {
     gServer.url("/page2"),
     "The closed tab keeps the WebKit page"
   );
+  const trace = traceTabs();
   const restored = SessionStore.undoCloseTab(window, 0);
-  await TestUtils.waitForCondition(
+  await waitTraced(
+    trace,
+    restored,
     () =>
       WhimsyWebKit.isWebKitTab(restored) &&
       WhimsyWebKit.currentURIOf(restored)?.spec == gServer.url("/page2"),
     "The restored tab opens its page in WebKit"
   );
   gBrowser.selectedTab = restored;
-  await TestUtils.waitForCondition(
+  await waitTraced(
+    trace,
+    restored,
     () => restored.label == "Gaps Page Two" && !restored.hasAttribute("busy"),
     "The restored WebKit page loads"
+  );
+  trace.stop();
+  // tabbrowser relabels the tab from the parked about:blank's title, which
+  // can come after that load has stopped (a slow process switch); the tab
+  // keeps the WebKit page's title.
+  gBrowser.setTabTitle(restored);
+  Assert.equal(
+    restored.label,
+    "Gaps Page Two",
+    "A relabel from the parked Gecko page keeps the WebKit page's title"
   );
 
   // Moving the tab back to Firefox saves Firefox as its engine.

@@ -29,6 +29,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 // Map XUL VK_* keycode names to macOS Carbon virtual key codes so keyset
 // bindings using keycode="VK_*" are matched by the native NSEvent monitor.
+// Marks the contentTitle getter _hookURI puts on an engine tab's browser.
+const ENGINE_TITLE = Symbol("whimsy-engine-title");
+
 const MAC_KEYCODES = {
   VK_RETURN: 36,
   VK_TAB: 48,
@@ -519,6 +522,19 @@ export const WhimsyEngineTabs = {
         return state.uri;
       },
     });
+    // The title too: tabbrowser relabels the tab from the parked
+    // about:blank's (empty) title, and that can arrive after the park's load
+    // has stopped (a slow process switch), when nothing puts the engine's
+    // title back. It now reads the engine's page title instead.
+    const own = Object.getOwnPropertyDescriptor(browser, "contentTitle");
+    if (!own?.get?.[ENGINE_TITLE] && (!own || own.configurable)) {
+      // A discarded tab's lazy browser has its own; the real one is the
+      // prototype's.
+      state.origContentTitleDescriptor = own || null;
+      const get = () => state.title || "";
+      get[ENGINE_TITLE] = true;
+      Object.defineProperty(browser, "contentTitle", { configurable: true, get });
+    }
     state.uriHooked = true;
   },
 
@@ -537,6 +553,18 @@ export const WhimsyEngineTabs = {
     } else {
       delete browser.currentURI;
     }
+    if (Object.getOwnPropertyDescriptor(browser, "contentTitle")?.get?.[ENGINE_TITLE]) {
+      if (state.origContentTitleDescriptor) {
+        Object.defineProperty(
+          browser,
+          "contentTitle",
+          state.origContentTitleDescriptor
+        );
+      } else {
+        delete browser.contentTitle;
+      }
+    }
+    state.origContentTitleDescriptor = null;
   },
 
   _geckoURI(browser) {
