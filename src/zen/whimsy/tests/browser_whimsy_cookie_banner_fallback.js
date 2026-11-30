@@ -146,3 +146,63 @@ add_task(async function test_fallback_safety() {
     await WhimsyCookieBanners.sync();
   }
 });
+
+// Autoconsent's state reports and per-frame port are answered inside the
+// content script, so an idle page never wakes the background for them. The
+// packaged fallback and Autoconsent run here against a background that only
+// counts what reaches it and answers "init" with no rules, so nothing is
+// detected and the fallback must still switch itself on.
+add_task(async function test_reports_stay_in_the_frame() {
+  const addon = await AddonManager.getAddonByID(WhimsyCookieBanners.ADDON_ID);
+  const read = async path => (await fetch(addon.getResourceURI(path).spec)).text();
+  const [fallback, autoconsent] = await Promise.all([read("fallback.js"), read("autoconsent/content.js")]);
+  ok(/chrome\.runtime\.sendMessage\(msg\)/.test(autoconsent) && /type: "report"/.test(autoconsent),
+    "Autoconsent still sends its reports through chrome.runtime.sendMessage");
+  await SpecialPowers.pushPrefEnv({ set: [[WhimsyCookieBanners.PREF, false]] });
+  await WhimsyCookieBanners.sync();
+  const extension = ExtensionTestUtils.loadExtension({
+    manifest: {
+      permissions: ["tabs", "https://example.com/*"],
+      content_scripts: [{ matches: ["https://example.com/*"], js: ["fallback.js", "content.js"],
+        run_at: "document_start" }],
+    },
+    files: { "fallback.js": fallback, "content.js": autoconsent },
+    background() {
+      const counts = {};
+      browser.runtime.onConnect.addListener(port => {
+        counts.connect = (counts.connect || 0) + 1;
+        port.disconnect();
+      });
+      browser.runtime.onMessage.addListener((message, sender) => {
+        counts[message.type] = (counts[message.type] || 0) + 1;
+        if (message.type === "init") {
+          browser.tabs.sendMessage(sender.tab.id, {
+            type: "initResp",
+            config: { enabled: true, autoAction: "optOut", enablePrehide: true,
+              enableCosmeticRules: true, enableHeuristicDetection: false, logs: { errors: false } },
+            rules: { autoconsent: [], compact: { v: 1, s: [], r: [] } },
+          }, { frameId: sender.frameId });
+        }
+      });
+      browser.test.onMessage.addListener(() => browser.test.sendMessage("counts", counts));
+    },
+  });
+  await extension.startup();
+  try {
+    const url = `${UNKNOWN_PAGE}?mode=dismiss&probe=${Services.uuid.generateUUID()}`;
+    await BrowserTestUtils.withNewTab(url, async browser => {
+      await TestUtils.waitForCondition(async () => (await noticeState(browser)).choice === "dismiss",
+        "The fallback switched on from Autoconsent's own report");
+      extension.sendMessage("counts");
+      const counts = await extension.awaitMessage("counts");
+      ok(counts.init >= 1, "Each frame still asks the background for its rules");
+      is(counts.report, undefined, "No state report reached the background");
+      is(counts.cmpDetected, undefined, "No detection message reached the background");
+      is(counts.connect, undefined, "No per-frame port was opened");
+    });
+  } finally {
+    await extension.unload();
+    await SpecialPowers.popPrefEnv();
+    await WhimsyCookieBanners.sync();
+  }
+});

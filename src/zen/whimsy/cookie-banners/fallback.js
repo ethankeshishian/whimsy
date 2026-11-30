@@ -113,11 +113,8 @@
     }
   }
 
-  browser.runtime.onMessage.addListener(message => {
-    if (message.type !== "whimsyCookieFallback") {
-      return undefined;
-    }
-    active = message.enabled === true;
+  function setActive(enabled) {
+    active = enabled === true;
     observer?.disconnect();
     window.removeEventListener("scroll", schedule, true);
     window.removeEventListener("resize", schedule);
@@ -129,6 +126,56 @@
       window.addEventListener("resize", schedule);
       scan();
     }
+  }
+
+  browser.runtime.onMessage.addListener(message => {
+    if (message.type !== "whimsyCookieFallback") {
+      return undefined;
+    }
+    setActive(message.enabled);
     return Promise.resolve();
   });
+
+  // Autoconsent (loaded next, in this same sandbox) reports every state
+  // change to the background and opens a port per frame. The background only
+  // turns each report into the fallback switch below and never uses the
+  // port, yet each message woke the background event page in the extension
+  // process, about 25 times per frame, and every open port was tracked in
+  // three processes. Answer both here instead. background.js keeps the same
+  // rule for any message that still gets through.
+  const runtime = globalThis.chrome?.runtime;
+  if (runtime) {
+    const sendMessage = runtime.sendMessage;
+    const connect = runtime.connect;
+    try {
+      runtime.sendMessage = function (message, ...rest) {
+        if (message?.type === "report") {
+          // A second detection attempt means the first full rule pass found
+          // no CMP. Don't wait for nothingDetected: retries can wait a
+          // minute for a DOM mutation. Known CMPs keep control as soon as
+          // they are detected.
+          const state = message.state;
+          const unknown = state?.lifecycle === "nothingDetected" ||
+            (state?.lifecycle === "started" && state.findCmpAttempts === 2);
+          if (unknown || state?.lifecycle === "cmpDetected") {
+            setActive(unknown);
+          }
+          return Promise.resolve();
+        }
+        if (message?.type === "cmpDetected") {
+          setActive(false);
+          return Promise.resolve();
+        }
+        return sendMessage.call(this, message, ...rest);
+      };
+      runtime.connect = function (info, ...rest) {
+        if (typeof info?.name === "string" && info.name.startsWith("instance-")) {
+          return undefined;
+        }
+        return connect.call(this, info, ...rest);
+      };
+    } catch (e) {
+      // Read-only namespace: every message goes to the background as before.
+    }
+  }
 })();
