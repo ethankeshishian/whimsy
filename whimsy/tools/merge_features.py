@@ -82,7 +82,7 @@ def merge_text(base, ours, theirs):
         for n, text in (("base", base), ("ours", ours), ("theirs", theirs)):
             paths[n] = os.path.join(t, n)
             open(paths[n], "w", encoding="utf-8").write(text)
-        r = subprocess.run(["git", "merge-file", "-p", paths["ours"], paths["base"], paths["theirs"]],
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "merge-file", "-p", paths["ours"], paths["base"], paths["theirs"]],
                            capture_output=True, text=True)
     if r.returncode == 0 and well_formed(r.stdout):
         return r.stdout

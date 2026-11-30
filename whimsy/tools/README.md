@@ -128,6 +128,12 @@ mkdir lock (`/tmp/w13/engine.lock.d`) while a ticket runs, so scripts that
 still use `lock.sh` from whimsy-handoff/wave13 are excluded too. Inside a
 ticket, `queue.sh run` executes the command directly.
 
+A ticket waits to start while macOS memory pressure is critical, and the
+worker stops a ticket (its whole process tree, exit 137) that keeps
+pressure critical for 30 s (`WHIMSY_MEM_CRITICAL_SECS`): a release build's
+gkrust rustc peaks above 20 GB, and on 11-30 that hung WindowServer and
+panicked this 16 GB Mac. `status` shows a stopped ticket as such.
+
 ## Ship
 
 ```sh

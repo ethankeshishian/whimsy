@@ -1183,7 +1183,7 @@
 # W32 Chromium entry points (U23): Chromium's site rules, in
 # whimsy.webkit.sites' format; a host is in one engine's list at most.
 - name: whimsy.chromium.sites
-  value: "[]"
+  value: "[ ]"
 
 # U21: Remove Chromium while CEF ran from the installed engine; its files
 # go before CEF next loads.

@@ -15,6 +15,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -225,6 +226,20 @@ class ListMergeTests(unittest.TestCase):
         exec(text, ns)
         ids = [f["id"] for f in ns["FEATURES"]]
         self.assertEqual(ids, ["cmd-tab-numbers", "image-drop", "ctrl-tab", "ui-zoom"])
+
+    def test_entries_are_kept_under_every_conflict_style(self):
+        ours = LIST_BASE.replace('    {"id": "ctrl-tab"', '    {"id": "a", "title": "A",\n     "detect": [("src", r"alpha")]},\n    {"id": "ctrl-tab"')
+        theirs = LIST_BASE.replace('    {"id": "ctrl-tab"', '    {"id": "b", "title": "B",\n     "detect": [("src", r"beta")]},\n    {"id": "ctrl-tab"')
+        for style in ("merge", "diff3", "zdiff3"):
+            # A user's global merge.conflictStyle (the owner's is zdiff3).
+            with tempfile.NamedTemporaryFile("w", suffix=".gitconfig") as cfg:
+                cfg.write(f"[merge]\n\tconflictStyle = {style}\n"); cfg.flush()
+                with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": cfg.name}):
+                    text, conflicts, unresolved = merge_listfile.merge_text(LIST_BASE, ours, theirs)
+            self.assertEqual((conflicts, unresolved), (1, 0), style)
+            ns = {}
+            exec(text, ns)
+            self.assertEqual([f["id"] for f in ns["FEATURES"]], ["a", "b", "ctrl-tab", "ui-zoom"], style)
 
     def test_same_entry_edited_both_ways_stays_a_conflict(self):
         ours = LIST_BASE.replace('"title": "Ctrl+Tab"', '"title": "Ours"')
@@ -730,8 +745,13 @@ class QueueTests(unittest.TestCase):
                         # No 16 s turn-taking between tickets, and only this
                         # test's own processes count as engine work: a real
                         # build elsewhere on the machine must not stall it.
-                        WHIMSY_QUEUE_YIELD="0", WHIMSY_ENGINE_BUSY=f"whimsy-test-engine-{os.path.basename(self.tmp)}")
+                        WHIMSY_QUEUE_YIELD="0", WHIMSY_ENGINE_BUSY=f"whimsy-test-engine-{os.path.basename(self.tmp)}",
+                        # The Mac's real memory pressure must not stall or
+                        # stop these tickets; tests set the level here.
+                        WHIMSY_PRESSURE_FILE=f"{self.tmp}/pressure", WHIMSY_MEM_POLL="0.2")
         self.env.pop("WHIMSY_TICKET", None)
+        self.pressure = Path(self.tmp) / "pressure"
+        self.pressure.write_text("1")
 
     def q(self, *args, timeout=60):
         return subprocess.run(["zsh", str(TOOLS / "queue.sh"), *args], env=self.env, capture_output=True, text=True, timeout=timeout)
@@ -823,6 +843,50 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(json.loads(record.read_text())["state"], "built", "a test ticket builds nothing")
         run("sh", "-c", "cd /nonexistent-engine && ./mach build faster")
         self.assertEqual(json.loads(record.read_text())["state"], "unknown")
+        self.q("stop")
+
+    def test_a_ticket_that_keeps_memory_critical_is_stopped_with_its_children(self):
+        self.env["WHIMSY_MEM_CRITICAL_SECS"] = "1"
+        started, grandchild = Path(self.tmp) / "started", Path(self.tmp) / "grandchild.pid"
+        t = self.q("submit", "--name", "build", "--", "sh", "-c",
+                   f"sleep 300 & echo $! > {grandchild}; touch {started}; wait").stdout.strip()
+        deadline = time.time() + 20
+        while not started.exists() and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertTrue(started.exists())
+        self.pressure.write_text("4")
+        r = self.q("wait", t, timeout=40)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("memory pressure stayed critical", r.stdout)
+        pid = int(grandchild.read_text())
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.2)
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+        self.assertIn("stopped: critical memory pressure", self.q("status").stdout)
+        self.q("stop")
+
+    def test_a_short_critical_spike_does_not_stop_a_ticket(self):
+        self.env["WHIMSY_MEM_CRITICAL_SECS"] = "30"
+        spike = f"echo 4 > {self.pressure}; sleep 1; echo 1 > {self.pressure}; sleep 1; echo done"
+        r = self.q("run", "--name", "spike", "--", "sh", "-c", spike)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("stopped", r.stdout)
+        self.q("stop")
+
+    def test_a_ticket_waits_to_start_while_memory_is_critical(self):
+        self.pressure.write_text("4")
+        out = Path(self.tmp) / "ran.txt"
+        t = self.q("submit", "--name", "waits", "--", "sh", "-c", f"echo ran > {out}").stdout.strip()
+        time.sleep(3)
+        self.assertFalse(out.exists(), "nothing starts while memory pressure is critical")
+        self.pressure.write_text("1")
+        self.assertEqual(self.q("wait", t).returncode, 0)
+        self.assertEqual(out.read_text().strip(), "ran")
         self.q("stop")
 
     def test_inside_a_ticket_run_executes_directly(self):

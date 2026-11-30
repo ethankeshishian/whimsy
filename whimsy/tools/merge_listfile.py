@@ -103,7 +103,9 @@ def merge_text(base, ours, theirs, labels=("ours", "base", "theirs")):
         for n, text in (("base", base), ("ours", ours), ("theirs", theirs)):
             p[n] = os.path.join(t, n)
             open(p[n], "w", encoding="utf-8").write(text)
-        r = subprocess.run(["git", "merge-file", "-p", "-L", labels[0], "-L", labels[1], "-L", labels[2],
+        # The plain style: diff3/zdiff3 (a user's merge.conflictStyle) add
+        # the base and hoist shared lines out of a conflict, splitting entries.
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=merge", "merge-file", "-p", "-L", labels[0], "-L", labels[1], "-L", labels[2],
                             p["ours"], p["base"], p["theirs"]], capture_output=True, text=True)
     if r.returncode == 0:
         return r.stdout, 0, 0
