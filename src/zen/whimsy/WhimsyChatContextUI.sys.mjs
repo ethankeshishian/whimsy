@@ -287,7 +287,10 @@ export const WhimsyChatContextUI = {
     }
     const reading = !!(thread?.id && panel.streams?.has(thread.id));
     for (const tab of win.gBrowser.tabs) {
-      const marked = tab != selected && keys.has(lazy.WhimsyAIContext.tabKey(tab));
+      // Read the key, don't mint one: a tab without a key can't be in
+      // `keys`, and minting gave every tab a key plus a session write on
+      // each TabOpen and TabClose.
+      const marked = tab != selected && keys.has(tab.getAttribute("whimsy-ai-key"));
       tab.toggleAttribute("whimsy-chat-reads", marked);
       tab.toggleAttribute("whimsy-chat-reading", marked && reading);
       if (marked) {

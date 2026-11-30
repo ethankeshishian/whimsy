@@ -249,3 +249,18 @@ add_task(async function shots() {
 
   await closeAll(tab, other);
 });
+
+// Refreshing the marks only reads tab keys. Opening and closing tabs with no
+// chat must not mint a key (and a session write) for every tab. The tasks
+// above cover that tabs the chat reads still get their badge.
+add_task(async function test_marks_dont_mint_keys() {
+  const { WhimsyChatContextUI } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChatContextUI.sys.mjs");
+  const plain = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER);
+  const second = BrowserTestUtils.addTab(gBrowser, "about:blank");
+  await WhimsyChatContextUI.markReadTabs(window);
+  BrowserTestUtils.removeTab(second);
+  await WhimsyChatContextUI.markReadTabs(window);
+  ok(!plain.hasAttribute("whimsy-ai-key"), "A tab no chat reads keeps no AI key after TabOpen and TabClose");
+  ok(!plain.hasAttribute("whimsy-chat-reads"), "It has no badge");
+  BrowserTestUtils.removeTab(plain);
+});
