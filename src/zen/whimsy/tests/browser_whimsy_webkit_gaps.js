@@ -390,7 +390,6 @@ add_webkit_task(async function test_session_keeps_webkit_page_and_engine() {
     gServer.url("/page2"),
     "The closed tab keeps the WebKit page"
   );
-  await SpecialPowers.pushPrefEnv({ set: [["dom.ipc.processPrelaunch.enabled", false]] });
   const trace = traceTabs();
   const restored = SessionStore.undoCloseTab(window, 0);
   await waitTraced(
@@ -408,8 +407,16 @@ add_webkit_task(async function test_session_keeps_webkit_page_and_engine() {
     () => restored.label == "Gaps Page Two" && !restored.hasAttribute("busy"),
     "The restored WebKit page loads"
   );
-  info(`EXPERIMENT trace: ${trace.dump(restored)}`);
   trace.stop();
+  // tabbrowser relabels the tab from the parked about:blank's title, which
+  // can come after that load has stopped (a slow process switch); the tab
+  // keeps the WebKit page's title.
+  gBrowser.setTabTitle(restored);
+  Assert.equal(
+    restored.label,
+    "Gaps Page Two",
+    "A relabel from the parked Gecko page keeps the WebKit page's title"
+  );
 
   // Moving the tab back to Firefox saves Firefox as its engine.
   await WhimsyWebKit.setTabEngine(restored, "gecko");
