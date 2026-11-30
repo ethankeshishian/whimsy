@@ -12,11 +12,13 @@
 // Transparency (whimsy.look.transparency, Settings → Look and Feel): how
 // see-through the sidebar and toolbars are, 0 to 80 %. On macOS Whimsy's
 // window sits on a blurred system material (zen.widget.macos.window-
-// vibrancy); Zen paints its space gradient over it fully opaque, with a
-// per-space opacity in the theme picker that only fades the gradient into
-// gray. This slider fades the whole painted background, everywhere at
-// once, so the desktop shows through the blur like Arc's and Safari's
-// translucent sidebars. 0 is Zen's look.
+// vibrancy); Zen paints its space gradient over it, with a per-space
+// opacity in the theme picker (0.5 by default) that lets that gray blurred
+// material show through, so even at 0 the material is part of the look
+// (removing it at 0 would change every default window; W33). This slider
+// fades the whole painted background, everywhere at once, so the desktop
+// shows through the blur like Arc's and Safari's translucent sidebars. 0
+// is Zen's look.
 //
 // Liquid Glass (whimsy.look.liquid-glass, Settings → Look and Feel, off by
 // default, macOS 26+): Safari 26 and macOS Tahoe's own apps put their

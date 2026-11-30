@@ -83,7 +83,9 @@
   value: false
 
 # How see-through the sidebar and toolbars are, in percent (0–80; Settings →
-# Look and Feel, macOS). 0 is Zen's opaque look.
+# Look and Feel, macOS). 0 is Zen's own look, which is not opaque: Zen's
+# space colors keep their alpha on macOS (ZenGradientGenerator's
+# canBeTransparent), so the window's blurred material shows through them.
 - name: whimsy.look.transparency
   value: 0
 
@@ -785,6 +787,15 @@
 # W32 perf: dev-only init timing marks (WhimsyPerfMarks); no UI.
 - name: whimsy.perf.marks
   value: false
+
+# W33 perf: what macOS memory pressure does (bitmask: 1 unloads a tab
+# through TabUnloader, 2 then sends low-memory if none could unload).
+# Firefox ships 3 only on Nightly and 0 elsewhere, which left Whimsy with
+# no response at all (WhimsyScheduler's own discarder listens for that
+# low-memory). TabUnloader never unloads the tabs Whimsy keeps awake.
+- name: browser.lowMemoryResponseMask
+  condition: "defined(XP_MACOSX)"
+  value: 3
 
 # wave9: Battery saver (threshold, auto-off, throttles).
 - name: whimsy.battery-saver.enabled

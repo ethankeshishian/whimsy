@@ -32,12 +32,14 @@
 // never the ones WhimsyTabSleep's awakeReason keeps awake (Essentials, pinned
 // tabs, calls, sound, picture-in-picture, agent and routine tabs, live
 // folder items, typing). One discarder owns each tab:
-// - Gecko's TabUnloader, whenever the memory watcher calls it (the default):
-//   it ranks every tab, engine tabs included, by memory, and asks
-//   keepsAwake() (whimsy-TabUnloader-sys-mjs.patch). The watcher only sends
-//   low-memory after TabUnloader found nothing to unload, so here every tab
-//   is TabUnloader's and this module discards none.
-// - This module, when tab unloading is off in browser.lowMemoryResponseMask:
+// - Gecko's TabUnloader, whenever the memory watcher calls it (bit 1 of
+//   browser.lowMemoryResponseMask, which Whimsy sets to 3 in whimsy.yaml;
+//   Firefox's own default is 0 outside Nightly, which turned the whole
+//   response off): it ranks every tab, engine tabs included, by memory, and
+//   asks keepsAwake() (whimsy-TabUnloader-sys-mjs.patch). The watcher only
+//   sends low-memory (bit 2) after TabUnloader found nothing to unload, so
+//   here every tab is TabUnloader's and this module discards none.
+// - This module, when bit 1 is off and bit 2 on (mask 2):
 //   on low-memory it discards the least recently used tab that may sleep,
 //   one per few seconds, under the same rules plus Firefox's (the selected
 //   tab, private tabs, undiscardable tabs, and tabs used in the last
@@ -64,8 +66,10 @@ const DISCARD_PREF = "whimsy.perf.discard-on-pressure";
 const FIREFOX_DISCARD_PREF = "browser.tabs.unloadOnLowMemory";
 const MIN_INACTIVE_PREF = "browser.tabs.min_inactive_duration_before_unload";
 // macOS's memory watcher: bit 1 calls TabUnloader, bit 2 sends low-memory.
+// Read as set (whimsy.yaml ships 3); the fallback is Firefox's own default
+// outside Nightly, only used if the pref were missing.
 const RESPONSE_MASK_PREF = "browser.lowMemoryResponseMask";
-const RESPONSE_MASK_DEFAULT = 3;
+const RESPONSE_MASK_DEFAULT = 0;
 const RESPONSE_TAB_UNLOAD = 1;
 const MIN_INACTIVE_DEFAULT_MS = 10 * 60 * 1000;
 // One discard per this long, however often low-memory repeats.

@@ -1130,6 +1130,8 @@ support-files = ["whimsy_article.html"]
 ["browser_whimsy_view_source_wrap.js"]
 # wave10 W10-31: the theme keeps its colors when the window is inactive (zen.view.grey-out-inactive-windows off).
 ["browser_whimsy_inactive_window_theme.js"]
+# W33 perf: Zen's playing-media notes hold their frame in an inactive window and run as before in the active one.
+["browser_whimsy_media_notes_idle.js"]
 # wave10/fixes W10-02: a move across profiles switches only after Yes, then selects the moved tab; moving back restores the sign-in.
 ["browser_whimsy_profile_move_follow.js"]
 # wave10/fixes W10-05: Cmd+Y (real key) opens the Library on History from a page, the address bar, and an open Library.
