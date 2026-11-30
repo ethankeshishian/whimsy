@@ -9700,3 +9700,17 @@ browser[whimsy-webkit="true"] {
     transition: none;
   }
 }
+
+/* W33 perf: Zen's playing-media notes (the media card and a sounding
+   tab's icon; zen-media-controls.css, vertical-tabs.css) step a 90-frame
+   sprite in 3 s, a 30 fps repaint for as long as media plays. In a window
+   that isn't the active one they hold their current frame and pick up
+   from it when the window is active again. Hidden notes need nothing
+   here: Gecko already throttles them (visibility: hidden or opacity 0 on
+   a card that's paused, muted, stacked behind, or leaving; display: none
+   while the cards are hovered or the sidebar is collapsed), and pausing
+   by card state would freeze the notes during Zen's visible fade-out. In
+   the active window they move exactly as before. */
+:root:-moz-window-inactive .zen-media-notes::before {
+  animation-play-state: paused;
+}
