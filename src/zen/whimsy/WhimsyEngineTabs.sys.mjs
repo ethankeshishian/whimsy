@@ -962,9 +962,20 @@ export const WhimsyEngineTabs = {
         this._pageGone(tab, state);
         this._onCrashed(tab, state);
         break;
-      case "neterror":
-        this._onNetError(tab, state, parseJSON(data));
+      // Gecko's error page loads in the parked <browser>, so it waits for
+      // the park: an about:blank still on its way (a process switch after
+      // the page failed in the engine) would land after the error page and
+      // read as its "Go Back", leaving the error page up with the tab no
+      // longer showing it.
+      case "neterror": {
+        const info = parseJSON(data);
+        this._whenParked(state).then(() => {
+          if (this.stateOf(tab) == state && state.id == id) {
+            this._onNetError(tab, state, info);
+          }
+        });
         break;
+      }
       // A prompt waits for the parked Gecko <browser>: its about:blank load
       // can switch process after the engine's page is up, and that tears
       // down a tab-modal prompt opened on the old page.
