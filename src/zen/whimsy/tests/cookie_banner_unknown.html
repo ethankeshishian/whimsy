@@ -56,7 +56,18 @@
     });
     document.body.append(notice);
   }
-  if (mode !== "late") {
+  if (mode === "delayed") {
+    // Like a consent script that loads after the page and shows its notice.
+    setTimeout(showNotice, 1500);
+  } else if (mode === "busy") {
+    // A web app that changes something every frame, with room to scroll.
+    document.body.style.minHeight = "300vh";
+    const tick = () => {
+      document.querySelector("main").classList.toggle("tick");
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  } else if (mode !== "late") {
     showNotice();
   }
 </script>

@@ -149,6 +149,120 @@ add_task(async function test_fallback_safety() {
   }
 });
 
+add_task(async function test_builtin_delayed_banner() {
+  await WhimsyCookieBanners.sync();
+  await BrowserTestUtils.withNewTab(`${UNKNOWN_PAGE}?mode=delayed`, async browser => {
+    await TestUtils.waitForCondition(async () => (await noticeState(browser)).choice === "dismiss",
+      "A notice shown 1.5 s after load is still dismissed");
+  });
+});
+
+// The fallback watches a page for a bounded window, at a bounded rate. The
+// packaged source runs with a shorter window (so the test needs no long
+// waits) and a scan counter; the scan interval is the shipped one.
+add_task(async function test_fallback_window() {
+  const addon = await AddonManager.getAddonByID(WhimsyCookieBanners.ADDON_ID);
+  const packaged = await (await fetch(addon.getResourceURI("fallback.js").spec)).text();
+  const WINDOW = 3000;
+  const shipped = Number(/const WINDOW_MS = (\d+);/.exec(packaged)?.[1]);
+  const interval = Number(/const SCAN_INTERVAL_MS = (\d+);/.exec(packaged)?.[1]);
+  ok(shipped >= 10000 && shipped <= 15000, `The shipped window (${shipped} ms) is 10 to 15 s`);
+  ok(interval >= 250, `Scans are at least ${interval} ms apart`);
+  const source = packaged
+    .replace(/const WINDOW_MS = \d+;/, `const WINDOW_MS = ${WINDOW};`)
+    .replace("function scan() {", "function scan() { globalThis.whimsyScans = (globalThis.whimsyScans || 0) + 1;");
+  ok(source.includes(`WINDOW_MS = ${WINDOW};`) && source.includes("whimsyScans"), "The test build is instrumented");
+  await SpecialPowers.pushPrefEnv({ set: [[WhimsyCookieBanners.PREF, false]] });
+  await WhimsyCookieBanners.sync();
+  const extension = ExtensionTestUtils.loadExtension({
+    manifest: {
+      permissions: ["tabs", "https://example.com/*"],
+      content_scripts: [{ matches: ["https://example.com/*"], js: ["fallback.js", "probe.js"] }],
+    },
+    files: {
+      "fallback.js": source,
+      "probe.js": function () {
+        browser.runtime.onMessage.addListener(message => {
+          if (message.type === "snapshot") {
+            return Promise.resolve({ scans: globalThis.whimsyScans || 0, url: location.href });
+          }
+          return undefined;
+        });
+        browser.runtime.sendMessage({ type: "ready" });
+      },
+    },
+    background() {
+      const pages = new Map();
+      const waiting = new Map();
+      browser.runtime.onMessage.addListener((message, sender) => {
+        if (message.type === "ready" && sender.tab && sender.frameId === 0) {
+          pages.set(sender.url, sender.tab.id);
+          waiting.get(sender.url)?.(sender.tab.id);
+          waiting.delete(sender.url);
+        }
+      });
+      const tab = async url => pages.has(url) ? pages.get(url) : new Promise(resolve => waiting.set(url, resolve));
+      browser.test.onMessage.addListener(async (command, { url }) => {
+        const tabId = await tab(url);
+        if (command === "enable") {
+          await browser.tabs.sendMessage(tabId, { type: "whimsyCookieFallback", enabled: true });
+        }
+        browser.test.sendMessage(command, await browser.tabs.sendMessage(tabId, { type: "snapshot" }));
+      });
+    },
+  });
+  await extension.startup();
+  const probeId = Services.uuid.generateUUID().toString();
+  const snapshot = async (command, url) => {
+    extension.sendMessage(command, { url });
+    const result = await extension.awaitMessage(command);
+    is(result.url, url, "The snapshot came from this fixture");
+    return result.scans;
+  };
+  try {
+    // A page that toggles a class every frame.
+    let url = `${UNKNOWN_PAGE}?mode=busy&probe=${encodeURIComponent(probeId)}-busy`;
+    await BrowserTestUtils.withNewTab(url, async browser => {
+      const start = Cu.now();
+      await snapshot("enable", url);
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      await new Promise(resolve => setTimeout(resolve, WINDOW + 500));
+      const atEnd = await snapshot("snapshot", url);
+      const elapsed = Cu.now() - start;
+      ok(atEnd >= 3, `The busy page was scanned while watched (${atEnd} scans)`);
+      ok(atEnd <= Math.ceil(WINDOW / interval) + 2,
+        `Scans are throttled: ${atEnd} in ${Math.round(elapsed)} ms, not one per frame`);
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      is(await snapshot("snapshot", url), atEnd, "After the window, page changes no longer trigger scans");
+      // A notice shown after the window gets one look on the first scroll.
+      await SpecialPowers.spawn(browser, [], () => content.wrappedJSObject.showNotice());
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      is(await snapshot("snapshot", url), atEnd, "A late notice alone triggers no scan");
+      await SpecialPowers.spawn(browser, [], () => content.scrollBy(0, 200));
+      await TestUtils.waitForCondition(async () => (await noticeState(browser)).choice === "dismiss",
+        "The first scroll after the window handles a late notice");
+      await SpecialPowers.spawn(browser, [], () => content.scrollBy(0, 200));
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      is(await snapshot("snapshot", url), atEnd + 1, "Only the first scroll scans");
+    });
+    // A notice shown 1.5 s after the fallback switches on.
+    url = `${UNKNOWN_PAGE}?mode=delayed&probe=${encodeURIComponent(probeId)}-delayed`;
+    await BrowserTestUtils.withNewTab(url, async browser => {
+      await snapshot("enable", url);
+      ok(!(await noticeState(browser)).visible, "The notice is not shown yet");
+      await TestUtils.waitForCondition(async () => (await noticeState(browser)).choice === "dismiss",
+        "A delayed notice is dismissed while the window is open");
+    });
+  } finally {
+    await extension.unload();
+    await SpecialPowers.popPrefEnv();
+    await WhimsyCookieBanners.sync();
+  }
+});
+
 // Autoconsent's state reports and per-frame port are answered inside the
 // content script, so an idle page never wakes the background for them. The
 // packaged fallback and Autoconsent run here against a background that only
