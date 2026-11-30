@@ -223,12 +223,12 @@ add_task(async function test_fallback_window() {
     // A page that toggles a class every frame.
     let url = `${UNKNOWN_PAGE}?mode=busy&probe=${encodeURIComponent(probeId)}-busy`;
     await BrowserTestUtils.withNewTab(url, async browser => {
-      const start = Cu.now();
+      const start = performance.now();
       await snapshot("enable", url);
       // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
       await new Promise(resolve => setTimeout(resolve, WINDOW + 500));
       const atEnd = await snapshot("snapshot", url);
-      const elapsed = Cu.now() - start;
+      const elapsed = performance.now() - start;
       ok(atEnd >= 3, `The busy page was scanned while watched (${atEnd} scans)`);
       ok(atEnd <= Math.ceil(WINDOW / interval) + 2,
         `Scans are throttled: ${atEnd} in ${Math.round(elapsed)} ms, not one per frame`);
