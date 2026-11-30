@@ -64,5 +64,9 @@ add_task(async function test_notes_pause_in_inactive_window() {
   await SimpleTest.promiseFocus(window);
   await TestUtils.waitForCondition(() => !isInactive(window), "window is active again");
   is(notesAnimation(window, cardNotes).state, "running", "Active again, the card's notes move");
-  is(notesAnimation(window, tabNotes).state, "running", "and the tab's");
+  // Zen's window sync swaps tab browsers when the other window closes, so
+  // look the selected tab's notes up again.
+  const shownNotes = gBrowser.selectedTab.querySelector(".zen-media-notes");
+  info(`tab notes connected: ${tabNotes.isConnected}, same document: ${tabNotes.ownerDocument == document}`);
+  is(notesAnimation(window, shownNotes).state, "running", "and the tab's");
 });
