@@ -111,10 +111,53 @@ take_lock() {
 }
 drop_lock() { [ "$(cat $L/pid 2>/dev/null)" = "$$" ] && rm -rf $L; }
 
+# Memory. A release build's one gkrust rustc (codegen-units=1, cross LTO)
+# peaks above 20 GB; on this 16 GB Mac, with other work running, that ran
+# the compressor and swap dry at 02:58 on 11-30, WindowServer stopped
+# checking in, and the kernel watchdog panicked the Mac. So a ticket waits
+# to start while memory pressure is critical (level 4), and a ticket that
+# keeps it critical for WHIMSY_MEM_CRITICAL_SECS is stopped, its whole
+# process tree, before the Mac hangs. WHIMSY_PRESSURE_FILE stands in for
+# the sysctl in the tools' tests.
+pressure() {
+  if [ -n "${WHIMSY_PRESSURE_FILE:-}" ]; then cat $WHIMSY_PRESSURE_FILE 2>/dev/null || echo 1
+  else sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1; fi
+}
+descendants() { local c; for c in $(pgrep -P $1); do descendants $c; echo $c; done; }
+kill_tree() {
+  # Collect the tree first: a killed parent's children move to launchd.
+  local pids="$2 $(descendants $2)"
+  kill -$1 ${=pids} 2>/dev/null
+}
+guard_memory() {
+  local pid=$1 t=$2 poll=${WHIMSY_MEM_POLL:-5} limit=${WHIMSY_MEM_CRITICAL_SECS:-30} since=
+  while kill -0 $pid 2>/dev/null; do
+    if [ "$(pressure)" = 4 ]; then
+      : ${since:=$(date +%s)}
+      if [ $(( $(date +%s) - since )) -ge $limit ]; then
+        echo "queue: stopped $t: memory pressure stayed critical for ${limit} s (the Mac would hang). Close some apps or wait for other work to finish, then run it again." >> $Q/out/$t.out
+        echo "critical memory pressure for ${limit} s" > $Q/out/$t.stopped
+        echo "stop $t: memory pressure critical for ${limit} s $(date '+%F %T')"
+        kill_tree TERM $pid; sleep 10; kill_tree KILL $pid
+        return
+      fi
+    else
+      since=
+    fi
+    sleep $poll
+  done
+}
+wait_for_memory() {
+  [ "$(pressure)" = 4 ] || return 0
+  echo "wait $1: memory pressure is critical $(date '+%F %T')"
+  while [ "$(pressure)" = 4 ]; do sleep ${WHIMSY_MEM_POLL:-5}; done
+  echo "memory pressure eased $(date '+%F %T')"
+}
+
 worker() {
   echo $$ > $Q/worker.pid
-  child=
-  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; drop_lock; rm -f $Q/worker.pid; exit 143; }
+  child= guard=
+  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; rm -f $Q/worker.pid; exit 143; }
   trap cleanup INT TERM
   echo "worker $$ started $(date '+%F %T')"
   while :; do
@@ -122,14 +165,20 @@ worker() {
     job=$(ls $Q/pending 2>/dev/null | sort | head -1)
     [ -n "$job" ] || { sleep 3; continue; }
     t=${job%.job}
+    wait_for_memory $t
     take_lock
     mv $Q/pending/$job $Q/running/$job
     date +%s > $Q/out/$t.started
     echo "run $t $(date '+%F %T')"
     zsh $Q/running/$job > $Q/out/$t.out 2>&1 &
     child=$!
+    guard_memory $child $t &
+    guard=$!
     wait $child; rc=$?
     child=
+    kill $guard 2>/dev/null; wait $guard 2>/dev/null
+    # A stopped ticket failed, whatever its command made of the signal.
+    [ -f $Q/out/$t.stopped ] && [ $rc = 0 ] && rc=137
     echo $rc > $Q/out/$t.exit.tmp && mv $Q/out/$t.exit.tmp $Q/out/$t.exit
     date +%s > $Q/out/$t.finished
     mv $Q/running/$job $Q/done/$job
@@ -148,7 +197,7 @@ status() {
   if [ -d $L ]; then echo "engine lock: held by pid $(cat $L/pid 2>/dev/null) ($(ps -p $(cat $L/pid 2>/dev/null) -o etime= 2>/dev/null | tr -d ' ') elapsed)"; else echo "engine lock: free"; fi
   for j in $Q/running/*.job(N); do t=${${j:t}%.job}; echo "running: $t since $(date -r $(cat $Q/out/$t.started) '+%T')"; done
   for j in $Q/pending/*.job(N); do t=${${j:t}%.job}; echo "pending: $t (submitted $(date -r $(cat $Q/out/$t.submitted) '+%T'))"; done
-  ls $Q/done 2>/dev/null | sort | tail -8 | while read -r j; do t=${j%.job}; s=$(cat $Q/out/$t.started 2>/dev/null); f=$(cat $Q/out/$t.finished 2>/dev/null); echo "done: $t exit $(cat $Q/out/$t.exit 2>/dev/null) in $(( ${f:-0} - ${s:-0} ))s, waited $(( ${s:-0} - $(cat $Q/out/$t.submitted 2>/dev/null || echo ${s:-0}) ))s"; done
+  ls $Q/done 2>/dev/null | sort | tail -8 | while read -r j; do t=${j%.job}; s=$(cat $Q/out/$t.started 2>/dev/null); f=$(cat $Q/out/$t.finished 2>/dev/null); echo "done: $t exit $(cat $Q/out/$t.exit 2>/dev/null)$( [ -f $Q/out/$t.stopped ] && echo " (stopped: $(cat $Q/out/$t.stopped))") in $(( ${f:-0} - ${s:-0} ))s, waited $(( ${s:-0} - $(cat $Q/out/$t.submitted 2>/dev/null || echo ${s:-0}) ))s"; done
 }
 
 case ${1:-} in
