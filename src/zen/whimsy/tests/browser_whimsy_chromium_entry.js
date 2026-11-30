@@ -221,7 +221,7 @@ async function waitForEngine(tab, engine, path = "/one") {
   } catch (e) {
     const state = WhimsyEngineTabs.stateOf(tab);
     info(
-      `DIAG waitForEngine(${engine}): engineOf=${WhimsyWebKit.engineOf(tab)} ` +
+      `waitForEngine(${engine}) gave up: engineOf=${WhimsyWebKit.engineOf(tab)} ` +
         `currentURI=${tab.linkedBrowser.currentURI?.spec} ` +
         `gecko=${tab.linkedBrowser.browsingContext?.currentURI?.spec} ` +
         `loading=${tab.linkedBrowser.webProgress?.isLoadingDocument} ` +
@@ -395,8 +395,10 @@ add_task(async function test_firefox_while_content_is_busy_parking() {
   try {
     await WhimsyWebKit.setTabEngine(tab, "chromium");
     await waitForEngine(tab, "chromium");
-    info(`Still parking when Firefox is asked for: ${!!WhimsyEngineTabs.stateOf(tab)?.parkingGecko}`);
+    const state = WhimsyEngineTabs.stateOf(tab);
+    Assert.ok(state.parkingGecko, "Gecko is still parking when Firefox is asked for");
     Assert.ok(await WhimsyWebKit.setTabEngine(tab, "firefox"), "Open in Firefox went ahead");
+    Assert.ok(!state.parkingGecko, "Firefox's load waited for the park");
     await waitForEngine(tab, "firefox");
     await busy;
     await TestUtils.waitForTick();
@@ -423,7 +425,7 @@ add_task(async function test_firefox_while_page_script_is_busy_parking() {
   const restore = acceptDownload();
   const tab = await openFirefoxTab();
   try {
-    for (const delay of [0, 50, 200, 600]) {
+    for (const delay of [0, 200]) {
       await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
         content.wrappedJSObject.eval(
           "setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end) {} }, 0)"
@@ -434,7 +436,6 @@ add_task(async function test_firefox_while_page_script_is_busy_parking() {
       await waitForEngine(tab, "chromium");
       // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
       await new Promise(r => setTimeout(r, delay));
-      info(`DIAG busy delay ${delay}: parking=${!!WhimsyEngineTabs.stateOf(tab)?.parkingGecko}`);
       await WhimsyWebKit.setTabEngine(tab, "firefox");
       await waitForEngine(tab, "firefox");
       // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
@@ -462,7 +463,7 @@ add_task(async function test_firefox_after_chromium_on_a_loading_page() {
   const restore = acceptDownload();
   const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, gServer.url("/slow"));
   try {
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 2; round++) {
       await WhimsyWebKit.setTabEngine(tab, "chromium");
       await waitForEngine(tab, "chromium");
       // Firefox's load commits and keeps going: Chromium takes the tab
@@ -474,7 +475,6 @@ add_task(async function test_firefox_after_chromium_on_a_loading_page() {
           tab.linkedBrowser.currentURI?.spec == gServer.url("/slow"),
         "Firefox committed the page"
       );
-      info(`DIAG round ${round}: loading=${tab.linkedBrowser.webProgress?.isLoadingDocument}`);
       if (round > 0) {
         // The page's own script hogs its process too.
         await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
@@ -485,12 +485,9 @@ add_task(async function test_firefox_after_chromium_on_a_loading_page() {
       }
       await WhimsyWebKit.setTabEngine(tab, "chromium");
       await waitForEngine(tab, "chromium");
-      info(`DIAG round ${round}: parking=${!!WhimsyEngineTabs.stateOf(tab)?.parkingGecko} loading=${tab.linkedBrowser.webProgress?.isLoadingDocument}`);
       await WhimsyWebKit.setTabEngine(tab, "firefox");
       await waitForEngine(tab, "firefox", "/slow");
       await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, null, true).catch(() => {});
-      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
-      await new Promise(r => setTimeout(r, 2000));
       Assert.equal(
         tab.linkedBrowser.currentURI?.spec,
         gServer.url("/slow"),

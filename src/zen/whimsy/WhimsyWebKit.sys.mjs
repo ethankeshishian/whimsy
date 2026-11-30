@@ -763,6 +763,12 @@ export const WhimsyWebKit = {
         return true;
       }
     }
+    // The page's load in Gecko goes after the park's about:blank, never
+    // alongside it (see WhimsyChromiumSpike.switchTab).
+    await WhimsyEngineTabs._whenParked(state);
+    if (this.stateOf(tab) != state) {
+      return true;
+    }
 
     this._destroyTabState(tab);
     // W32: SessionStore follows the Gecko <browser> again.

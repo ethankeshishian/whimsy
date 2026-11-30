@@ -1615,9 +1615,10 @@ add_webkit_task(async function test_w32_http_auth_uses_firefox_auth_prompt() {
   );
 });
 
-// DIAGNOSTIC (temporary): a camera request answered while the parked Gecko
-// page's about:blank is still held up behind a busy content process.
-add_webkit_task(async function diag_camera_while_parking() {
+// A camera request that comes while the parked Gecko page's about:blank is
+// held up (here behind a busy content process) waits for the park: the
+// park's commit would otherwise take the doorhanger down unanswered.
+add_webkit_task(async function test_w32_camera_waits_for_the_park() {
   if (!requireWebKit()) {
     return;
   }
@@ -1629,13 +1630,6 @@ add_webkit_task(async function diag_camera_while_parking() {
       // Busy on purpose.
     }
   }).catch(() => {});
-  await WhimsyWebKit.setTabEngine(tab, "webkit");
-  await TestUtils.waitForCondition(
-    () => tab.label == "WebKit Test Page One" && !tab.hasAttribute("busy"),
-    "WebKit loaded"
-  );
-  const state = WhimsyWebKit.stateOf(tab);
-  info(`DIAG parkingGecko at request: ${!!state.parkingGecko}`);
   const origin = `http://127.0.0.1:${gServer.port}`;
   const responses = [];
   const origRespond = WhimsyWebKit._respond;
@@ -1644,20 +1638,27 @@ add_webkit_task(async function diag_camera_while_parking() {
   WhimsyWebKit._captureDevices = () => ({
     camera: { name: "Whimsy Test Camera", id: "whimsy-test-camera" },
   });
-  let shownAt = 0;
-  const onShown = () => (shownAt = Date.now());
-  PopupNotifications.panel.addEventListener("popupshown", onShown);
   try {
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 91, origin, camera: true });
-    info(`DIAG notification right after: ${!!PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)}`);
+    await WhimsyWebKit.setTabEngine(tab, "webkit");
+    await TestUtils.waitForCondition(
+      () => tab.label == "WebKit Test Page One" && !tab.hasAttribute("busy"),
+      "WebKit loaded"
+    );
+    const state = WhimsyWebKit.stateOf(tab);
+    Assert.ok(state.parkingGecko, "Gecko is still parking when the page asks");
+    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
+    WhimsyWebKit._onNativeEvent(tab, state.id, "media", JSON.stringify({ req: 91, origin, camera: true }));
+    await shown;
+    Assert.ok(!state.parkingGecko, "The doorhanger waited for the park");
     await busy;
-    await TestUtils.waitForCondition(() => !state.parkingGecko, "parked", 100, 50).catch(() => {});
-    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
-    await new Promise(r => setTimeout(r, 1000));
-    info(`DIAG after park: shown=${!!shownAt} notification=${!!PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)} responses=${JSON.stringify(responses)} uri=${tab.linkedBrowser.browsingContext?.currentURI?.spec}`);
-    Assert.ok(true, "diag done");
+    await TestUtils.waitForTick();
+    Assert.ok(
+      PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser),
+      "The doorhanger stays up"
+    );
+    Assert.deepEqual(responses, [], "Nothing answered the request for you");
   } finally {
-    PopupNotifications.panel.removeEventListener("popupshown", onShown);
+    await busy;
     PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)?.remove();
     if (PopupNotifications.panel.state != "closed") {
       PopupNotifications.panel.hidePopup();
@@ -1672,6 +1673,12 @@ add_webkit_task(async function diag_camera_while_parking() {
     BrowserTestUtils.removeTab(tab);
   }
 });
+
+// WebKit asks for the camera the way the app does: through the native
+// event, which waits for the parked Gecko page first.
+function askForCamera(tab, state, info) {
+  WhimsyWebKit._onNativeEvent(tab, state.id, "media", JSON.stringify(info));
+}
 
 add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
   if (!requireWebKit()) {
@@ -1692,7 +1699,7 @@ add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
   try {
     // WebKit asks for the camera: Gecko's sharing doorhanger answers.
     let shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 41, origin, camera: true });
+    askForCamera(tab, state, { req: 41, origin, camera: true });
     await shown;
     let notification = PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser);
     Assert.ok(notification, "A WebKit camera request shows Firefox's camera doorhanger");
@@ -1706,14 +1713,15 @@ add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
 
     // A blocked site is refused without asking.
     SitePermissions.setForPrincipal(principal, "camera", SitePermissions.BLOCK);
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 42, origin, camera: true });
+    askForCamera(tab, state, { req: 42, origin, camera: true });
+    await TestUtils.waitForCondition(() => responses.length == 2, "The blocked request is answered");
     Assert.deepEqual(responses[1], { req: 42, allow: false }, "A blocked camera is refused");
     SitePermissions.removeFromPrincipal(principal, "camera");
     SitePermissions.clearTemporaryBlockPermissions(tab.linkedBrowser);
 
     // Leaving the page withdraws an open request.
     shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 43, origin, camera: true });
+    askForCamera(tab, state, { req: 43, origin, camera: true });
     await shown;
     await WhimsyWebKit.loadURLInTab(tab, gServer.url("/page2"));
     await TestUtils.waitForCondition(
