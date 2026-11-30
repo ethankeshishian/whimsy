@@ -1,12 +1,14 @@
 {
   "groups": [
     {
-      "version": "1.24b-w3-dev.1659",
+      "version": "1.24b-w3-dev.1667",
       "date": "2026-11-29",
-      "title": "Steadier Glance and chat chips",
+      "title": "Steadier Glance, chat chips, and engine switching",
       "fixed": [
         "A Glance whose link preview can't be drawn opens without the preview, instead of staying invisible.",
-        "Chat context chips no longer get rebuilt every minute while connectors refresh, so a click or focus on one isn't lost."
+        "Chat context chips no longer get rebuilt every minute while connectors refresh, so a click or focus on one isn't lost.",
+        "Switching a WebKit or Chromium tab back to Firefox can no longer leave the tab blank when the page is still busy.",
+        "A camera or microphone request right after switching engines waits for the switch to finish, so its prompt isn't dismissed."
       ]
     },
     {

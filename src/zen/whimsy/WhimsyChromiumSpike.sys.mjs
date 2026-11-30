@@ -354,6 +354,13 @@ export const WhimsyChromiumSpike = {
       if (!state || state.engine != "chromium") {
         return true;
       }
+      // The page's load in Gecko goes after the park's about:blank, never
+      // alongside it: two top-level loads at once, one switching process,
+      // can leave the tab on about:blank.
+      await WhimsyEngineTabs._whenParked(state);
+      if (WhimsyEngineTabs.stateOf(tab) != state) {
+        return true;
+      }
       const spec = url || state.url || "about:blank";
       const browser = state.browser;
       // A switch Whimsy made (the VPN, a codec, Chromium switched off)

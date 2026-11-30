@@ -283,6 +283,9 @@ export const WhimsyEngineTabs = {
     // Park the underlying Gecko <browser> on about:blank once any in-flight
     // initial load finishes so Gecko doesn't run duplicate page scripts/media.
     if (browser.webProgress?.isLoadingDocument) {
+      // Counts as parking already: a prompt or a switch back to Firefox
+      // that comes in the meantime waits for the park, like one during it.
+      state.parkingGecko = true;
       win.setTimeout(() => this._parkGecko(tab, state), 50);
     } else {
       this._parkGecko(tab, state);
@@ -476,6 +479,8 @@ export const WhimsyEngineTabs = {
     }
     delete tab._whimsyEngineState;
     tab.removeAttribute(state.tabAttribute);
+    // Nothing waits on this state's park any more.
+    this._parked(state);
     const { browser, id } = state;
     this._cancelMediaPrompts(state);
     this._closeLoginPopup(tab);
@@ -571,11 +576,14 @@ export const WhimsyEngineTabs = {
 
   // Parks the Gecko <browser> under an engine tab on about:blank.
   _parkGecko(tab, state) {
-    if (tab._whimsyEngineState != state || state.geckoPage) {
-      return;
-    }
     const { browser } = state;
-    if (!browser?.isConnected || !tab.linkedPanel) {
+    if (
+      tab._whimsyEngineState != state ||
+      state.geckoPage ||
+      !browser?.isConnected ||
+      !tab.linkedPanel
+    ) {
+      this._parked(state);
       return;
     }
     try {
@@ -586,8 +594,10 @@ export const WhimsyEngineTabs = {
           triggeringPrincipal:
             Services.scriptSecurityManager.getSystemPrincipal(),
         });
+        return;
       }
     } catch {}
+    this._parked(state);
   },
 
   // The state of an engine tab whose view exists (not discarded).

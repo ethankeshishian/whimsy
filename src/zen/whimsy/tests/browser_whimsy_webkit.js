@@ -1615,6 +1615,69 @@ add_webkit_task(async function test_w32_http_auth_uses_firefox_auth_prompt() {
   );
 });
 
+// A camera request that comes while the parked Gecko page's about:blank is
+// still on its way waits for the park: the park's commit would otherwise
+// take the doorhanger down unanswered.
+add_webkit_task(async function test_w32_camera_waits_for_the_park() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const { WhimsyEngineTabs } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
+  );
+  await SpecialPowers.pushPrefEnv({ set: [["media.navigator.streams.fake", true]] });
+  const tab = await openWebKitTab();
+  const state = WhimsyWebKit.stateOf(tab);
+  const origin = `http://127.0.0.1:${gServer.port}`;
+  const responses = [];
+  const origRespond = WhimsyWebKit._respond;
+  const origDevices = WhimsyWebKit._captureDevices;
+  WhimsyWebKit._respond = (id, req, response) => responses.push({ req, ...response });
+  WhimsyWebKit._captureDevices = () => ({
+    camera: { name: "Whimsy Test Camera", id: "whimsy-test-camera" },
+  });
+  try {
+    await TestUtils.waitForCondition(() => !state.parkingGecko, "Gecko parked");
+    // A park still on its way.
+    state.parkingGecko = true;
+    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
+    WhimsyWebKit._onNativeEvent(tab, state.id, "media", JSON.stringify({ req: 91, origin, camera: true }));
+    for (let i = 0; i < 5; i++) {
+      await TestUtils.waitForTick();
+    }
+    Assert.ok(
+      !PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser),
+      "The doorhanger waits for the park"
+    );
+    WhimsyEngineTabs._parked(state);
+    await shown;
+    Assert.ok(
+      PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser),
+      "Then Firefox's camera doorhanger asks"
+    );
+    Assert.deepEqual(responses, [], "Nothing answered the request for you");
+  } finally {
+    PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser)?.remove();
+    if (PopupNotifications.panel.state != "closed") {
+      PopupNotifications.panel.hidePopup();
+    }
+    WhimsyWebKit._respond = origRespond;
+    WhimsyWebKit._captureDevices = origDevices;
+    Services.perms.removeFromPrincipal(
+      Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin),
+      "MediaManagerVideo"
+    );
+    await SpecialPowers.popPrefEnv();
+    BrowserTestUtils.removeTab(tab);
+  }
+});
+
+// WebKit asks for the camera the way the app does: through the native
+// event, which waits for the parked Gecko page first.
+function askForCamera(tab, state, info) {
+  WhimsyWebKit._onNativeEvent(tab, state.id, "media", JSON.stringify(info));
+}
+
 add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
   if (!requireWebKit()) {
     return;
@@ -1634,7 +1697,7 @@ add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
   try {
     // WebKit asks for the camera: Gecko's sharing doorhanger answers.
     let shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 41, origin, camera: true });
+    askForCamera(tab, state, { req: 41, origin, camera: true });
     await shown;
     let notification = PopupNotifications.getNotification("webRTC-shareDevices", tab.linkedBrowser);
     Assert.ok(notification, "A WebKit camera request shows Firefox's camera doorhanger");
@@ -1648,14 +1711,15 @@ add_webkit_task(async function test_w32_camera_uses_firefox_doorhanger() {
 
     // A blocked site is refused without asking.
     SitePermissions.setForPrincipal(principal, "camera", SitePermissions.BLOCK);
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 42, origin, camera: true });
+    askForCamera(tab, state, { req: 42, origin, camera: true });
+    await TestUtils.waitForCondition(() => responses.length == 2, "The blocked request is answered");
     Assert.deepEqual(responses[1], { req: 42, allow: false }, "A blocked camera is refused");
     SitePermissions.removeFromPrincipal(principal, "camera");
     SitePermissions.clearTemporaryBlockPermissions(tab.linkedBrowser);
 
     // Leaving the page withdraws an open request.
     shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    await WhimsyWebKit._onMedia(tab, state, state.id, { req: 43, origin, camera: true });
+    askForCamera(tab, state, { req: 43, origin, camera: true });
     await shown;
     await WhimsyWebKit.loadURLInTab(tab, gServer.url("/page2"));
     await TestUtils.waitForCondition(
