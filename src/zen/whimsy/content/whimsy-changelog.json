@@ -1,6 +1,19 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1691",
+      "date": "2026-11-30",
+      "title": "Lighter with many tabs open",
+      "improved": [
+        "When your Mac runs low on memory, Whimsy puts idle background tabs to sleep, keeping pinned, Essential, playing, and calling tabs awake.",
+        "Cookie notices are looked for during the first 12 seconds a page is visible, with fewer and cheaper checks, instead of for as long as the page is open.",
+        "The playing notes on the media card pause while the window is in the background."
+      ],
+      "fixed": [
+        "Corrected a settings default that was written in a form the browser couldn't read."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1674",
       "date": "2026-11-29",
       "title": "Steadier Glance, chat chips, and engine switching",
