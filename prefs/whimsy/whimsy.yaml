@@ -83,7 +83,9 @@
   value: false
 
 # How see-through the sidebar and toolbars are, in percent (0–80; Settings →
-# Look and Feel, macOS). 0 is Zen's opaque look.
+# Look and Feel, macOS). 0 is Zen's own look, which is not opaque: Zen's
+# space colors keep their alpha on macOS (ZenGradientGenerator's
+# canBeTransparent), so the window's blurred material shows through them.
 - name: whimsy.look.transparency
   value: 0
 
