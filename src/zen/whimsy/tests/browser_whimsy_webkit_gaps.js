@@ -496,6 +496,7 @@ add_webkit_task(async function test_unloader_sees_webkit_activity() {
 // ---------------------------------------------------------------------------
 // 3. Network errors
 
+
 add_webkit_task(async function test_network_error_shows_gecko_neterror() {
   if (!requireWebKit()) {
     return;
@@ -537,6 +538,46 @@ add_webkit_task(async function test_network_error_shows_gecko_neterror() {
     () => !state.geckoPage && tab.label == "Gaps Page Two" && !tab.hasAttribute("busy"),
     "A working page loads in WebKit after the error"
   );
+});
+
+// The engine's failure can come while the park's about:blank is still on
+// its way; the error page waits for it rather than have the park land on top.
+add_webkit_task(async function test_network_error_waits_for_the_park() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const probe = Cc["@mozilla.org/network/server-socket;1"].createInstance(
+    Ci.nsIServerSocket
+  );
+  probe.init(-1, true, -1);
+  const deadURL = `http://127.0.0.1:${probe.port}/`;
+  probe.close();
+
+  const tab = await openWebKitTab("/page1", "Gaps Page One");
+  const state = WhimsyWebKit.stateOf(tab);
+  const browser = tab.linkedBrowser;
+  await TestUtils.waitForCondition(() => !state.parkingGecko, "Gecko parked");
+  // A park still on its way.
+  state.parkingGecko = true;
+  WhimsyEngineTabs._onNativeEvent(
+    tab,
+    state.id,
+    "neterror",
+    JSON.stringify({ domain: "NSURLErrorDomain", code: -1004, url: deadURL })
+  );
+  for (let i = 0; i < 5; i++) {
+    await TestUtils.waitForTick();
+  }
+  Assert.equal(state.geckoPage, null, "The error page waits for the park");
+  WhimsyEngineTabs._parked(state);
+  await TestUtils.waitForCondition(
+    () =>
+      browser.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith(
+        "about:neterror"
+      ),
+    "Then Gecko shows its network error page"
+  );
+  Assert.equal(state.geckoPage, "neterror", "The tab shows the Gecko error page");
 });
 
 // ---------------------------------------------------------------------------
