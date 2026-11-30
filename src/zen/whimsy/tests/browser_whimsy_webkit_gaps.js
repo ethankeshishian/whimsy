@@ -496,6 +496,87 @@ add_webkit_task(async function test_unloader_sees_webkit_activity() {
 // ---------------------------------------------------------------------------
 // 3. Network errors
 
+add_webkit_task(async function test_EXPERIMENT_neterror_repeat() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const wrapped = [];
+  for (const name of ["_onNetError", "_enterGeckoPage", "_exitGeckoPage", "_parked", "_parkGecko", "_onGeckoPageLocation"]) {
+    const real = WhimsyEngineTabs[name];
+    wrapped.push([name, real]);
+    WhimsyEngineTabs[name] = function (...args) {
+      const state = args.find(a => a && typeof a == "object" && "engine" in a && "browser" in a);
+      gExpSteps.push({
+        at: Date.now() - gExpStart,
+        step: name,
+        geckoPage: state?.geckoPage || "",
+        parking: !!state?.parkingGecko,
+        info: name == "_onNetError" ? args[2] : name == "_onGeckoPageLocation" ? [args[2]?.spec, args[3]] : undefined,
+        gecko: state?.browser?.browsingContext?.currentWindowGlobal?.documentURI?.spec,
+      });
+      return real.apply(this, args);
+    };
+  }
+  const progress = {
+    onStateChange(browser, webProgress, request, flags) {
+      if (!webProgress?.isTopLevel || !(flags & Ci.nsIWebProgressListener.STATE_IS_WINDOW)) {
+        return;
+      }
+      gExpSteps.push({
+        at: Date.now() - gExpStart,
+        step: flags & Ci.nsIWebProgressListener.STATE_STOP ? "gecko-stop" : "gecko-start",
+        url: request?.QueryInterface?.(Ci.nsIChannel)?.URI?.spec ?? "",
+        status: request?.status,
+        sel: browser == gBrowser.selectedBrowser,
+      });
+    },
+    onLocationChange(browser, webProgress, request, location, flags) {
+      if (webProgress?.isTopLevel) {
+        gExpSteps.push({ at: Date.now() - gExpStart, step: "gecko-location", url: location?.spec, flags, sel: browser == gBrowser.selectedBrowser });
+      }
+    },
+  };
+  gBrowser.addTabsProgressListener(progress);
+  let failures = 0;
+  try {
+    for (let i = 0; i < 12; i++) {
+      gExpSteps = [];
+      gExpStart = Date.now();
+      const probe = Cc["@mozilla.org/network/server-socket;1"].createInstance(Ci.nsIServerSocket);
+      probe.init(-1, true, -1);
+      const deadPort = probe.port;
+      probe.close();
+      const tab = await openWebKitTab("/page1", "Gaps Page One");
+      gExpSteps.push({ at: Date.now() - gExpStart, step: "opened", parking: !!WhimsyWebKit.stateOf(tab).parkingGecko });
+      const browser = tab.linkedBrowser;
+      WhimsyWebKit.loadURLInTab(tab, `http://127.0.0.1:${deadPort}/`, { waitForLoad: false });
+      try {
+        await TestUtils.waitForCondition(
+          () => browser.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith("about:neterror"),
+          "EXPERIMENT error page",
+          100,
+          200
+        );
+      } catch {
+        failures++;
+        info(`EXPERIMENT failed run ${i}: ${JSON.stringify(gExpSteps)}`);
+      }
+      if (i == 0) {
+        info(`EXPERIMENT passing-ish run ${i}: ${JSON.stringify(gExpSteps)}`);
+      }
+      BrowserTestUtils.removeTab(tab);
+    }
+  } finally {
+    gBrowser.removeTabsProgressListener(progress);
+    for (const [name, real] of wrapped) {
+      WhimsyEngineTabs[name] = real;
+    }
+  }
+  info(`EXPERIMENT failures: ${failures}`);
+});
+let gExpSteps = [];
+let gExpStart = 0;
+
 add_webkit_task(async function test_network_error_shows_gecko_neterror() {
   if (!requireWebKit()) {
     return;
