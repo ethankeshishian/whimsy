@@ -27,7 +27,13 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  SitePermissions: "resource:///modules/SitePermissions.sys.mjs",
+  bindingOf: "resource:///modules/whimsy/WhimsyShortcuts.sys.mjs",
+  eventSignatures: "resource:///modules/whimsy/WhimsyShortcuts.sys.mjs",
   WhimsyCommands: "resource:///modules/whimsy/WhimsyCommands.sys.mjs",
+  WhimsyCopy: "resource:///modules/whimsy/WhimsyCopy.sys.mjs",
+  WhimsyMedia: "resource:///modules/whimsy/WhimsyMedia.sys.mjs",
+  WhimsyPage: "resource:///modules/whimsy/WhimsyPage.sys.mjs",
   WhimsyTabs: "resource:///modules/whimsy/WhimsyTabs.sys.mjs",
   WhimsyUserAgent: "resource:///modules/whimsy/WhimsyUserAgent.sys.mjs",
   PRESETS: "resource:///modules/whimsy/WhimsyUserAgent.sys.mjs",
@@ -93,6 +99,91 @@ function hostOf(tab) {
     return "";
   }
 }
+
+// W33: while the popover has focus, the keys of these commands act on its
+// page, the way ⌘W already minimizes it (owner: "cmd r should go to the
+// popover panel when it's focused"). Window and tab-strip commands (new tab,
+// tab switching, the address bar, the sidebar) aren't here, so they stay on
+// the window. Each action mirrors Firefox's own command (browser-sets.js) on
+// the popover's browser; one that returns false lets the key go on as usual.
+const SKIP_CACHE = Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_PROXY | Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE;
+
+function reloadPage(win, browser, flags) {
+  // Bug 1167797: view source always skips the cache (BrowserCommands.reload).
+  if (browser.currentURI?.schemeIs("view-source")) {
+    flags = SKIP_CACHE;
+  }
+  // What Tabbrowser.reloadWithFlags does for a user's reload.
+  lazy.SitePermissions.clearTemporaryBlockPermissions(browser);
+  delete browser.authPromptAbuseCounter;
+  if (win.document.hasValidTransientUserGestureActivation) {
+    flags |= Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION;
+  }
+  browser.reloadWithFlags(flags);
+}
+
+async function findIn(win, tab, cmd, ...args) {
+  const findbar = await win.gBrowser.getFindBar(tab);
+  findbar?.[cmd]?.(...args);
+}
+
+const PAGE_COMMANDS = {
+  "Browser:Reload": (win, browser) => reloadPage(win, browser, Ci.nsIWebNavigation.LOAD_FLAGS_NONE),
+  "Browser:ReloadSkipCache": (win, browser) => reloadPage(win, browser, SKIP_CACHE),
+  "Browser:Back": (win, browser) => browser.goBack(),
+  "Browser:Forward": (win, browser) => browser.goForward(),
+  // Esc stops the popover's page while it loads. Otherwise the key only
+  // goes on when it wouldn't stop the main page either (Esc reaches the
+  // window for other things too).
+  "Browser:Stop": (win, browser, tab) => {
+    if (tab.hasAttribute("busy")) {
+      browser.stop();
+      return true;
+    }
+    return win.document.getElementById("Browser:Stop")?.getAttribute("disabled") != "true";
+  },
+  cmd_find: (win, browser, tab) => findIn(win, tab, "onFindCommand"),
+  cmd_findAgain: (win, browser, tab) => findIn(win, tab, "onFindAgainCommand", false),
+  cmd_findPrevious: (win, browser, tab) => findIn(win, tab, "onFindAgainCommand", true),
+  cmd_fullZoomEnlarge: (win, browser) => win.FullZoom.enlarge(browser),
+  cmd_fullZoomReduce: (win, browser) => win.FullZoom.reduce(browser),
+  cmd_fullZoomReset: (win, browser) => {
+    win.FullZoom.reset(browser);
+    win.FullZoom.resetScalingZoom(browser);
+  },
+  cmd_print: (win, browser) => win.PrintUtils.startPrintWindow(browser.browsingContext),
+  "Browser:SavePage": (win, browser) => win.saveBrowser(browser),
+  "View:PageSource": (win, browser) => win.BrowserCommands.viewSource(browser),
+  "View:PageInfo": (win, browser) =>
+    win.BrowserCommands.pageInfo(browser.currentURI.spec, null, null, browser.browsingContext, browser),
+  // Copy URL and Copy URL as Markdown (Zen's keys, WhimsyCopy's copy).
+  cmd_zenCopyCurrentURL: (win, browser, tab) =>
+    lazy.WhimsyCopy.enabled && lazy.WhimsyCopy.copy(win, lazy.WhimsyCopy.linksFor([tab]), { markdown: false }),
+  cmd_zenCopyCurrentURLMarkdown: (win, browser, tab) =>
+    lazy.WhimsyCopy.enabled && lazy.WhimsyCopy.copy(win, lazy.WhimsyCopy.linksFor([tab]), { markdown: true }),
+  // Whimsy's page features.
+  cmd_whimsyCopyURLQuote: (win, browser, tab) => lazy.WhimsyCopy.enabled && lazy.WhimsyCopy.copyQuote(win, tab),
+  cmd_whimsyCopyFullPage: (win, browser) => lazy.WhimsyPage.copyFullPageScreenshot(win, browser),
+  cmd_whimsySpeedUp: (win, browser, tab) => lazy.WhimsyMedia.changePlaybackRateFor(win, "cmd_whimsySpeedUp", tab),
+  cmd_whimsySlowDown: (win, browser, tab) => lazy.WhimsyMedia.changePlaybackRateFor(win, "cmd_whimsySlowDown", tab),
+  cmd_whimsySpeedReset: (win, browser, tab) => lazy.WhimsyMedia.changePlaybackRateFor(win, "cmd_whimsySpeedReset", tab),
+};
+
+// A symbol's key types a different character with ⇧ or ⌥ held (⌘+ is ⇧⌘=
+// on a US layout); Gecko still matches its <key>, so these do too.
+const CODE_CHARS = {
+  Period: ".",
+  Comma: ",",
+  Equal: "=",
+  Minus: "-",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  Backquote: "`",
+  Backslash: "\\",
+};
 
 class SidePanel {
   constructor(win) {
@@ -355,6 +446,76 @@ class SidePanel {
 
   hasFocus() {
     return !!this.tab && !!this.container(this.tab)?.contains(this.doc.activeElement);
+  }
+
+  // ---- Page commands follow focus (W33) ----
+
+  // Runs a page command (PAGE_COMMANDS) on the popover's page when the
+  // popover has focus. Returns whether it took the command.
+  runPageCommand(id) {
+    const action = PAGE_COMMANDS[id];
+    const tab = this.tab;
+    if (!action || !featureOn() || !this.hasFocus() || tab.linkedBrowser?.whimsyPassKeys === true) {
+      return false;
+    }
+    let result;
+    try {
+      result = action(this.win, tab.linkedBrowser, tab);
+    } catch (e) {
+      console.error(`Whimsy: ${id} in the side panel`, e);
+      return true;
+    }
+    if (result instanceof Promise) {
+      result.catch(e => console.error(`Whimsy: ${id} in the side panel`, e));
+    }
+    return result !== false;
+  }
+
+  // The window's <key> this keypress runs, if it is a page command's: the
+  // first enabled <key> with the event's binding, the way Gecko picks one.
+  pageKeyFor(event) {
+    const exact = new Set(lazy.eventSignatures(event));
+    const loose = new Set();
+    const [mods] = [...exact][0]?.split("|") ?? [];
+    if (mods === undefined) {
+      return null;
+    }
+    if (CODE_CHARS[event.code]) {
+      loose.add(`${mods}|${CODE_CHARS[event.code]}`);
+    }
+    if (event.shiftKey && typeof event.key == "string" && event.key.length == 1 && event.key.toUpperCase() == event.key.toLowerCase()) {
+      const unshifted = mods.split(",").filter(m => m != "shift").join(",");
+      loose.add(`${unshifted}|${event.key}`);
+    }
+    const keys = [...this.doc.querySelectorAll("key")].filter(keyEl => keyEl.getAttribute("disabled") != "true");
+    for (const signatures of [exact, loose]) {
+      const keyEl = keys.find(k => signatures.has(lazy.bindingOf(k)));
+      if (keyEl) {
+        return PAGE_COMMANDS[keyEl.getAttribute("command")] ? keyEl : null;
+      }
+    }
+    return null;
+  }
+
+  // Window keypress, default group, bubbling: after the page (and anything
+  // in the window) had its turn, before the <key>s run in the system group.
+  onPageKey(event) {
+    if (!this.tab || !event.isTrusted || event.defaultPrevented) {
+      return;
+    }
+    // A remote page gets the key first; its reply comes back here if it
+    // didn't use it (GlobalKeyListener's content-first order).
+    if (event.target?.isRemoteBrowser && !event.isReplyEventFromRemoteContent) {
+      return;
+    }
+    if (!this.hasFocus()) {
+      return;
+    }
+    const keyEl = this.pageKeyFor(event);
+    if (keyEl && this.runPageCommand(keyEl.getAttribute("command"))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
   }
 
   // The site's page lives in another window (Zen's window sync): that
@@ -1117,6 +1278,10 @@ class SidePanel {
         e.stopImmediatePropagation();
       }
     }, true);
+    // W33: the other page keys follow focus the same way. Only keys: a
+    // toolbar button or menu item still acts on the main page, and Firefox
+    // enables those commands for the main page, not the popover's.
+    win.addEventListener("keypress", e => this.onPageKey(e));
     win.addEventListener("resize", onResize);
     win.addEventListener("mousedown", onMouseDown, true);
     win.addEventListener("click", onClick, true);
@@ -1188,6 +1353,12 @@ export const WhimsySidePanel = {
       managers.set(win, panel);
     }
     return panel;
+  },
+
+  // For a page key Whimsy runs on keydown itself (WhimsyPage's ⇧⌘1):
+  // whether the focused popover took the command.
+  runPageCommand(win, id) {
+    return managers.get(win)?.runPageCommand(id) ?? false;
   },
 
   initWindow(win) {
