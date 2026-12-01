@@ -14,6 +14,13 @@ const GATE = "@media screen { html { background: #1c1b22 !important; } body { op
 // and other canvases keep a display-time lightness flip
 // (src/zen/whimsy/emoji/WhimsyDarkCanvas.h).
 const FADE = "::view-transition-old(root), ::view-transition-new(root) { animation-duration: 240ms !important; }";
+// W33 (owner: an Amazon listing's photos turned into black silhouettes).
+// Stores blend white-background photos into a light panel with
+// mix-blend-mode: multiply. Generated colours darken the panel but photos
+// keep theirs, so any blend of a photo with its backdrop is computed against
+// colours the page never chose (multiply over the dark panel is near black).
+// Photos paint plain instead: their real colours, like every other photo.
+const PHOTOS = "@media screen { img, image, video, input[type=image] { mix-blend-mode: normal !important; } }";
 
 function luminance(value) {
   const color = InspectorUtils.colorToRGBA(value);
@@ -45,6 +52,7 @@ export class WhimsyDarkPagesChild extends JSWindowActorChild {
         this._observer?.disconnect();
         setAdaptiveDarkPage(this._record, false);
         this.sheet("dim", null);
+        this.sheet("photos", null);
       } else if (event.type == "afterprint") {
         this._printing = false;
         this.configure();
@@ -220,6 +228,8 @@ export class WhimsyDarkPagesChild extends JSWindowActorChild {
     const state = !this._active || forced ? "original" : this.isDark() ? "native" : "generated";
     setAdaptiveDarkPage(this._record, state == "generated");
     this.sheet("dim", this._dim && state != "original" ? "@media screen { img, video { filter: brightness(.8) !important; } }" : null);
+    // Only generated colours: a native dark theme chose its own backdrops.
+    this.sheet("photos", state == "generated" ? PHOTOS : null);
     this.document.documentElement.setAttribute("data-whimsy-dark-page", state);
     this._theme = this.theme();
     this.sendAsyncMessage("Whimsy:DarkPagesState", state);
