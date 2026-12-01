@@ -8,6 +8,7 @@
 #include "mozilla/AlreadyAddRefed.h"
 #include "nsColor.h"
 
+class imgIRequest;
 class nsIFrame;
 
 namespace mozilla {
@@ -48,6 +49,27 @@ nscolor MapDarkColor(nscolor aColor, const nsIFrame* aFrame);
 // aMapped unchanged when the page isn't recoloured.
 nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
                         const nsIFrame* aFrame);
+
+// W33 scrims on a recoloured page. A translucent dark backdrop laid over the
+// whole viewport (a modal's or a menu's scrim) is there to dim what's under
+// it; inverting it into a translucent white haze brightens the page instead.
+// Its background stays the darker of its authored colour (aAuthored) and its
+// recoloured one (aMapped) when aFrame is absolutely or fixed positioned,
+// covers at least 90% of the viewport both ways, and its authored colour is
+// translucent. Everything else, small translucent tints and tooltips
+// included, keeps aMapped.
+nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
+                       const nsIFrame* aFrame);
+
+// W33 raster logos on a recoloured page. Whether the raster image aRequest
+// shows in aFrame is a dark one-colour glyph on a transparent background (a
+// black wordmark in a logo strip): at least a fifth of its pixels are clear,
+// and nearly all its solid pixels are dark and uncoloured. Like a dark SVG
+// icon, such an image is shown with the lightness flip (as a canvas is);
+// photos, opaque images, colourful logos, animations, and emoji pictures keep
+// their pixels. False until the image's first frame is fully decoded; the
+// answer is kept on the decoded surface.
+bool IsDarkGlyphImage(imgIRequest* aRequest, const nsIFrame* aFrame);
 
 // Display time: whether this canvas's pixels still need the lightness flip
 // as a filter. Contexts that can't recolour as they draw (WebGL, WebGPU,
