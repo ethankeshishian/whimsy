@@ -517,16 +517,21 @@ export const WhimsyChromiumPrompts = {
   // ---- the engine download ----------------------------------------------------
 
   // True once Chromium can start: it's downloaded and checked, and the
-  // keychain item is shared (so CEF never makes a second one).
+  // keychain item is shared (so CEF never makes a second one). W33: a
+  // damaged engine is replaced by the same download (install() replaces an
+  // engine whose files fail their check).
   async ensureEngine(tab) {
     const engine = lazy.WhimsyChromiumEngine;
     let result = await engine.ensureReady();
     if (result.ok) {
-      return true;
+      return this._canStart();
     }
-    if (result.reason != "not-installed") {
+    if (result.reason != "not-installed" && result.reason != "damaged") {
       console.error(`WhimsyChromiumPrompts: Chromium can't start (${result.reason})`, result.error ?? "");
       return false;
+    }
+    if (result.reason == "damaged") {
+      console.error("WhimsyChromiumPrompts: the installed Chromium engine is damaged", result.error ?? "");
     }
     if (!(await this._confirm(tab, "whimsy-chromium-download-body", "whimsy-chromium-download-confirm", "whimsy-chromium-download-cancel"))) {
       return false;
@@ -544,13 +549,29 @@ export const WhimsyChromiumPrompts = {
       if (installed) {
         result = await engine.ensureReady();
         if (result.ok) {
-          return true;
+          return this._canStart();
         }
       }
       if (!(await this._confirm(tab, "whimsy-chromium-download-failed", "whimsy-chromium-download-retry", null))) {
         return false;
       }
     }
+  },
+
+  // W33: CEF can't load again in a process where its start failed (macOS
+  // once refused the quarantined framework). ensureReady has verified the
+  // engine and cleared its quarantine by now, so it starts on the next
+  // launch; until then nothing switches and no site rule is added.
+  _canStart() {
+    let state = "";
+    try {
+      state = lazy.WhimsyChromiumSpike.spike?.state ?? "";
+    } catch {}
+    if (state == "failed") {
+      console.error("WhimsyChromiumPrompts: Chromium failed to start in this session; it starts after a restart");
+      return false;
+    }
+    return true;
   },
 
   // Firefox's own tab-modal prompt, on the tab that's waiting.

@@ -101,10 +101,14 @@ export const WhimsyChromiumSpike = {
     return this._checkingInstalled;
   },
 
-  // W32 Chromium entry points: Chromium is offered where it runs, or where
-  // it can be downloaded on first use (nsWhimsyChromium only reports
-  // available once the engine's files exist). Never headless: the
-  // download asks first.
+  // W32 Chromium entry points: Chromium is offered where it runs, where it
+  // can be downloaded on first use, and (W33) wherever it's installed.
+  // nsWhimsyChromium only reports available once ensureReady has handed it
+  // the verified engine, and never again in a session where CEF's start
+  // failed, so an installed engine that wasn't running vanished and
+  // ensureReady, which repairs it, never ran. Picking it goes through
+  // WhimsyChromiumPrompts.ensureEngine. Never headless: the download asks
+  // first.
   offeredForWindow(win) {
     if (!this.enabled || !win || !this.service) {
       return false;
@@ -120,7 +124,7 @@ export const WhimsyChromiumSpike = {
       this.checkInstalled();
       return false;
     }
-    return !this._installed && !isHeadless();
+    return !isHeadless();
   },
 
   _windowReady: false,
@@ -283,6 +287,11 @@ export const WhimsyChromiumSpike = {
       }
       let state = WhimsyEngineTabs.stateOf(tab);
       if (state && (state.engine != "chromium" || !this.availableForTab(tab))) {
+        return false;
+      }
+      // W33: after a failed start this session (a site rule still offers
+      // the installed engine), don't ask about the VPN for nothing.
+      if (!state && !lazy.WhimsyChromiumPrompts._canStart()) {
         return false;
       }
       // W32 Chromium UI (V1): ask before the page skips the VPN.
