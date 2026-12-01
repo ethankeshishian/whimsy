@@ -219,6 +219,13 @@ export class ZenBoostsChild extends JSWindowActorChild {
       this.document.addEventListener(event, this._handleZapEvent, true);
     }
     this.#preventableEventsAdded = true;
+    // Whimsy hotfix: leaving the page (into the bfcache too, where didDestroy
+    // doesn't run) ends zap or picker mode, which removes the zap bar.
+    this._whimsyPageHide ??= () =>
+      this.#currentState === ZenBoostsChild.STATES.PICKER
+        ? this.disablePickerMode()
+        : this.disableZapMode();
+    this.contentWindow?.addEventListener("pagehide", this._whimsyPageHide);
   }
 
   /**
@@ -235,6 +242,9 @@ export class ZenBoostsChild extends JSWindowActorChild {
       }
     }
     this.#preventableEventsAdded = false;
+    if (this._whimsyPageHide) { // Whimsy hotfix
+      this.contentWindow?.removeEventListener("pagehide", this._whimsyPageHide);
+    }
   }
 
   /**
