@@ -88,6 +88,13 @@ if [ ${#headed} -gt 0 ]; then
   echo $? > $run/test-ph.exit
 fi
 took=$(( $(date +%s) - started ))
+# The manifests land in the test server's root, and https://example.com/ is
+# that folder's listing. Left behind, one or more per run, they grew the
+# listing until a chat test's page text no longer fit the test provider
+# (dev 862d2ed3's verify). The engine lock is held, so no other harness
+# run is reading any of them: clear them all, older runs' included, the
+# way verify-parallel.sh does.
+rm -f obj-*/_tests/testing/mochitest/tests-whimsy-*.json(N)
 
 results=(); reasons=(); passed=0; failed=0; crashed=()
 for n in $chunks; do
