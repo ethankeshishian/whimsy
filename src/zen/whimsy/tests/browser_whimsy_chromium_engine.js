@@ -373,6 +373,116 @@ add_task(async function test_damaged_install_is_refused() {
   is((await WhimsyChromiumEngine.checkForUpdate()).installed, false, "no first download by the timer");
 });
 
+// W33: Whimsy's Info.plist has LSFileQuarantineEnabled, so the downloaded
+// archive is flagged com.apple.quarantine, and /usr/bin/tar copies that flag
+// onto every unpacked file (--no-xattrs doesn't stop it). macOS then refused
+// to load the self-signed framework ("Chromium Embedded Framework" Not
+// Opened). A verified engine must carry no quarantine flag.
+const QUARANTINE = "com.apple.quarantine";
+const QUARANTINE_VALUE = new TextEncoder().encode("0083;6745a000;Whimsy;");
+
+// Every path under dir (dir itself, folders, and files) flagged quarantined.
+async function quarantinedPaths(dir) {
+  const flagged = [];
+  const walk = async (path, rel) => {
+    if (await IOUtils.hasMacXAttr(path, QUARANTINE)) {
+      flagged.push(rel || ".");
+    }
+    if ((await IOUtils.stat(path)).type == "directory") {
+      for (const child of await IOUtils.getChildren(path)) {
+        const name = PathUtils.filename(child);
+        await walk(child, rel ? `${rel}/${name}` : name);
+      }
+    }
+  };
+  await walk(dir, "");
+  return flagged;
+}
+
+add_task(async function test_quarantined_download_is_cleared() {
+  const { manifest } = await makeEngine({ serial: 500 });
+  await serve(manifest);
+  // The archive gets the flag the way the app's downloads do (a test build
+  // started by the harness may not be quarantined by LaunchServices).
+  const unpack = WhimsyChromiumEngine._unpack;
+  const seen = {};
+  WhimsyChromiumEngine._unpack = async function (archive, dest) {
+    seen.alreadyFlagged = await IOUtils.hasMacXAttr(archive, QUARANTINE);
+    await IOUtils.setMacXAttr(archive, QUARANTINE, QUARANTINE_VALUE);
+    await unpack.call(this, archive, dest);
+    seen.unpackedFlagged = await quarantinedPaths(dest);
+  };
+  try {
+    ok((await WhimsyChromiumEngine.install()).installed, "the quarantined engine installed");
+  } finally {
+    WhimsyChromiumEngine._unpack = unpack;
+  }
+  info(`the test build ${seen.alreadyFlagged ? "already quarantines" : "doesn't quarantine"} downloads`);
+  ok(
+    seen.unpackedFlagged.includes(REQUIRED_FILES[0]),
+    "tar copied the archive's quarantine onto the unpacked framework"
+  );
+  const { dir } = await WhimsyChromiumEngine.verifiedInstall();
+  Assert.deepEqual(await quarantinedPaths(dir), [], "no installed file or folder is quarantined");
+});
+
+add_task(async function test_installed_quarantine_is_cleared_before_cef() {
+  // An engine installed before the fix: flagged on disk. ensureReady clears
+  // the flags only once the tree verifies, before CEF gets the folder.
+  const { dir, frameworks } = await WhimsyChromiumEngine.verifiedInstall();
+  const flag = [
+    "Frameworks/Chromium Embedded Framework.framework",
+    REQUIRED_FILES[0],
+    "Frameworks/Whimsy Chromium Helper (GPU).app",
+    REQUIRED_FILES[2],
+  ];
+  for (const rel of ["", ...flag]) {
+    const path = PathUtils.join(dir, ...rel.split("/").filter(Boolean));
+    await IOUtils.setMacXAttr(path, QUARANTINE, QUARANTINE_VALUE);
+  }
+
+  const descriptor = Object.getOwnPropertyDescriptor(WhimsyChromiumEngine, "runtime");
+  const handed = [];
+  const fakeRuntime = {
+    started: false,
+    verifiedRuntimeDir: "",
+    mockKeychain: true,
+    apiVersion: API ?? 15800,
+    // Synchronous, like the real one; the walk starts when CEF gets the folder.
+    useVerifiedRuntime: path => handed.push({ path, flagged: quarantinedPaths(dir) }),
+  };
+  Object.defineProperty(WhimsyChromiumEngine, "runtime", { get: () => fakeRuntime, configurable: true });
+  WhimsyChromiumEngine._ready = null;
+  try {
+    // A damaged engine keeps its flags: nothing unverified is cleared.
+    const plist = PathUtils.join(
+      dir,
+      "Frameworks",
+      "Chromium Embedded Framework.framework",
+      "Resources",
+      "Info.plist"
+    );
+    await IOUtils.writeUTF8(plist, "<plist>changed</plist>");
+    const damaged = await WhimsyChromiumEngine.ensureReady();
+    is(damaged.reason, "damaged", "a changed file is refused");
+    is(handed.length, 0, "CEF gets no damaged engine");
+    Assert.deepEqual((await quarantinedPaths(dir)).sort(), [".", ...flag].sort(), "its flags stay");
+
+    await IOUtils.writeUTF8(plist, "<plist/>");
+    const ready = await WhimsyChromiumEngine.ensureReady();
+    ok(ready.ok, "the verified engine is ready");
+    is(handed.length, 1, "CEF gets the folder");
+    is(handed[0]?.path, frameworks, "the installed Frameworks folder");
+    Assert.deepEqual(await handed[0]?.flagged, [], "the flags were gone before CEF got the folder");
+    Assert.deepEqual(await quarantinedPaths(dir), [], "no installed file or folder is quarantined");
+  } finally {
+    Object.defineProperty(WhimsyChromiumEngine, "runtime", descriptor);
+    WhimsyChromiumEngine._ready = null;
+    WhimsyChromiumEngine.loadedSerial = null;
+  }
+  await WhimsyChromiumEngine.uninstall();
+});
+
 add_task(async function test_keychain() {
   // Tests never touch the login keychain: CEF gets the mock keychain.
   const result = await WhimsyChromiumEngine.prepareKeychain();

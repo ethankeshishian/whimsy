@@ -16,10 +16,12 @@
 // - install() fetches the manifest, checks the signature, the channel, the
 //   build target, and the CEF API version, downloads the archive, checks
 //   its SHA-256 before unpacking, then checks every unpacked file (no file
-//   missing, changed, or extra, and no links) before moving the folder into
-//   place and pointing current.json at it.
+//   missing, changed, or extra, and no links) and clears macOS's quarantine
+//   flag from it before moving the folder into place and pointing
+//   current.json at it.
 // - ensureReady() runs before CEF starts: it re-checks the installed
-//   engine's signed manifest and every file's hash, hands the folder to
+//   engine's signed manifest and every file's hash, clears any quarantine
+//   flag (engines installed before W33 have one), hands the folder to
 //   nsIWhimsyChromiumRuntime, and makes sure Gecko's keychain secret exists
 //   and is shared (W8). It never downloads: the first download waits for
 //   the user (design U19), so callers ask install() after that.
@@ -79,6 +81,7 @@ const HASH_PARALLEL = 4;
 const UPDATE_TIMER = "whimsy-chromium-engine";
 const UPDATE_INTERVAL_S = 24 * 60 * 60;
 const CURRENT = "current.json";
+const QUARANTINE = "com.apple.quarantine";
 
 export class EngineError extends Error {
   constructor(code, message) {
@@ -374,6 +377,35 @@ export const WhimsyChromiumEngine = {
     await Promise.all(Array.from({ length: HASH_PARALLEL }, worker));
   },
 
+  // W33: Whimsy's Info.plist has LSFileQuarantineEnabled, so the downloaded
+  // archive is flagged com.apple.quarantine, and /usr/bin/tar copies that
+  // flag onto every file it unpacks (--no-xattrs doesn't stop it). The
+  // framework and helpers are self-signed, not notarized, so macOS refused
+  // to load a quarantined engine ("Chromium Embedded Framework" Not Opened).
+  // The engine's trust comes from the signed manifest, so the flag is
+  // cleared from dir, its folders, and its files, and only ever on a tree
+  // verifyTree has just accepted. Throws when a flag can't be cleared.
+  async clearQuarantine(dir) {
+    const clear = async (file, rel) => {
+      if (file.isSymlink()) {
+        fail("files", `${rel} is a link`);
+      }
+      try {
+        if (await IOUtils.hasMacXAttr(file.path, QUARANTINE)) {
+          await IOUtils.delMacXAttr(file.path, QUARANTINE);
+        }
+      } catch (e) {
+        fail("files", `${rel || "the engine folder"} couldn't be unquarantined: ${e.message}`);
+      }
+      if (file.isDirectory()) {
+        for (const child of file.directoryEntries) {
+          await clear(child, rel ? `${rel}/${child.leafName}` : child.leafName);
+        }
+      }
+    };
+    await clear(newFile(dir), "");
+  },
+
   async readCurrent() {
     try {
       return await IOUtils.readJSON(PathUtils.join(this.root, CURRENT));
@@ -426,6 +458,9 @@ export const WhimsyChromiumEngine = {
     if (!runtime.started || !runtime.verifiedRuntimeDir) {
       try {
         installed = await this.verifiedInstall();
+        if (installed) {
+          await this.clearQuarantine(installed.dir);
+        }
       } catch (e) {
         console.error("WhimsyChromiumEngine: the installed engine failed its check", e);
         return { ok: false, reason: "damaged", error: e };
@@ -576,6 +611,7 @@ export const WhimsyChromiumEngine = {
       await this._unpack(archive, unpacked);
       await IOUtils.remove(archive);
       await this.verifyTree(unpacked, manifest, { setModes: true });
+      await this.clearQuarantine(unpacked);
       if (signal.aborted) {
         fail("cancelled", "the download was cancelled");
       }
