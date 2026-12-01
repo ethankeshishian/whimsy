@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ceiling fan — Shop</title>
+<!-- A store's product page: the main photo and the colour swatches are
+     white-background photos drawn with mix-blend-mode: multiply over a
+     light-grey panel, so their white melts into the panel. The cart column's
+     photos are plain. -->
+<style>
+  body { margin: 0; background: #ffffff; color: #0f1111; font: 16px/1.4 system-ui; }
+  .gallery { display: flex; gap: 24px; padding: 24px; background: #f3f3f3; }
+  .gallery img, .gallery svg { width: 120px; height: 120px; display: block; }
+  .main-photo img { mix-blend-mode: multiply; }
+  .swatch { background: #f7f7f7; border: 1px solid #d5d9d9; padding: 8px; }
+  .swatch image { mix-blend-mode: multiply; }
+  .cart { padding: 24px; }
+  .cart img { width: 120px; height: 120px; display: block; }
+</style>
+<h1>Ceiling fan with light</h1>
+<div class="gallery">
+  <div class="main-photo"><img id="blended" alt="Silver ceiling fan" src="whimsy_dark_pages_product.png"></div>
+  <img id="important" alt="Silver swatch" src="whimsy_dark_pages_product.png"
+       style="mix-blend-mode: multiply !important">
+  <div class="swatch"><svg id="svg" viewBox="0 0 60 60"><image href="whimsy_dark_pages_product.png" width="60" height="60"/></svg></div>
+  <img id="plain" alt="Earbuds" src="whimsy_dark_pages_product.png">
+</div>
+<div class="cart"><img id="cart" alt="Earbuds" src="whimsy_dark_pages_product.png"></div>
