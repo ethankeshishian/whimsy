@@ -1,0 +1,90 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- W33: a light marketing landing page. A purple call-to-action button
+     with near-white text, a dark nav pill with grey text, a lavender and a
+     near-white button in it, a newsletter field with a faint grey
+     placeholder, a strip of transparent raster logos (dark one-colour
+     wordmarks, as most logo strips use, plus a colourful one, an opaque
+     coloured one, and an opaque dark badge) under a fading mask, and a
+     newsletter modal over a translucent black scrim. Logos are drawn into
+     PNGs when the page loads. -->
+<style>
+  html, body { margin: 0; background: #ffffff; color: #101010; font: bold 28px/36px system-ui; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px; align-items: center; }
+  [data-case] { width: 220px; padding: 12px 16px; border-radius: 10px; }
+  [data-case] span { display: inline-block; }
+  .pill { display: flex; gap: 8px; padding: 6px; border-radius: 16px; background: #222222; color: #b3b3b3; }
+  .pill [data-case] { width: 150px; }
+  input[data-case] { width: 360px; padding: 0 4px; font: bold 28px/36px system-ui; border: 0; height: 36px; background: rgba(155, 132, 224, 0.08); }
+  input::placeholder { color: #b3b3b3; opacity: 1; }
+  .strip { display: flex; gap: 24px; padding: 8px 40px; mask-image: linear-gradient(90deg, transparent 0, #000 30px, #000 calc(100% - 30px), transparent 100%); }
+  .strip img { display: block; }
+  #scrim { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); }
+  .modal-open #scrim { display: block; }
+  #panel { position: absolute; left: 260px; top: 40px; width: 300px; padding: 16px; border-radius: 12px; background: #ffffff; }
+  .tip { position: absolute; left: 8px; bottom: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.75); color: #ffffff; }
+</style>
+<div class="row">
+  <div data-case="purple button" style="background: rgb(144, 107, 255); color: rgb(250, 248, 253)"><span>Book a demo</span></div>
+  <div class="pill">
+    <div data-case="pill text" style="background: #222222"><span>Pricing</span></div>
+    <div data-case="lavender button" style="background: rgb(42, 42, 42); color: rgb(201, 189, 239)"><span>Log in</span></div>
+    <div data-case="light button" style="background: rgb(250, 248, 253); color: rgb(110, 94, 159)"><span>Demo</span></div>
+  </div>
+  <input data-case="email field" placeholder="Email address">
+</div>
+<div class="strip">
+  <img data-logo="dark wordmark" width="120" height="40" alt="">
+  <img data-logo="grey wordmark" width="120" height="40" alt="">
+  <img data-logo="colourful logo" width="120" height="40" alt="">
+  <img data-logo="opaque logo" width="40" height="40" alt="">
+  <img data-logo="dark badge" width="40" height="40" alt="">
+</div>
+<div class="row" style="height: 200px; position: relative">
+  <div class="tip" data-case="tooltip"><span>Copied</span></div>
+</div>
+<div id="scrim">
+  <div id="panel">
+    <div data-case="subscribe button" style="background: rgb(144, 107, 255); color: rgb(250, 248, 253)"><span>Subscribe</span></div>
+  </div>
+</div>
+<script>
+  // Each logo as a PNG: a solid shape centred on a transparent canvas, or
+  // filling an opaque one.
+  function png(width, height, draw) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    draw(canvas.getContext("2d"));
+    return canvas.toDataURL("image/png");
+  }
+  const logos = {
+    "dark wordmark": png(120, 40, ctx => {
+      ctx.fillStyle = "#111111";
+      ctx.fillRect(10, 8, 100, 24);
+    }),
+    "grey wordmark": png(120, 40, ctx => {
+      ctx.fillStyle = "#3c3c3c";
+      ctx.fillRect(10, 8, 100, 24);
+    }),
+    "colourful logo": png(120, 40, ctx => {
+      ctx.fillStyle = "#e53935";
+      ctx.fillRect(10, 8, 50, 24);
+      ctx.fillStyle = "#1e40ff";
+      ctx.fillRect(60, 8, 50, 24);
+    }),
+    "opaque logo": png(40, 40, ctx => {
+      ctx.fillStyle = "#f26522";
+      ctx.fillRect(0, 0, 40, 40);
+    }),
+    "dark badge": png(40, 40, ctx => {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, 40, 40);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(12, 12, 16, 16);
+    }),
+  };
+  for (const img of document.querySelectorAll("[data-logo]")) {
+    img.src = logos[img.dataset.logo];
+  }
+</script>
