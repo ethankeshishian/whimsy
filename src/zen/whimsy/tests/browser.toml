@@ -110,6 +110,14 @@ skip-if = ["headless"] # CEF's windowed browser needs a real window
 ["browser_whimsy_chromium_engine.js"]
 run-if = ["os == 'mac'"]
 
+# W33: an installed Chromium engine whose runtime isn't available (CEF's
+# start failed, or nothing has loaded it yet) stays offered, and picking it
+# runs ensureReady and the repair download. A stand-in runtime, no CEF.
+["browser_whimsy_chromium_offer.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"] # an engine that isn't running is offered only with a window
+
 ["browser_whimsy_command_bar_extras.js"]
 
 # W10-27: the floating command bar's open/close motion.
