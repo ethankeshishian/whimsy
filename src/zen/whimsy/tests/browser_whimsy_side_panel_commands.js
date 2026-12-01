@@ -3,6 +3,8 @@
 
 "use strict";
 
+Services.scriptloader.loadSubScript(getRootDirectory(gTestPath) + "head_side_panel.js", this);
+
 // W33: while the Essentials popover has focus, page commands (reload, back,
 // zoom, find, …) act on the popover's page, the way ⌘W already does; window
 // commands (new tab, tab switching) still act on the window.
