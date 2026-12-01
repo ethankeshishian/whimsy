@@ -284,7 +284,10 @@ add_task(async function shots_memory_note_and_used_line() {
   WhimsyAIProviders.setTestProvider(async request => request.task == "memory"
     ? (request.lastUserText.includes("I live in Austin") ? JSON.stringify(["Lives in Austin"]) : "[]")
     : "Try the breakfast tacos on East Cesar Chavez.");
-  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.com/");
+  // A small page of our own, not the test server's root listing, which grows
+  // with whatever the harness leaves there (see browser_whimsy_ai_memory.js).
+  const page = getRootDirectory(gTestPath).replace("chrome://mochitests/content", "https://example.com") + "whimsy_ai_page.html";
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, page);
   const chat = WhimsyChatPanel.forWindow(window);
   const ask = async text => {
     chat.composer.focus();
