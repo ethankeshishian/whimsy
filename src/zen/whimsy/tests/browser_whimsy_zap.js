@@ -514,3 +514,32 @@ add_task(async function zap_session_keys_in_address_bar_are_left_alone() {
     await zapModeOff(browser);
   });
 });
+
+// W33 zapbar: Zen removed the zap bar only when the page's actors were
+// destroyed, but navigating away usually puts the page in the bfcache, where
+// they live on, so the bar outlived the page. Leaving the page ends zap mode.
+add_task(async function zap_mode_ends_when_the_page_goes_into_the_bfcache() {
+  deleteBoosts();
+  await BrowserTestUtils.withNewTab(PAGE, async browser => {
+    await zapModeOn(browser);
+    const zapped = browser.browsingContext.currentWindowGlobal;
+
+    BrowserTestUtils.startLoadingURIString(browser, PAGE + "?next");
+    await BrowserTestUtils.browserLoaded(browser);
+    ok(zapped.isInBFCache, "The zapped page went into the bfcache, so its actors are still alive");
+    await TestUtils.waitForCondition(() => !zapBar(browser), "Navigating away removes the zap bar");
+    ok(!WhimsyZap.isZapping(window), "and zap mode is off");
+
+    const shown = BrowserTestUtils.waitForContentEvent(browser, "pageshow");
+    browser.goBack();
+    await shown;
+    ok(browser.browsingContext.currentWindowGlobal == zapped, "Back restores the cached page");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    ok(!zapBar(browser), "without the zap bar");
+    is(
+      await zapped.getActor("ZenBoosts").sendQuery("ZenBoost:ZapModeEnabled"),
+      false,
+      "and with zap mode still off"
+    );
+  });
+});

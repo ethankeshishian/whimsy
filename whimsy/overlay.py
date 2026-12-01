@@ -447,6 +447,38 @@ HOTFIXES = [
                "    }\n"
                "    if (browsingContext[field] !== value) {",
     },
+    # Zen bug: the zap bar is removed only from the actors' didDestroy, which
+    # doesn't run when navigation puts the zapped document into the bfcache
+    # (its window global stays alive until evicted), so the bar outlived the
+    # page (zen/tests/boosts/browser_boosts_zap_bar.js,
+    # test_zap_bar_removed_on_navigation). Leaving the page now ends zap or
+    # picker mode, whether the document is cached or destroyed.
+    {
+        "id": "zap-mode-ends-on-pagehide",
+        "file": "src/zen/boosts/actors/ZenBoostsChild.sys.mjs",
+        "why": "Navigating away (into the bfcache too) must end zap mode and remove the zap bar.",
+        "old": "    this.#preventableEventsAdded = true;\n  }\n",
+        "new": "    this.#preventableEventsAdded = true;\n"
+               "    // Whimsy hotfix: leaving the page (into the bfcache too, where didDestroy\n"
+               "    // doesn't run) ends zap or picker mode, which removes the zap bar.\n"
+               "    this._whimsyPageHide ??= () =>\n"
+               "      this.#currentState === ZenBoostsChild.STATES.PICKER\n"
+               "        ? this.disablePickerMode()\n"
+               "        : this.disableZapMode();\n"
+               "    this.contentWindow?.addEventListener(\"pagehide\", this._whimsyPageHide);\n"
+               "  }\n",
+    },
+    {
+        "id": "zap-mode-ends-on-pagehide-cleanup",
+        "file": "src/zen/boosts/actors/ZenBoostsChild.sys.mjs",
+        "why": "Removes the pagehide listener zap-mode-ends-on-pagehide adds.",
+        "old": "    this.#preventableEventsAdded = false;\n  }\n",
+        "new": "    this.#preventableEventsAdded = false;\n"
+               "    if (this._whimsyPageHide) { // Whimsy hotfix\n"
+               "      this.contentWindow?.removeEventListener(\"pagehide\", this._whimsyPageHide);\n"
+               "    }\n"
+               "  }\n",
+    },
     # W33: the inversion flips HSL lightness, which leaves bright saturated
     # colours bright (Amazon's #FFD814 Add to cart came out #EBC400) while
     # their dark text flips light: about 1.5:1. The inverted colour's
