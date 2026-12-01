@@ -23,3 +23,20 @@ diff --git a/layout/painting/nsCSSRendering.cpp b/layout/painting/nsCSSRendering
    sRGBColor color = sRGBColor::FromABGR(shadowColor);
    color.a *= aOpacity;
    return color;
+@@ -2365,8 +2373,14 @@
+     default:
+       break;
+   }
+-  return aStyle->GetVisitedDependentColor(&nsStyleBackground::mBackgroundColor,
+-                                          aFrame);
++  // Whimsy: on a recoloured page a translucent dark scrim over the whole
++  // viewport stays dark, so it still dims the page under a modal.
++  return whimsy::DarkScrimColor(
++      aStyle->GetVisitedDependentColor(&nsStyleBackground::mBackgroundColor,
++                                       aFrame),
++      aStyle->StyleBackground()->mBackgroundColor.CalcColor(
++          aStyle->StyleText()->mColor),
++      aFrame);
+ }
+ 
+ nscolor nsCSSRendering::DetermineBackgroundColor(nsPresContext* aPresContext,

@@ -1,0 +1,79 @@
+diff --git a/layout/generic/nsImageFrame.cpp b/layout/generic/nsImageFrame.cpp
+--- a/layout/generic/nsImageFrame.cpp
++++ b/layout/generic/nsImageFrame.cpp
+@@ -41,7 +41,12 @@
+ #include "mozilla/image/WebRenderImageProvider.h"
+ #include "mozilla/intl/BidiEmbeddingLevel.h"
+ #include "mozilla/layers/RenderRootStateManager.h"
++#include "mozilla/layers/StackingContextHelper.h"
+ #include "mozilla/layers/WebRenderLayerManager.h"
++#include "mozilla/whimsy/WhimsyDarkCanvas.h"
++#include "gfxDrawable.h"
++#include "ImageOps.h"
++#include "mozilla/AutoRestore.h"
+ #include "nsCOMPtr.h"
+ #include "nsCSSRendering.h"
+ #include "nsContentUtils.h"
+@@ -2340,6 +2345,24 @@
+     flags |= imgIContainer::FLAG_SYNC_DECODE;
+   }
+ 
++  // Whimsy (W33): a dark one-colour logo on a transparent background is
++  // shown with the lightness flip on a recoloured page, like a dark SVG icon
++  // (mozilla/whimsy/WhimsyDarkCanvas.h).
++  nsCOMPtr<imgIContainer> whimsyFlipped;
++  if (nsCOMPtr<imgIRequest> request = frame->GetCurrentRequest();
++      whimsy::IsDarkGlyphImage(request, frame)) {
++    if (RefPtr<gfx::SourceSurface> surface =
++            image->GetFrame(imgIContainer::FRAME_CURRENT, flags)) {
++      if (RefPtr<gfx::SourceSurface> flipped =
++              whimsy::DarkFiltered(surface, frame, /* aCache */ true)) {
++        RefPtr<gfxDrawable> drawable =
++            new gfxSurfaceDrawable(flipped, flipped->GetSize());
++        whimsyFlipped = mozilla::image::ImageOps::CreateFromDrawable(drawable);
++        image = whimsyFlipped.get();
++      }
++    }
++  }
++
+   ImgDrawResult result = frame->PaintImage(
+       *aCtx, ToReferenceFrame(), GetPaintRect(aBuilder, aCtx), image, flags);
+ 
+@@ -2457,6 +2480,10 @@
+                      /* aForceAntiAliasing = */ false, rendering, key);
+ }
+ 
++// Whimsy (W33): set while a dark one-colour logo's commands are built inside
++// its lightness-flip stacking context.
++static bool sWhimsyFlippingImage = false;
++
+ WebRenderCommandsResult nsDisplayImage::CreateWebRenderCommands(
+     wr::DisplayListBuilder& aBuilder, wr::IpcResourceUpdateQueue& aResources,
+     const StackingContextHelper& aSc, RenderRootStateManager* aManager,
+@@ -2469,6 +2496,26 @@
+     return Ok();
+   }
+ 
++  // Whimsy (W33): a dark one-colour logo on a transparent background gets the
++  // lightness flip, invert(1) hue-rotate(180deg), as a filter on a recoloured
++  // page, as a canvas does (mozilla/whimsy/WhimsyDarkCanvas.h).
++  if (!sWhimsyFlippingImage) {
++    nsCOMPtr<imgIRequest> request = frame->GetCurrentRequest();
++    if (whimsy::IsDarkGlyphImage(request, frame)) {
++      AutoRestore<bool> restore(sWhimsyFlippingImage);
++      sWhimsyFlippingImage = true;
++      wr::StackingContextParams params;
++      params.mFilters.AppendElement(wr::FilterOp::Invert(1.0f));
++      params.mFilters.AppendElement(wr::FilterOp::HueRotate(180.0f));
++      params.clip =
++          wr::WrStackingContextClip::ClipChain(aBuilder.CurrentClipChainId());
++      StackingContextHelper sc(aSc, GetActiveScrolledRoot(), mFrame, this,
++                               aBuilder, params);
++      return CreateWebRenderCommands(aBuilder, aResources, sc, aManager,
++                                     aDisplayListBuilder);
++    }
++  }
++
+   if (nsImageMap* map = frame->GetImageMap(); map && map->HasFocus()) {
+     // We can't draw some of the focus areas (in particular, PolyArea would be
+     // somewhat hard to do).

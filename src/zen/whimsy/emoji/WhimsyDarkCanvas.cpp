@@ -13,7 +13,11 @@
 #include "mozilla/dom/HTMLCanvasElement.h"
 #include "mozilla/gfx/2D.h"
 #include "mozilla/nsZenBoostsBackend.h"
+#include "mozilla/whimsy/WhimsyEmoji.h"
+#include "imgIContainer.h"
+#include "imgIRequest.h"
 #include "nsIFrame.h"
+#include "nsIFrameInlines.h"
 #include "nsPresContext.h"
 #include "nsRefreshDriver.h"
 #include "nsThreadUtils.h"
@@ -51,6 +55,115 @@ nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
            19 * NS_GET_B(aColor);
   };
   return luma(aAuthored) < luma(aMapped) ? aAuthored : aMapped;
+}
+
+nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
+                       const nsIFrame* aFrame) {
+  const uint8_t alpha = NS_GET_A(aAuthored);
+  if (aMapped == aAuthored || alpha == 0 || alpha == 255 || !aFrame ||
+      !aFrame->IsAbsolutelyPositioned()) {
+    return aMapped;
+  }
+  nsPresContext* presContext = aFrame->PresContext();
+  if (!IsDarkInverted(presContext->Document())) {
+    return aMapped;
+  }
+  const nsSize viewport = presContext->GetVisibleArea().Size();
+  const nsSize size = aFrame->GetSize();
+  if (int64_t(size.width) * 10 < int64_t(viewport.width) * 9 ||
+      int64_t(size.height) * 10 < int64_t(viewport.height) * 9) {
+    return aMapped;
+  }
+  return DarkShadowColor(aMapped, aAuthored, aFrame);
+}
+
+// Images larger than this are photos or illustrations, not logos, and aren't
+// looked at.
+static constexpr int64_t kGlyphMaxPixels = 1024 * 1024;
+
+// The answer kept on a decoded surface: 1 no, 2 yes.
+static gfx::UserDataKey sDarkGlyphKey;
+
+static bool ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
+  RefPtr<gfx::DataSourceSurface> data = aSurface->GetDataSurface();
+  if (!data || data->GetFormat() != gfx::SurfaceFormat::B8G8R8A8) {
+    return false;  // X8 surfaces are opaque.
+  }
+  const gfx::IntSize size = data->GetSize();
+  gfx::DataSourceSurface::ScopedMap map(data, gfx::DataSourceSurface::READ);
+  if (!map.IsMapped() || size.IsEmpty()) {
+    return false;
+  }
+  uint64_t total = 0, clear = 0, solid = 0, dark = 0, tinted = 0;
+  for (int32_t y = 0; y < size.height; y++) {
+    const uint8_t* px = map.GetData() + y * map.GetStride();
+    for (int32_t x = 0; x < size.width; x++, px += 4) {
+      total++;
+      const uint32_t a = px[3];
+      if (a < 8) {
+        clear++;
+        continue;
+      }
+      if (a < 128) {
+        continue;  // Antialiased edges say little about the colour.
+      }
+      solid++;
+      // Premultiplied B, G, R.
+      const uint32_t b = std::min<uint32_t>(px[0] * 255 / a, 255);
+      const uint32_t g = std::min<uint32_t>(px[1] * 255 / a, 255);
+      const uint32_t r = std::min<uint32_t>(px[2] * 255 / a, 255);
+      if ((54 * r + 183 * g + 19 * b) < 96 * 256) {
+        dark++;
+      }
+      if (std::max({r, g, b}) - std::min({r, g, b}) > 48) {
+        tinted++;
+      }
+    }
+  }
+  return clear * 5 >= total && solid * 50 >= total && dark * 10 >= solid * 9 &&
+         tinted * 20 <= solid;
+}
+
+bool IsDarkGlyphImage(imgIRequest* aRequest, const nsIFrame* aFrame) {
+  if (!aRequest || !aFrame ||
+      !IsDarkInverted(aFrame->PresContext()->Document()) ||
+      IsEmojiPicture(aFrame->GetContent())) {
+    return false;
+  }
+  uint32_t status = 0;
+  if (NS_FAILED(aRequest->GetImageStatus(&status)) ||
+      !(status & imgIRequest::STATUS_FRAME_COMPLETE) ||
+      (status & imgIRequest::STATUS_ERROR)) {
+    return false;
+  }
+  nsCOMPtr<imgIContainer> image;
+  aRequest->GetImage(getter_AddRefs(image));
+  if (!image || image->GetType() != imgIContainer::TYPE_RASTER) {
+    return false;
+  }
+  bool animated = false;
+  if (NS_FAILED(image->GetAnimated(&animated)) || animated ||
+      image->WillDrawOpaqueNow()) {
+    return false;
+  }
+  int32_t width = 0, height = 0;
+  if (NS_FAILED(image->GetWidth(&width)) ||
+      NS_FAILED(image->GetHeight(&height)) || width <= 0 || height <= 0 ||
+      int64_t(width) * height > kGlyphMaxPixels) {
+    return false;
+  }
+  RefPtr<gfx::SourceSurface> surface = image->GetFrame(
+      imgIContainer::FRAME_FIRST, imgIContainer::FLAG_ASYNC_NOTIFY);
+  if (!surface) {
+    return false;
+  }
+  if (void* kept = surface->GetUserData(&sDarkGlyphKey)) {
+    return kept == reinterpret_cast<void*>(2);
+  }
+  const bool glyph = ClassifyDarkGlyph(surface);
+  surface->AddUserData(&sDarkGlyphKey, reinterpret_cast<void*>(glyph ? 2 : 1),
+                       nullptr);
+  return glyph;
 }
 
 bool CanvasNeedsDarkFilter(dom::HTMLCanvasElement* aCanvas,
