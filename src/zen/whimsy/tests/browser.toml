@@ -115,8 +115,6 @@ run-if = ["os == 'mac'"]
 # runs ensureReady and the repair download. A stand-in runtime, no CEF.
 ["browser_whimsy_chromium_offer.js"]
 run-if = ["os == 'mac'"]
-tags = "whimsy-headed"
-skip-if = ["headless"] # an engine that isn't running is offered only with a window
 
 ["browser_whimsy_command_bar_extras.js"]
 

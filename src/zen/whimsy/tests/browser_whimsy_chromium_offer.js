@@ -91,6 +91,9 @@ add_setup(async function () {
   gURL = `http://127.0.0.1:${gServer.identity.primaryPort}/page`;
   await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.chromium-tabs", true]] });
   stub(WhimsyChromiumEngine, "isInstalled", async () => true);
+  // Headless test runs stand in a window: the engine is offered only where
+  // the download can ask first.
+  stub(WhimsyChromiumSpike, "_headless", () => false);
   registerCleanupFunction(async () => {
     for (const { object, name, had, original } of gOriginals.reverse()) {
       if (had) {

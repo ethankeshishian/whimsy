@@ -124,7 +124,12 @@ export const WhimsyChromiumSpike = {
       this.checkInstalled();
       return false;
     }
-    return !isHeadless();
+    return !this._headless();
+  },
+
+  // Separate so a headless test can stand in a window.
+  _headless() {
+    return isHeadless();
   },
 
   _windowReady: false,
