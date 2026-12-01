@@ -59,14 +59,20 @@ async function exclusionsAtClose(type) {
 }
 
 add_task(async function test_a_closed_panel_is_not_an_overlay() {
+  // A startup toast would come and go mid-test.
+  closeToasts(window);
+  await TestUtils.waitForCondition(
+    () => !window.gZenUIManager.toasts.getToasts({ includeClosing: true }).length,
+    "No toasts are up"
+  );
   const baseline = WhimsyEngineTabs.collectOverlayExclusions(window);
   Assert.deepEqual(baseline, [], "Nothing is over the page to begin with");
   for (const type of ["arrow", null]) {
     const what = `${type || "plain"} panel`;
     const { open, atClose, after, stillMarkedOpen } = await exclusionsAtClose(type);
     info(`${what}: open ${JSON.stringify(open)}, at close ${JSON.stringify(atClose)} (panelopen still set: ${stillMarkedOpen}), after ${JSON.stringify(after)}`);
-    Assert.equal(open.length, 1, `The open ${what} is an overlay`);
-    Assert.deepEqual(atClose, [], `When the ${what} closes the page sync sees nothing over the page`);
-    Assert.deepEqual(after, [], `After the ${what} closed nothing is over the page`);
+    Assert.equal(open.length, baseline.length + 1, `The open ${what} is an overlay`);
+    Assert.deepEqual(atClose, baseline, `When the ${what} closes the page sync no longer counts it`);
+    Assert.deepEqual(after, baseline, `After the ${what} closed it isn't counted`);
   }
 });

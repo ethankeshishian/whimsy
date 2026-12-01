@@ -2222,8 +2222,13 @@ export const WhimsyEngineTabs = {
       }
     }
 
+    // A panel counts while it is on screen: open, or fading out. Not by its
+    // "panelopen" attribute: on popuphidden this sync runs (from a capture
+    // listener) before the panel's own handler takes that attribute off, and
+    // nothing resyncs after, so a closed arrow panel would leave its
+    // rectangle cut into the page, the window's backdrop showing through it.
     for (const panel of doc.querySelectorAll("panel")) {
-      if (panel.state != "open" && !panel.hasAttribute("panelopen")) {
+      if (panel.state != "open" && panel.state != "hiding") {
         continue;
       }
       try {
