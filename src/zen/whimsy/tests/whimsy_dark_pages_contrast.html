@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- W33: bright, saturated buttons with dark text (Amazon's Add to cart and
+     Buy now are the example), a default blue link, and ordinary colours
+     that already read well. Each [data-case] is a block of its background
+     with a line of its text colour inside. -->
+<style>
+  html, body { margin: 0; background: #ffffff; color: #0f1111; font: bold 32px/40px system-ui; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px; }
+  [data-case] { width: 220px; padding: 12px 16px; border-radius: 8px; }
+  [data-case] span { display: inline-block; }
+</style>
+<div class="row">
+  <div data-case="yellow button" style="background: #ffd814; color: #0f1111"><span>Add to cart</span></div>
+  <div data-case="orange button" style="background: #ffa41c; color: #000000"><span>Buy now</span></div>
+  <div data-case="amber badge" style="background: #ffc107; color: #000000"><span>Warning</span></div>
+  <div data-case="cyan badge" style="background: #0dcaf0; color: #000000"><span>Info</span></div>
+  <div data-case="blue link" style="background: #ffffff"><a href="#" style="color: #0000ee"><span>A link</span></a></div>
+  <div data-case="body text" style="background: #ffffff; color: #0f1111"><span>Body text</span></div>
+  <div data-case="dark nav" style="background: #232f3e; color: #ffffff"><span>Account</span></div>
+  <div data-case="teal link" style="background: #ffffff; color: #007185"><span>See more</span></div>
+  <div data-case="grey card" style="background: #f0f2f2; color: #565959"><span>Details</span></div>
+</div>
