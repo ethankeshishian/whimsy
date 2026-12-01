@@ -1418,6 +1418,7 @@ support-files = ["whimsy_claude.html", "whimsy_agent_checkout.html"]
 # and Related results, the Fire button redesign, and the AI-off-everywhere
 # audit.
 ["browser_whimsy_ai_memory.js"]
+support-files = ["whimsy_ai_page.html"]
 
 ["browser_whimsy_ai_index.js"]
 support-files = ["whimsy_chat_article.html"]
@@ -1428,7 +1429,7 @@ support-files = ["whimsy_chat_article.html"]
 support-files = ["whimsy_chat_article.html", "whimsy_cmdk.html"]
 
 ["browser_whimsy_screens_w23_memory-fire.js"]
-support-files = ["whimsy_chat_article.html"]
+support-files = ["whimsy_chat_article.html", "whimsy_ai_page.html"]
 
 # W23 voice-image: dictation (hold Fn, the command bar's mic, hold ⌘K).
 ["browser_whimsy_dictation.js"]
