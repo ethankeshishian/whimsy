@@ -235,7 +235,12 @@ async function withChat(fn) {
       chat.composer.focus();
       EventUtils.sendString(text);
       EventUtils.synthesizeKey("KEY_Enter");
-      await TestUtils.waitForCondition(() => api.answers().length == before + 1, `"${text}" was answered`);
+      await TestUtils.waitForCondition(() => api.answers().length == before + 1, `"${text}" was answered`)
+        .catch(e => {
+          info(`DIAG composer="${chat.composer.value}" focused=${Services.focus.focusedElement?.localName}#${Services.focus.focusedElement?.id} thread=${JSON.stringify(chat.thread && { id: chat.thread.id, draft: chat.thread.draft, kind: chat.thread.kind })} ai=${WhimsyChatPanel && ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAI.sys.mjs").WhimsyAI.enabled}`);
+          info(`DIAG body=${chat.body.innerHTML.slice(0, 3000)}`);
+          throw e;
+        });
       // The background save is part of the answer: wait for it to settle.
       await chat.memoryNote;
       await chat.doc.l10n.translateFragment(chat.body);
