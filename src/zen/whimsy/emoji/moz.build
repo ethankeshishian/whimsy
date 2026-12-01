@@ -11,14 +11,19 @@
 # (src/dom/canvas/whimsy-CanvasRenderingContext2D-*.patch); canvases that
 # can't (WebGL, offscreen, or drawn before the switch) get a display-time
 # flip (src/layout/generic/whimsy-nsHTMLCanvasFrame-cpp.patch).
+# WhimsyDarkContrast: inverted colours flip their luminance, not only their
+# HSL lightness, so text stays readable on bright saturated buttons (a
+# hotfix in whimsy/overlay.py calls it from Zen's zenInvertColorChannel).
 
 EXPORTS.mozilla.whimsy += [
     "WhimsyDarkCanvas.h",
+    "WhimsyDarkContrast.h",
     "WhimsyEmoji.h",
 ]
 
 SOURCES += [
     "WhimsyDarkCanvas.cpp",
+    "WhimsyDarkContrast.cpp",
     "WhimsyEmoji.cpp",
 ]
 

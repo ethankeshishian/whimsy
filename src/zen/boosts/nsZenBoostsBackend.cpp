@@ -29,6 +29,7 @@
 #include "mozilla/PseudoStyleType.h"
 
 #include "mozilla/StaticPrefs_zen.h"
+#include "mozilla/whimsy/WhimsyDarkContrast.h"  // Whimsy hotfix
 
 // Lower bound applied to inverted channels so that pure white doesn't invert
 // all the way to pure black, which makes inverted pages feel too dark.
@@ -356,9 +357,11 @@ inline static nscolor zenInvertColorChannel(nscolor aColor) {
   const auto min = std::min({rInv, gInv, bInv});
   const auto sum = max + min;
 
-  const auto rShifted = sum - rInv;
-  const auto gShifted = sum - gInv;
-  const auto bShifted = sum - bInv;
+  int rShifted = sum - rInv;
+  int gShifted = sum - gInv;
+  int bShifted = sum - bInv;
+  // Whimsy hotfix: flip luminance too, so bright saturated colours turn dark.
+  mozilla::whimsy::KeepLightnessFlipped(aColor, rShifted, gShifted, bShifted);
 
   // If the resulting color is light, leave it untouched: mixing in the floor
   // would raise its lowest channel and wash the color out toward grey. Only

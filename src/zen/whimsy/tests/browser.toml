@@ -1537,6 +1537,9 @@ support-files = [
 # W33: photos blended (mix-blend-mode) over a darkened panel keep their real colours.
 ["browser_whimsy_dark_pages_blend.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_blend.html", "whimsy_dark_pages_product.png"]
+# W33: text stays readable on bright, saturated buttons (Amazon's Add to cart) on a generated dark page.
+["browser_whimsy_dark_pages_contrast.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 
 ["browser_whimsy_dark_pages_dynamic.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_test_image.png"]
