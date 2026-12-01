@@ -113,7 +113,10 @@ addPanelTask(async function window_commands_stay_on_the_window() {
   // Tab switching acts on the window's tabs, not the popover.
   const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.com/?other");
   gBrowser.selectedTab = home;
-  await clickTile(ess, true);
+  // The popover floats across tab switches, so it may still be showing.
+  if (!shown(ess)) {
+    await clickTile(ess, true);
+  }
   await focusPanel(ess);
   EventUtils.synthesizeKey("KEY_PageDown", { ctrlKey: true });
   await TestUtils.waitForCondition(() => gBrowser.selectedTab != home, "Ctrl+Page Down switches tabs in the window");
