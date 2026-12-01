@@ -16,6 +16,12 @@ const { WhimsyAIProviders } = ChromeUtils.importESModule("resource:///modules/wh
 const { WhimsyAIStore } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIStore.sys.mjs");
 const { WhimsyChat } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChat.sys.mjs");
 
+// A small page of our own. https://example.com/ is the test server's root
+// listing, which grows with whatever the harness leaves there; once it
+// outgrew the test provider's input limit, no answer ever came.
+const DIR = getRootDirectory(gTestPath).replace("chrome://mochitests/content", "");
+const PAGE = (host, query = "") => `https://${host}${DIR}whimsy_ai_page.html${query}`;
+
 async function clearAllMemories() {
   for (const m of await WhimsyAIMemory.list()) {
     await WhimsyAIMemory.remove(m.id, { block: false });
@@ -133,7 +139,7 @@ add_task(async function panel_tracks_and_cancels_memory_note() {
     }
     return "Cats are great.";
   });
-  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.com/");
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, PAGE("example.com"));
   const chat = WhimsyChatPanel.forWindow(window);
   const openChat = async () => {
     if (!chat.isOpen) {
@@ -264,8 +270,8 @@ add_task(async function w24_save_card_only_in_the_saving_thread_for_new_facts() 
   const requests = [];
   WhimsyAIProviders.setTestProvider(eagerProvider(requests));
   await withChat(async ({ open, show, ask, cards, chat }) => {
-    const a = await open("https://example.com/?memory-a");
-    const b = await open("https://example.org/?memory-b");
+    const a = await open(PAGE("example.com", "?memory-a"));
+    const b = await open(PAGE("example.org", "?memory-b"));
     await BrowserTestUtils.switchTab(gBrowser, a);
     await show();
     await ask("I'm a pilot and I live in Austin");
@@ -328,7 +334,7 @@ add_task(async function w24_memory_question_prompt_lists_used_and_saved() {
   WhimsyAIProviders.setTestProvider(eagerProvider(requests));
   await withChat(async ({ open, show, ask }) => {
     await WhimsyAIMemory.save("Prefers dark mode");
-    await open("https://example.com/?memory-c");
+    await open(PAGE("example.com", "?memory-c"));
     await show();
     await ask("I'm a pilot");
     await ask("what did you just save to memory?");
@@ -353,7 +359,7 @@ add_task(async function w24_two_questions_two_messages_no_reuse() {
   const requests = [];
   WhimsyAIProviders.setTestProvider(eagerProvider(requests, request => request.lastUserText == "what website am i on" ? "Google" : `About memory: ${request.lastUserText}`));
   await withChat(async ({ open, show, ask }) => {
-    await open("https://example.com/?memory-d");
+    await open(PAGE("example.com", "?memory-d"));
     await show();
     const first = await ask("what website am i on");
     const second = await ask("what have you saved to memory");
@@ -401,7 +407,7 @@ add_task(async function w24_memexpand_used_memories_lists_exact_and_keyboard() {
   await withChat(async ({ open, show, ask }) => {
     await WhimsyAIMemory.save("Prefers dark mode");
     await WhimsyAIMemory.save("Works at Acme");
-    await open("https://example.com/?memexpand-used");
+    await open(PAGE("example.com", "?memexpand-used"));
     await show();
     const answer = await ask("Does dark mode work at Acme?");
     const used = answer.querySelector('[data-action="used-memories"]');
@@ -431,7 +437,7 @@ add_task(async function w24_memexpand_used_memories_deleted_elsewhere_shows_gone
   await withChat(async ({ open, show, ask }) => {
     const a = await WhimsyAIMemory.save("Prefers dark mode");
     const b = await WhimsyAIMemory.save("Works at Acme");
-    await open("https://example.com/?memexpand-used-gone");
+    await open(PAGE("example.com", "?memexpand-used-gone"));
     await show();
     const answer = await ask("Does dark mode work at Acme?");
     const used = answer.querySelector('[data-action="used-memories"]');
@@ -453,7 +459,7 @@ add_task(async function w24_memexpand_saved_facts_list_and_remove_updates_count_
   const requests = [];
   WhimsyAIProviders.setTestProvider(eagerProvider(requests));
   await withChat(async ({ open, show, ask, cards }) => {
-    await open("https://example.com/?memexpand-saved");
+    await open(PAGE("example.com", "?memexpand-saved"));
     await show();
     await ask("I'm a pilot and I live in Austin");
     is(cards().length, 1, "One save card");
@@ -494,7 +500,7 @@ add_task(async function w24_memexpand_saved_fact_deleted_in_settings_meanwhile_s
   const requests = [];
   WhimsyAIProviders.setTestProvider(eagerProvider(requests));
   await withChat(async ({ open, show, ask, cards }) => {
-    await open("https://example.com/?memexpand-saved-gone");
+    await open(PAGE("example.com", "?memexpand-saved-gone"));
     await show();
     await ask("I'm a pilot and I live in Austin");
     const card = cards()[0];

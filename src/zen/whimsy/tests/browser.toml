@@ -1418,6 +1418,7 @@ support-files = ["whimsy_claude.html", "whimsy_agent_checkout.html"]
 # and Related results, the Fire button redesign, and the AI-off-everywhere
 # audit.
 ["browser_whimsy_ai_memory.js"]
+support-files = ["whimsy_ai_page.html"]
 
 ["browser_whimsy_ai_index.js"]
 support-files = ["whimsy_chat_article.html"]
@@ -1428,7 +1429,7 @@ support-files = ["whimsy_chat_article.html"]
 support-files = ["whimsy_chat_article.html", "whimsy_cmdk.html"]
 
 ["browser_whimsy_screens_w23_memory-fire.js"]
-support-files = ["whimsy_chat_article.html"]
+support-files = ["whimsy_chat_article.html", "whimsy_ai_page.html"]
 
 # W23 voice-image: dictation (hold Fn, the command bar's mic, hold ⌘K).
 ["browser_whimsy_dictation.js"]
@@ -1536,6 +1537,9 @@ support-files = [
 # W33: photos blended (mix-blend-mode) over a darkened panel keep their real colours.
 ["browser_whimsy_dark_pages_blend.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_blend.html", "whimsy_dark_pages_product.png"]
+# W33: text stays readable on bright, saturated buttons (Amazon's Add to cart) on a generated dark page.
+["browser_whimsy_dark_pages_contrast.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 
 ["browser_whimsy_dark_pages_dynamic.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_test_image.png"]

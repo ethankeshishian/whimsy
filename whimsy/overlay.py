@@ -479,6 +479,32 @@ HOTFIXES = [
                "    }\n"
                "  }\n",
     },
+    # W33: the inversion flips HSL lightness, which leaves bright saturated
+    # colours bright (Amazon's #FFD814 Add to cart came out #EBC400) while
+    # their dark text flips light: about 1.5:1. The inverted colour's
+    # luminance is kept near the inverted grey of the same luminance
+    # (src/zen/whimsy/emoji/WhimsyDarkContrast.cpp); greys are unchanged.
+    {
+        "id": "invert-luminance-include",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "Inverted bright saturated colours must turn dark so their flipped text stays readable.",
+        "old": '#include "mozilla/StaticPrefs_zen.h"\n',
+        "new": '#include "mozilla/StaticPrefs_zen.h"\n'
+               '#include "mozilla/whimsy/WhimsyDarkContrast.h"  // Whimsy hotfix\n',
+    },
+    {
+        "id": "invert-luminance",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "Inverted bright saturated colours must turn dark so their flipped text stays readable.",
+        "old": "  const auto rShifted = sum - rInv;\n"
+               "  const auto gShifted = sum - gInv;\n"
+               "  const auto bShifted = sum - bInv;\n",
+        "new": "  int rShifted = sum - rInv;\n"
+               "  int gShifted = sum - gInv;\n"
+               "  int bShifted = sum - bInv;\n"
+               "  // Whimsy hotfix: flip luminance too, so bright saturated colours turn dark.\n"
+               "  mozilla::whimsy::KeepLightnessFlipped(aColor, rShifted, gShifted, bShifted);\n",
+    },
     {
         "id": "extension-window-initial-space",
         "file": "src/zen/spaces/ZenSpaceManager.mjs",
