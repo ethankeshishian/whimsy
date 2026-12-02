@@ -15,6 +15,8 @@
   <img data-image="svg" alt="Inbox" width="160" height="48">
   <span data-image="svg-background"></span>
   <img data-image="viewbox-svg" alt="Inbox without intrinsic dimensions" width="160" height="48">
+  <img data-image="navy-png" alt="Navy raster icon" width="160" height="48">
+  <span data-image="navy-png-background"></span>
 </div>
 <div class="row">
   <img data-image="opaque" alt="Opaque photograph control" width="160" height="48">
@@ -70,6 +72,11 @@
     ctx.fillStyle = "#000000";
     ctx.fillRect(136, 12, 8, 24);
   });
+  // A one-colour, dark but saturated raster icon (a selected nav icon).
+  const navy = png(ctx => {
+    ctx.fillStyle = "#041e49";
+    ctx.fillRect(8, 12, 144, 24);
+  });
   function svg(dimensions) {
     return "data:image/svg+xml," + encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" ${dimensions} viewBox="0 0 160 48"><path fill="#172b4d" d="M8 12h144v24H8z"/></svg>`
@@ -79,7 +86,7 @@
   const urls = {
     mixed, "mixed-background": mixed,
     svg: icon, "svg-background": icon, "viewbox-svg": svg(""),
-    opaque, saturated, "saturated-background": saturated, badge,
+    opaque, saturated, "saturated-background": saturated, badge, "navy-png": navy, "navy-png-background": navy,
   };
   const ready = [];
   for (const el of document.querySelectorAll("[data-image]")) {

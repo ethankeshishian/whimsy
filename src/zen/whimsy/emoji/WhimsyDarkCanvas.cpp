@@ -107,24 +107,37 @@ static bool IsDarkNeutral(const uint8_t* aPixel) {
          spread * 255 <= 48 * a && spread * 4 <= hi;
 }
 
-static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
-    gfx::SourceSurface* aSurface);
+// Any hue, luma <96: the ink of a one-colour dark icon such as a navy glyph.
+static bool IsDark(const uint8_t* aPixel) {
+  const uint32_t a = aPixel[3];
+  return a >= 8 &&
+         (54 * aPixel[2] + 183 * aPixel[1] + 19 * aPixel[0]) * 255 <
+             96 * 256 * a;
+}
 
-static bool ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
+// What a transparent image's ink allows: nothing, its dark greys only (a
+// colour mark beside a grey word), or every dark pixel (a one-colour icon,
+// whatever its hue).
+enum class DarkGlyph { None, Neutral, All };
+
+static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
+    gfx::SourceSurface* aSurface, DarkGlyph aKind);
+
+static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   RefPtr<gfx::DataSourceSurface> data = aSurface->GetDataSurface();
   if (!data || data->GetFormat() != gfx::SurfaceFormat::B8G8R8A8) {
-    return false;  // X8 surfaces are opaque.
+    return DarkGlyph::None;  // X8 surfaces are opaque.
   }
   const gfx::IntSize size = data->GetSize();
   gfx::DataSourceSurface::ScopedMap map(data, gfx::DataSourceSurface::READ);
   if (!map.IsMapped() || size.IsEmpty()) {
-    return false;
+    return DarkGlyph::None;
   }
   uint64_t total = uint64_t(size.width) * size.height;
   if (total > kGlyphMaxPixels) {
-    return false;
+    return DarkGlyph::None;
   }
-  uint64_t clear = 0, solid = 0, dark = 0, paleNeutral = 0;
+  uint64_t clear = 0, solid = 0, dark = 0, anyDark = 0, paleNeutral = 0;
   for (int32_t y = 0; y < size.height; y++) {
     const uint8_t* px = map.GetData() + y * map.GetStride();
     for (int32_t x = 0; x < size.width; x++, px += 4) {
@@ -133,6 +146,9 @@ static bool ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
         clear++;
       } else if (a >= 128) {
         solid++;
+        if (IsDark(px)) {
+          anyDark++;
+        }
         if (IsDarkNeutral(px)) {
           dark++;
           continue;
@@ -149,8 +165,14 @@ static bool ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   // image must read as flat ink: a real share of dark neutral pixels, and
   // almost no light or mid greys. Cut-out photos and black-and-white badges
   // have plenty of those, and flipping only their darks would wreck them.
-  return clear * 5 >= total && solid * 50 >= total && dark * 10 >= solid &&
-         paleNeutral * 10 <= solid;
+  if (clear * 5 < total || solid * 50 < total) {
+    return DarkGlyph::None;
+  }
+  if (anyDark * 10 >= solid * 9) {
+    return DarkGlyph::All;
+  }
+  return dark * 10 >= solid && paleNeutral * 10 <= solid ? DarkGlyph::Neutral
+                                                          : DarkGlyph::None;
 }
 
 static DarkGlyphData* GetDarkGlyphData(imgIRequest* aRequest,
@@ -189,8 +211,8 @@ static DarkGlyphData* GetDarkGlyphData(imgIRequest* aRequest,
     return kept;
   }
   auto* data = new DarkGlyphData;
-  if (ClassifyDarkGlyph(surface)) {
-    data->mSurface = LightenDarkGlyph(surface);
+  if (DarkGlyph kind = ClassifyDarkGlyph(surface); kind != DarkGlyph::None) {
+    data->mSurface = LightenDarkGlyph(surface, kind);
   }
   surface->AddUserData(&sDarkGlyphKey, data, ReleaseDarkGlyph);
   return data;
@@ -334,7 +356,7 @@ static void FlipFast(const gfx::DataSourceSurface::ScopedMap& aIn,
 // ink. Copy every other byte verbatim, including alpha and saturated colour.
 // Logos pay for this once per decoded surface, outside the canvas budget.
 static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
-    gfx::SourceSurface* aSurface) {
+    gfx::SourceSurface* aSurface, DarkGlyph aKind) {
   RefPtr<gfx::DataSourceSurface> source = aSurface->GetDataSurface();
   if (!source || source->GetFormat() != gfx::SurfaceFormat::B8G8R8A8) {
     return nullptr;
@@ -363,7 +385,7 @@ static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
       uint8_t* to = out.GetData() + y * out.GetStride();
       for (int32_t x = 0; x < size.width; x++, from += 4, to += 4) {
         std::copy_n(from, 4, to);
-        if (!IsDarkNeutral(from)) {
+        if (aKind == DarkGlyph::All ? !IsDark(from) : !IsDarkNeutral(from)) {
           continue;
         }
         const int32_t top = int32_t(from[3]) << 12;

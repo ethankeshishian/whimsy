@@ -82,6 +82,12 @@ for (const cold of [false, true]) {
           const after = dark.images[name].text;
           ok(Math.max(...before) < 96 && Math.min(...after) > 150, `${name}: navy icon is lightened (${before} -> ${after})`);
         }
+        for (const name of ["navy-png", "navy-png-background"]) {
+          const before = light.images[name].text;
+          const after = dark.images[name].text;
+          const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          ok(luma(before) < 60 && luma(after) > 150 && after[2] >= after[0], `${name}: one-colour navy icon is lightened and stays blue (${before} -> ${after})`);
+        }
         for (const [name, points] of [["opaque", ["red", "blue", "text", "clear"]], ["saturated", ["red", "blue", "saturatedDark"]], ["saturated-background", ["red", "blue", "saturatedDark"]], ["badge", ["red", "text"]]]) {
           for (const point of points) {
             samePixel(light.images[name][point], dark.images[name][point], `${name}: ${point} is unchanged`);
