@@ -1,6 +1,15 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1729",
+      "date": "2026-12-02",
+      "title": "Logos and icons on dark pages",
+      "fixed": [
+        "Dark grey text in a colourful logo, like a site's name beside its mark, is lightened on dark pages, and the mark keeps its colours.",
+        "Dark icons of any one colour, like a selected navy menu icon, are lightened on dark pages."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1724",
       "date": "2026-12-02",
       "title": "Better dark pages, and shortcuts in the side panel",
