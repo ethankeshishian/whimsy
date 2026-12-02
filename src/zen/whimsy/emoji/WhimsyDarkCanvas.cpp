@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "ImageContainer.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/CanvasRenderingContext2D.h"
@@ -81,89 +82,170 @@ nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
 // looked at.
 static constexpr int64_t kGlyphMaxPixels = 1024 * 1024;
 
-// The answer kept on a decoded surface: 1 no, 2 yes.
+// Both negative classifications and recoloured pixels ride on the immutable
+// decoded source. The container holds only the copy, never the source, so this
+// ownership has no cycle. A new decoded surface gets a new classification.
+struct DarkGlyphData {
+  RefPtr<gfx::SourceSurface> mSurface;
+  RefPtr<layers::ImageContainer> mImage;
+};
 static gfx::UserDataKey sDarkGlyphKey;
 
-static bool ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
+static void ReleaseDarkGlyph(void* aData) {
+  delete static_cast<DarkGlyphData*>(aData);
+}
+
+// Compare premultiplied bytes directly: luma <96, channel spread <=48 and
+// HSV saturation <=25%. The relative limit keeps even dark saturated colours
+// intact. Ignore near-clear pixels whose unpremultiplied colour is unreliable.
+static bool IsDarkNeutral(const uint8_t* aPixel) {
+  const uint32_t a = aPixel[3];
+  const uint32_t b = aPixel[0], g = aPixel[1], r = aPixel[2];
+  const uint32_t hi = std::max({r, g, b});
+  const uint32_t spread = hi - std::min({r, g, b});
+  return a >= 8 && (54 * r + 183 * g + 19 * b) * 255 < 96 * 256 * a &&
+         spread * 255 <= 48 * a && spread * 4 <= hi;
+}
+
+// Any hue, luma <96 and no channel above 140: the ink of a one-colour dark
+// icon such as a navy glyph. Luma alone would take bright red or blue.
+static bool IsDark(const uint8_t* aPixel) {
+  const uint32_t a = aPixel[3];
+  const uint32_t hi = std::max({aPixel[0], aPixel[1], aPixel[2]});
+  return a >= 8 &&
+         (54 * aPixel[2] + 183 * aPixel[1] + 19 * aPixel[0]) * 255 <
+             96 * 256 * a &&
+         hi * 255 <= 140 * a;
+}
+
+// What a transparent image's ink allows: nothing, its dark greys only (a
+// colour mark beside a grey word), or every dark pixel (a one-colour icon,
+// whatever its hue).
+enum class DarkGlyph { None, Neutral, All };
+
+static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
+    gfx::SourceSurface* aSurface, DarkGlyph aKind);
+
+static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   RefPtr<gfx::DataSourceSurface> data = aSurface->GetDataSurface();
   if (!data || data->GetFormat() != gfx::SurfaceFormat::B8G8R8A8) {
-    return false;  // X8 surfaces are opaque.
+    return DarkGlyph::None;  // X8 surfaces are opaque.
   }
   const gfx::IntSize size = data->GetSize();
   gfx::DataSourceSurface::ScopedMap map(data, gfx::DataSourceSurface::READ);
   if (!map.IsMapped() || size.IsEmpty()) {
-    return false;
+    return DarkGlyph::None;
   }
-  uint64_t total = 0, clear = 0, solid = 0, dark = 0, tinted = 0;
+  uint64_t total = uint64_t(size.width) * size.height;
+  if (total > kGlyphMaxPixels) {
+    return DarkGlyph::None;
+  }
+  uint64_t clear = 0, solid = 0, dark = 0, anyDark = 0, paleNeutral = 0;
   for (int32_t y = 0; y < size.height; y++) {
     const uint8_t* px = map.GetData() + y * map.GetStride();
     for (int32_t x = 0; x < size.width; x++, px += 4) {
-      total++;
       const uint32_t a = px[3];
       if (a < 8) {
         clear++;
-        continue;
-      }
-      if (a < 128) {
-        continue;  // Antialiased edges say little about the colour.
-      }
-      solid++;
-      // Premultiplied B, G, R.
-      const uint32_t b = std::min<uint32_t>(px[0] * 255 / a, 255);
-      const uint32_t g = std::min<uint32_t>(px[1] * 255 / a, 255);
-      const uint32_t r = std::min<uint32_t>(px[2] * 255 / a, 255);
-      if ((54 * r + 183 * g + 19 * b) < 96 * 256) {
-        dark++;
-      }
-      if (std::max({r, g, b}) - std::min({r, g, b}) > 48) {
-        tinted++;
+      } else if (a >= 128) {
+        solid++;
+        if (IsDark(px)) {
+          anyDark++;
+        }
+        if (IsDarkNeutral(px)) {
+          dark++;
+          continue;
+        }
+        const uint32_t b = px[0], g = px[1], r = px[2];
+        const uint32_t spread = std::max({r, g, b}) - std::min({r, g, b});
+        if (spread * 255 <= 48 * a) {
+          paleNeutral++;
+        }
       }
     }
   }
-  return clear * 5 >= total && solid * 50 >= total && dark * 10 >= solid * 9 &&
-         tinted * 20 <= solid;
+  // A coloured mark no longer vetoes its neighbouring grey word, but the
+  // image must read as flat ink: a real share of dark neutral pixels, and
+  // almost no light or mid greys. Cut-out photos and black-and-white badges
+  // have plenty of those, and flipping only their darks would wreck them.
+  if (clear * 5 < total || solid * 50 < total) {
+    return DarkGlyph::None;
+  }
+  if (anyDark * 10 >= solid * 9) {
+    return DarkGlyph::All;
+  }
+  return dark * 10 >= solid && paleNeutral * 10 <= solid ? DarkGlyph::Neutral
+                                                          : DarkGlyph::None;
 }
 
-bool IsDarkGlyphImage(imgIRequest* aRequest, const nsIFrame* aFrame) {
-  if (!aRequest || !aFrame ||
+static DarkGlyphData* GetDarkGlyphData(imgIRequest* aRequest,
+                                       imgIContainer* aImage,
+                                       const nsIFrame* aFrame) {
+  if (!aRequest || !aImage || !aFrame ||
       !IsDarkInverted(aFrame->PresContext()->Document()) ||
       IsEmojiPicture(aFrame->GetContent())) {
-    return false;
+    return nullptr;
   }
   uint32_t status = 0;
   if (NS_FAILED(aRequest->GetImageStatus(&status)) ||
       !(status & imgIRequest::STATUS_FRAME_COMPLETE) ||
-      (status & imgIRequest::STATUS_ERROR)) {
-    return false;
-  }
-  nsCOMPtr<imgIContainer> image;
-  aRequest->GetImage(getter_AddRefs(image));
-  if (!image || image->GetType() != imgIContainer::TYPE_RASTER) {
-    return false;
+      (status & imgIRequest::STATUS_ERROR) ||
+      aImage->GetType() != imgIContainer::TYPE_RASTER) {
+    return nullptr;
   }
   bool animated = false;
-  if (NS_FAILED(image->GetAnimated(&animated)) || animated ||
-      image->WillDrawOpaqueNow()) {
-    return false;
+  if (NS_FAILED(aImage->GetAnimated(&animated)) || animated ||
+      aImage->WillDrawOpaqueNow()) {
+    return nullptr;
   }
   int32_t width = 0, height = 0;
-  if (NS_FAILED(image->GetWidth(&width)) ||
-      NS_FAILED(image->GetHeight(&height)) || width <= 0 || height <= 0 ||
+  if (NS_FAILED(aImage->GetWidth(&width)) ||
+      NS_FAILED(aImage->GetHeight(&height)) || width <= 0 || height <= 0 ||
       int64_t(width) * height > kGlyphMaxPixels) {
-    return false;
+    return nullptr;
   }
-  RefPtr<gfx::SourceSurface> surface = image->GetFrame(
+  RefPtr<gfx::SourceSurface> surface = aImage->GetFrame(
       imgIContainer::FRAME_FIRST, imgIContainer::FLAG_ASYNC_NOTIFY);
   if (!surface) {
-    return false;
+    return nullptr;
   }
-  if (void* kept = surface->GetUserData(&sDarkGlyphKey)) {
-    return kept == reinterpret_cast<void*>(2);
+  if (auto* kept =
+          static_cast<DarkGlyphData*>(surface->GetUserData(&sDarkGlyphKey))) {
+    return kept;
   }
-  const bool glyph = ClassifyDarkGlyph(surface);
-  surface->AddUserData(&sDarkGlyphKey, reinterpret_cast<void*>(glyph ? 2 : 1),
-                       nullptr);
-  return glyph;
+  auto* data = new DarkGlyphData;
+  if (DarkGlyph kind = ClassifyDarkGlyph(surface); kind != DarkGlyph::None) {
+    data->mSurface = LightenDarkGlyph(surface, kind);
+  }
+  surface->AddUserData(&sDarkGlyphKey, data, ReleaseDarkGlyph);
+  return data;
+}
+
+already_AddRefed<gfx::SourceSurface> DarkGlyphSurface(imgIRequest* aRequest,
+                                                      imgIContainer* aImage,
+                                                      const nsIFrame* aFrame) {
+  DarkGlyphData* data = GetDarkGlyphData(aRequest, aImage, aFrame);
+  if (!data) {
+    return nullptr;
+  }
+  return do_AddRef(data->mSurface);
+}
+
+already_AddRefed<layers::ImageContainer> DarkGlyphImage(
+    imgIRequest* aRequest, imgIContainer* aImage, const nsIFrame* aFrame) {
+  DarkGlyphData* data = GetDarkGlyphData(aRequest, aImage, aFrame);
+  if (!data || !data->mSurface) {
+    return nullptr;
+  }
+  if (!data->mImage) {
+    data->mImage = new layers::ImageContainer(
+        layers::ImageUsageType::WebRenderFallbackData,
+        layers::ImageContainer::SYNCHRONOUS);
+    RefPtr<layers::SourceSurfaceImage> image =
+        new layers::SourceSurfaceImage(data->mSurface);
+    data->mImage->SetCurrentImageInTransaction(image);
+  }
+  return do_AddRef(data->mImage);
 }
 
 bool CanvasNeedsDarkFilter(dom::HTMLCanvasElement* aCanvas,
@@ -271,6 +353,56 @@ static void FlipFast(const gfx::DataSourceSurface::ScopedMap& aIn,
       to[3] = uint8_t(a);
     }
   }
+}
+
+// The same fixed-point lightness flip as FlipFast, restricted to eligible
+// ink. Copy every other byte verbatim, including alpha and saturated colour.
+// Logos pay for this once per decoded surface, outside the canvas budget.
+static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
+    gfx::SourceSurface* aSurface, DarkGlyph aKind) {
+  RefPtr<gfx::DataSourceSurface> source = aSurface->GetDataSurface();
+  if (!source || source->GetFormat() != gfx::SurfaceFormat::B8G8R8A8) {
+    return nullptr;
+  }
+  const gfx::IntSize size = source->GetSize();
+  RefPtr<gfx::DataSourceSurface> result =
+      gfx::Factory::CreateDataSourceSurface(size, source->GetFormat());
+  if (!result) {
+    return nullptr;
+  }
+  {
+    gfx::DataSourceSurface::ScopedMap in(source, gfx::DataSourceSurface::READ);
+    gfx::DataSourceSurface::ScopedMap out(result,
+                                          gfx::DataSourceSurface::WRITE);
+    if (!in.IsMapped() || !out.IsMapped()) {
+      return nullptr;
+    }
+    constexpr int32_t rr = Fixed(kFlipR[0]), rg = Fixed(kFlipR[1]),
+                      rb = Fixed(kFlipR[2]);
+    constexpr int32_t gr = Fixed(kFlipG[0]), gg = Fixed(kFlipG[1]),
+                      gb = Fixed(kFlipG[2]);
+    constexpr int32_t br = Fixed(kFlipB[0]), bg = Fixed(kFlipB[1]),
+                      bb = Fixed(kFlipB[2]);
+    for (int32_t y = 0; y < size.height; y++) {
+      const uint8_t* from = in.GetData() + y * in.GetStride();
+      uint8_t* to = out.GetData() + y * out.GetStride();
+      for (int32_t x = 0; x < size.width; x++, from += 4, to += 4) {
+        std::copy_n(from, 4, to);
+        if (aKind == DarkGlyph::All ? !IsDark(from) : !IsDarkNeutral(from)) {
+          continue;
+        }
+        const int32_t top = int32_t(from[3]) << 12;
+        const int32_t b = from[0], g = from[1], r = from[2];
+        to[0] = uint8_t(
+            (std::clamp(top + br * r + bg * g + bb * b, 0, top) + 2048) >> 12);
+        to[1] = uint8_t(
+            (std::clamp(top + gr * r + gg * g + gb * b, 0, top) + 2048) >> 12);
+        to[2] = uint8_t(
+            (std::clamp(top + rr * r + rg * g + rb * b, 0, top) + 2048) >> 12);
+      }
+    }
+  }
+  return result.forget();
 }
 
 // Pixels the exact flip may spend per refresh, across all canvases (about

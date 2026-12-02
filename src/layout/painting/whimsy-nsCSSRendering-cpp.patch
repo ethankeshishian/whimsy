@@ -1,15 +1,18 @@
 diff --git a/layout/painting/nsCSSRendering.cpp b/layout/painting/nsCSSRendering.cpp
 --- a/layout/painting/nsCSSRendering.cpp
 +++ b/layout/painting/nsCSSRendering.cpp
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,10 @@
  #include "mozilla/gfx/Helpers.h"
  #include "mozilla/gfx/Logging.h"
  #include "mozilla/gfx/PathHelpers.h"
++#include "mozilla/layers/RenderRootStateManager.h"
++#include "mozilla/layers/StackingContextHelper.h"
++#include "mozilla/layers/WebRenderLayerManager.h"
 +#include "mozilla/whimsy/WhimsyDarkCanvas.h"
  #include "nsBlockFrame.h"
  #include "nsCSSColorUtils.h"
  #include "nsCSSFrameConstructor.h"
-@@ -1369,6 +1370,13 @@
+@@ -1369,6 +1373,13 @@
                                                float aOpacity) {
    // Get the shadow color; if not specified, use the foreground color
    nscolor shadowColor = aShadow.color.CalcColor(aFrame);
@@ -23,7 +26,7 @@ diff --git a/layout/painting/nsCSSRendering.cpp b/layout/painting/nsCSSRendering
    sRGBColor color = sRGBColor::FromABGR(shadowColor);
    color.a *= aOpacity;
    return color;
-@@ -2365,8 +2373,14 @@
+@@ -2365,8 +2376,14 @@
      default:
        break;
    }
@@ -40,3 +43,121 @@ diff --git a/layout/painting/nsCSSRendering.cpp b/layout/painting/nsCSSRendering
  }
  
  nscolor nsCSSRendering::DetermineBackgroundColor(nsPresContext* aPresContext,
+@@ -2433,6 +2450,18 @@
+   }
+ 
+   return nsCSSRendering::GetGFXBlendMode(layer.mBlendMode);
++}
++
++// Whimsy: the prepared fill extends beyond a destination tile only on axes
++// that repeat. This also accounts for background-repeat: space's one-tile
++// fallback without duplicating PrepareImageLayer's sizing rules.
++static ExtendMode WhimsyGlyphExtendMode(const nsBackgroundLayerState& aState) {
++  const nsRect& dest = aState.mDestArea;
++  const nsRect& fill = aState.mFillArea;
++  const bool x = fill.x < dest.x || fill.XMost() > dest.XMost();
++  const bool y = fill.y < dest.y || fill.YMost() > dest.YMost();
++  return x ? (y ? ExtendMode::REPEAT : ExtendMode::REPEAT_X)
++           : (y ? ExtendMode::REPEAT_Y : ExtendMode::CLAMP);
+ }
+ 
+ ImgDrawResult nsCSSRendering::PaintStyleImageLayerWithSC(
+@@ -2629,11 +2658,45 @@
+         aRenderingCtx.SetOp(co);
+       }
+ 
+-      result &= state.mImageRenderer.DrawLayer(
+-          &aParams.presCtx, aRenderingCtx, state.mDestArea, state.mFillArea,
+-          state.mAnchor + paintBorderArea.TopLeft(),
+-          currentLayerClipState.mDirtyRectInAppUnits, state.mRepeatSize,
+-          aParams.opacity);
++      // Whimsy: share the <img> raster cache. Masks and SVG retain their
++      // existing paths; only generated-page raster backgrounds qualify.
++      nsCOMPtr<imgIContainer> image = state.mImageRenderer.GetImage();
++      RefPtr<SourceSurface> surface;
++      if (!(aParams.paintFlags & PAINTBG_MASK_IMAGE) &&
++          state.mImageRenderer.IsReady()) {
++        surface = whimsy::DarkGlyphSurface(layer.mImage.GetImageRequest(),
++                                           image, aParams.frame);
++      }
++      if (surface) {
++        RefPtr<gfxDrawable> drawable =
++            new gfxSurfaceDrawable(surface, surface->GetSize());
++        nsCOMPtr<imgIContainer> recoloured =
++            ImageOps::CreateFromDrawable(drawable);
++        // Match nsImageRenderer::Draw's blend layer for background-blend-mode.
++        if (co != CompositionOp::OP_OVER) {
++          aRenderingCtx.SetOp(CompositionOp::OP_OVER);
++          IntRect clip = RoundedOut(
++              ToRect(aRenderingCtx.GetClipExtents(gfxContext::eDeviceSpace)));
++          aRenderingCtx.GetDrawTarget()->PushLayerWithBlend(
++              false, 1.0, nullptr, Matrix(), clip, false, co);
++        }
++        result &= nsLayoutUtils::DrawBackgroundImage(
++            aRenderingCtx, aParams.frame, &aParams.presCtx, recoloured,
++            nsLayoutUtils::GetSamplingFilterForFrame(aParams.frame),
++            state.mDestArea, state.mFillArea, state.mRepeatSize,
++            state.mAnchor + paintBorderArea.TopLeft(),
++            currentLayerClipState.mDirtyRectInAppUnits, 0,
++            WhimsyGlyphExtendMode(state), aParams.opacity);
++        if (co != CompositionOp::OP_OVER) {
++          aRenderingCtx.GetDrawTarget()->PopLayer();
++        }
++      } else {
++        result &= state.mImageRenderer.DrawLayer(
++            &aParams.presCtx, aRenderingCtx, state.mDestArea, state.mFillArea,
++            state.mAnchor + paintBorderArea.TopLeft(),
++            currentLayerClipState.mDirtyRectInAppUnits, state.mRepeatSize,
++            aParams.opacity);
++      }
+ 
+       if (co != CompositionOp::OP_OVER) {
+         aRenderingCtx.SetOp(CompositionOp::OP_OVER);
+@@ -2683,6 +2746,47 @@
+       PrepareImageLayer(&aParams.presCtx, aParams.frame, aParams.paintFlags,
+                         paintBorderArea, clipState.mBGClipArea, layer, nullptr);
+   result &= state.mImageRenderer.PrepareResult();
++
++  if (!state.mFillArea.IsEmpty() && state.mImageRenderer.IsReady()) {
++    nsCOMPtr<imgIContainer> image = state.mImageRenderer.GetImage();
++    if (RefPtr<layers::ImageContainer> recoloured = whimsy::DarkGlyphImage(
++            layer.mImage.GetImageRequest(), image, aParams.frame)) {
++      auto rendering =
++          wr::ToImageRendering(aParams.frame->UsedImageRendering());
++      IntSize size;
++      auto key = aManager->CommandBuilder().CreateImageKey(
++          aItem, recoloured, aBuilder, aResources, rendering, aSc, size,
++          Nothing());
++      if (!key) {
++        return ImgDrawResult::TEMPORARY_ERROR;
++      }
++      auto dest =
++          LayoutDeviceRect::FromAppUnits(state.mDestArea, appUnitsPerPixel);
++      auto clip = wr::ToLayoutRect(
++          LayoutDeviceRect::FromAppUnits(state.mFillArea, appUnitsPerPixel));
++      if (WhimsyGlyphExtendMode(state) == ExtendMode::CLAMP) {
++        aBuilder.PushImage(wr::ToLayoutRect(dest), clip,
++                           !aItem->BackfaceIsHidden(), false, rendering,
++                           key.value(), true,
++                           wr::ColorF{1.0f, 1.0f, 1.0f, aParams.opacity});
++      } else {
++        nsPoint first = nsLayoutUtils::GetBackgroundFirstTilePos(
++            state.mDestArea.TopLeft(), state.mFillArea.TopLeft(),
++            state.mRepeatSize);
++        nsRect fill(first.x, first.y, state.mFillArea.XMost() - first.x,
++                    state.mFillArea.YMost() - first.y);
++        auto gap = LayoutDeviceSize::FromAppUnits(
++            state.mRepeatSize - state.mDestArea.Size(), appUnitsPerPixel);
++        aBuilder.PushRepeatingImage(
++            wr::ToLayoutRect(
++                LayoutDeviceRect::FromAppUnits(fill, appUnitsPerPixel)),
++            clip, !aItem->BackfaceIsHidden(), wr::ToLayoutSize(dest.Size()),
++            wr::ToLayoutSize(gap), rendering, key.value(), true,
++            wr::ColorF{1.0f, 1.0f, 1.0f, aParams.opacity});
++      }
++      return result;
++    }
++  }
+ 
+   if (!state.mFillArea.IsEmpty()) {
+     result &= state.mImageRenderer.BuildWebRenderDisplayItemsForLayer(

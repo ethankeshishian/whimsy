@@ -8,6 +8,7 @@
 #include "mozilla/AlreadyAddRefed.h"
 #include "nsColor.h"
 
+class imgIContainer;
 class imgIRequest;
 class nsIFrame;
 
@@ -19,6 +20,9 @@ class HTMLCanvasElement;
 namespace gfx {
 class SourceSurface;
 }  // namespace gfx
+namespace layers {
+class ImageContainer;
+}  // namespace layers
 
 namespace whimsy {
 
@@ -61,15 +65,22 @@ nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
 nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
                        const nsIFrame* aFrame);
 
-// W33 raster logos on a recoloured page. Whether the raster image aRequest
-// shows in aFrame is a dark one-colour glyph on a transparent background (a
-// black wordmark in a logo strip): at least a fifth of its pixels are clear,
-// and nearly all its solid pixels are dark and uncoloured. Like a dark SVG
-// icon, such an image is shown with the lightness flip (as a canvas is);
-// photos, opaque images, colourful logos, animations, and emoji pictures keep
-// their pixels. False until the image's first frame is fully decoded; the
-// answer is kept on the decoded surface.
-bool IsDarkGlyphImage(imgIRequest* aRequest, const nsIFrame* aFrame);
+// W33 raster logos on a recoloured page. Lighten only dark, near-neutral
+// pixels, preserving saturated colour and alpha, including in mixed lockups.
+// Requires a complete, static raster of at most 1M pixels, >=20% clear pixels
+// and >=2% solid pixels. Opaque images, animations, emoji and SVG are excluded.
+// aImage is the oriented image used for painting aRequest. Classification
+// (including rejection) and the recoloured copy are cached on its first-frame
+// surface; null means paint the original. Never changes the source pixels.
+already_AddRefed<gfx::SourceSurface> DarkGlyphSurface(imgIRequest* aRequest,
+                                                      imgIContainer* aImage,
+                                                      const nsIFrame* aFrame);
+
+// The same cached pixels in a synchronous image container for WebRender.
+// Created once per source surface, lazily when WebRender needs it.
+already_AddRefed<layers::ImageContainer> DarkGlyphImage(imgIRequest* aRequest,
+                                                        imgIContainer* aImage,
+                                                        const nsIFrame* aFrame);
 
 // Display time: whether this canvas's pixels still need the lightness flip
 // as a filter. Contexts that can't recolour as they draw (WebGL, WebGPU,

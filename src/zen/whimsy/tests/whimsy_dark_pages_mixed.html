@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Transparent mixed lockups and image icons</title>
+<style>
+  html, body { margin: 0; background: white; color: #202124; }
+  .row { display: flex; gap: 12px; padding: 12px; }
+  [data-image] { display: block; width: 160px; height: 48px; background-repeat: no-repeat; background-size: 160px 48px; }
+  .selected { background-color: #d3e3fd; }
+</style>
+<div class="row">
+  <img data-image="mixed" alt="Mail lockup" width="160" height="48">
+  <span data-image="mixed-background"></span>
+</div>
+<div class="row selected">
+  <img data-image="svg" alt="Inbox" width="160" height="48">
+  <span data-image="svg-background"></span>
+  <img data-image="viewbox-svg" alt="Inbox without intrinsic dimensions" width="160" height="48">
+  <img data-image="navy-png" alt="Navy raster icon" width="160" height="48">
+  <span data-image="navy-png-background"></span>
+</div>
+<div class="row">
+  <img data-image="opaque" alt="Opaque photograph control" width="160" height="48">
+  <img data-image="saturated" alt="Saturated mark control" width="160" height="48">
+  <span data-image="saturated-background"></span>
+  <img data-image="badge" alt="Black and white badge control" width="160" height="48">
+</div>
+<script>
+  // Detached canvases generate original pixels even on a generated dark page.
+  function png(draw, opaque = false) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 48;
+    const ctx = canvas.getContext("2d", { alpha: !opaque });
+    draw(ctx);
+    return canvas.toDataURL();
+  }
+  function mark(ctx) {
+    ctx.fillStyle = "#ea4335";
+    ctx.fillRect(8, 12, 16, 24);
+    ctx.fillStyle = "#4285f4";
+    ctx.fillRect(24, 12, 16, 24);
+    // A dark but strongly saturated colour must also keep its bytes.
+    ctx.fillStyle = "#0010b0";
+    ctx.fillRect(40, 12, 12, 24);
+  }
+  const mixed = png(ctx => {
+    mark(ctx);
+    ctx.fillStyle = "#3c4043";
+    ctx.font = "bold 26px sans-serif";
+    ctx.fillText("Mail", 62, 34);
+    // Deterministic solid and translucent text-stroke samples.
+    ctx.fillRect(136, 12, 8, 24);
+    ctx.globalAlpha = 0.5;
+    ctx.fillRect(148, 12, 8, 24);
+  });
+  const saturated = png(mark);
+  const opaque = png(ctx => {
+    // A photo-like gradient with the same grey as the transparent wordmark.
+    const gradient = ctx.createLinearGradient(0, 0, 160, 48);
+    gradient.addColorStop(0, "#286b85");
+    gradient.addColorStop(1, "#dcab72");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 160, 48);
+    ctx.fillStyle = "#3c4043";
+    ctx.fillRect(136, 12, 8, 24);
+  }, true);
+  // A transparent black-and-white badge: flipping only its black ink would
+  // leave a white blob, so it must stay as drawn.
+  const badge = png(ctx => {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(8, 8, 144, 32);
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(136, 12, 8, 24);
+  });
+  // A one-colour, dark but saturated raster icon (a selected nav icon).
+  const navy = png(ctx => {
+    ctx.fillStyle = "#041e49";
+    ctx.fillRect(8, 12, 144, 24);
+  });
+  function svg(dimensions) {
+    return "data:image/svg+xml," + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" ${dimensions} viewBox="0 0 160 48"><path fill="#172b4d" d="M8 12h144v24H8z"/></svg>`
+    );
+  }
+  const icon = svg('width="160" height="48"');
+  const urls = {
+    mixed, "mixed-background": mixed,
+    svg: icon, "svg-background": icon, "viewbox-svg": svg(""),
+    opaque, saturated, "saturated-background": saturated, badge, "navy-png": navy, "navy-png-background": navy,
+  };
+  const ready = [];
+  for (const el of document.querySelectorAll("[data-image]")) {
+    const url = urls[el.dataset.image];
+    if (el.localName == "img") {
+      el.src = url;
+      ready.push(el.decode());
+    } else {
+      el.style.backgroundImage = `url("${url}")`;
+      const loader = new Image();
+      loader.src = url;
+      ready.push(loader.decode());
+    }
+  }
+  window.imagesReady = Promise.all(ready);
+</script>
