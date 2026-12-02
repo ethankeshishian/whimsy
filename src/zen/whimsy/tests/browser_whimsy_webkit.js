@@ -3,6 +3,10 @@
 
 "use strict";
 
+// One headed suite of many WebKit tasks; with the W33 closed-overlay task it
+// runs just past the default 45 s.
+requestLongerTimeout(2);
+
 const { WhimsyWebKit } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyWebKit.sys.mjs"
 );
