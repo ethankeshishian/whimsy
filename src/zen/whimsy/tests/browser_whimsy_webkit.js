@@ -912,6 +912,114 @@ add_webkit_task(async function test_overlays_first_mouse_shortcuts_and_focus_han
   );
 });
 
+// W33 webkit-overlay: an overlay that closes over a WebKit page leaves
+// nothing behind. Each one cut a rectangle into the page for Gecko to draw
+// (and click) in; once it is gone the page must be WebKit's again, without a
+// hand-made syncLayout: a stale rectangle shows the window's backdrop as a
+// tinted box in the middle of the page and eats clicks there.
+function geckoPointsOnPage(tab) {
+  const m = WhimsyWebKit.measureBrowserRect(window, tab.linkedBrowser);
+  const inset = Math.ceil(m.radius) + 48;
+  const hits = [];
+  for (let gy = 0; gy <= 8; gy++) {
+    for (let gx = 0; gx <= 8; gx++) {
+      const x = Math.round(m.x + inset + ((m.width - 2 * inset) * gx) / 8);
+      const y = Math.round(m.y + inset + ((m.height - 2 * inset) * gy) / 8);
+      if (WhimsyWebKit.hitTestAtTab(tab, x, y) != "webkit") {
+        hits.push(`${x},${y}`);
+      }
+    }
+  }
+  return hits;
+}
+
+async function settleAfterClose() {
+  await TestUtils.waitForTick();
+  await new Promise(r => setTimeout(r, 500));
+  await TestUtils.waitForTick();
+}
+
+add_webkit_task(async function test_closed_overlays_leave_no_rectangle_on_the_page() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab("/solid/ffffff", "Solid ffffff");
+  const m = WhimsyWebKit.measureBrowserRect(window, tab.linkedBrowser);
+  WhimsyWebKit.syncLayout(window);
+  Assert.deepEqual(geckoPointsOnPage(tab), [], "Before any overlay the whole page is WebKit's");
+
+  const restoreTheme = await setTranslucentTheme("rgba(250, 200, 150, 0.8)");
+  try {
+    const centre = {
+      x: Math.round(m.x + m.width / 2 - 20),
+      y: Math.round(m.y + m.height / 2 - 20),
+      width: 40,
+      height: 40,
+    };
+    const before = await settledSample(centre, "Page centre before any overlay");
+
+    // Panels of both kinds (an arrow panel, as Whimsy's surfaces and
+    // Firefox's doorhangers are, and a plain one), opened over the middle
+    // of the page and closed again.
+    for (const type of ["arrow", null]) {
+      const panel = document.createXULElement("panel");
+      if (type) {
+        panel.setAttribute("type", type);
+      }
+      panel.setAttribute("noautohide", "true");
+      const body = document.createElement("div");
+      body.style.cssText = "width: 420px; height: 220px; background: #fff;";
+      panel.appendChild(body);
+      document.getElementById("mainPopupSet").appendChild(panel);
+      try {
+        const shown = BrowserTestUtils.waitForEvent(panel, "popupshown");
+        panel.openPopupAtScreen(
+          Math.round(window.mozInnerScreenX + m.x + m.width / 2 - 210),
+          Math.round(window.mozInnerScreenY + m.y + m.height / 2 - 110),
+          false
+        );
+        await shown;
+        Assert.notDeepEqual(
+          geckoPointsOnPage(tab),
+          [],
+          `The open ${type || "plain"} panel takes its rectangle out of the page`
+        );
+        const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+        panel.hidePopup();
+        await hidden;
+        await settleAfterClose();
+        info(`Exclusions now: ${JSON.stringify(WhimsyWebKit.collectOverlayExclusions(window))}`);
+        Assert.deepEqual(
+          geckoPointsOnPage(tab),
+          [],
+          `Once the ${type || "plain"} panel closes the whole page is WebKit's again`
+        );
+        const after = await settledSample(centre, `Page centre after the ${type || "plain"} panel closed`);
+        assertSameColour(after, before, 3,
+          `The ${type || "plain"} panel leaves no tinted box in the page`);
+      } finally {
+        if (panel.state != "closed") {
+          panel.hidePopup();
+        }
+        panel.remove();
+      }
+    }
+
+    // A tab-modal prompt (a WebKit page's alert()).
+    const modalType = Services.prompt.MODAL_TYPE_TAB;
+    const result = WhimsyWebKit.evaluateInTab(tab, "alert('Hi'), 'done'");
+    const dialog = await PromptTestUtils.waitForPrompt(tab.linkedBrowser, { modalType, promptType: "alert" });
+    await PromptTestUtils.handlePrompt(dialog);
+    Assert.equal(await result, "done", "alert() returned");
+    await settleAfterClose();
+    Assert.deepEqual(geckoPointsOnPage(tab), [], "Once the alert closes the whole page is WebKit's again");
+    const afterAlert = await settledSample(centre, "Page centre after the alert closed");
+    assertSameColour(afterAlert, before, 3, "The alert leaves no tinted box in the page");
+  } finally {
+    restoreTheme();
+  }
+});
+
 add_webkit_task(async function test_both_engine_panels_and_contrast_with_screenshots() {
   if (!requireWebKit()) {
     return;
