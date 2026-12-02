@@ -1551,6 +1551,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 ["browser_whimsy_dark_pages_landing.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]
 
+# W33: mixed transparent lockups, navy SVG image/background icons, and unchanged image controls.
+["browser_whimsy_dark_pages_mixed.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_mixed.html"]
+
 ["browser_whimsy_dark_pages_dynamic.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_test_image.png"]
 
