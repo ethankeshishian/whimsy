@@ -20,6 +20,7 @@
   <img data-image="opaque" alt="Opaque photograph control" width="160" height="48">
   <img data-image="saturated" alt="Saturated mark control" width="160" height="48">
   <span data-image="saturated-background"></span>
+  <img data-image="badge" alt="Black and white badge control" width="160" height="48">
 </div>
 <script>
   // Detached canvases generate original pixels even on a generated dark page.
@@ -61,6 +62,14 @@
     ctx.fillStyle = "#3c4043";
     ctx.fillRect(136, 12, 8, 24);
   }, true);
+  // A transparent black-and-white badge: flipping only its black ink would
+  // leave a white blob, so it must stay as drawn.
+  const badge = png(ctx => {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(8, 8, 144, 32);
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(136, 12, 8, 24);
+  });
   function svg(dimensions) {
     return "data:image/svg+xml," + encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" ${dimensions} viewBox="0 0 160 48"><path fill="#172b4d" d="M8 12h144v24H8z"/></svg>`
@@ -70,7 +79,7 @@
   const urls = {
     mixed, "mixed-background": mixed,
     svg: icon, "svg-background": icon, "viewbox-svg": svg(""),
-    opaque, saturated, "saturated-background": saturated,
+    opaque, saturated, "saturated-background": saturated, badge,
   };
   const ready = [];
   for (const el of document.querySelectorAll("[data-image]")) {
