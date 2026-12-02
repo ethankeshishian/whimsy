@@ -107,12 +107,15 @@ static bool IsDarkNeutral(const uint8_t* aPixel) {
          spread * 255 <= 48 * a && spread * 4 <= hi;
 }
 
-// Any hue, luma <96: the ink of a one-colour dark icon such as a navy glyph.
+// Any hue, luma <96 and no channel above 140: the ink of a one-colour dark
+// icon such as a navy glyph. Luma alone would take bright red or blue.
 static bool IsDark(const uint8_t* aPixel) {
   const uint32_t a = aPixel[3];
+  const uint32_t hi = std::max({aPixel[0], aPixel[1], aPixel[2]});
   return a >= 8 &&
          (54 * aPixel[2] + 183 * aPixel[1] + 19 * aPixel[0]) * 255 <
-             96 * 256 * a;
+             96 * 256 * a &&
+         hi * 255 <= 140 * a;
 }
 
 // What a transparent image's ink allows: nothing, its dark greys only (a
