@@ -1,6 +1,25 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1721",
+      "date": "2026-12-02",
+      "title": "Better dark pages, and shortcuts in the side panel",
+      "new": [
+        "While a side panel page has focus, page shortcuts act on it: reload, back and forward, find, zoom, print, save, copy link, and video speed. Window and tab shortcuts still act on the window."
+      ],
+      "improved": [
+        "Chromium is offered for a page whenever it's installed or can be downloaded."
+      ],
+      "fixed": [
+        "Photos on generated dark pages keep their real colours.",
+        "Text on bright buttons stays readable on dark pages.",
+        "Dark one-colour logos are lightened on dark pages, and dimmed backdrops behind pop-ups stay dark.",
+        "The Chromium engine no longer gets blocked by macOS after it downloads, and a damaged engine is downloaded again.",
+        "Fixed the Zap bar after leaving a page.",
+        "Closing a panel over a WebKit tab no longer leaves a blank rectangle on the page."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1691",
       "date": "2026-11-30",
       "title": "Lighter with many tabs open",
