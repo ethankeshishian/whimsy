@@ -97,6 +97,12 @@ const PIP_PREF = "whimsy.media.pip-snap-back";
 // on (media.videocontrols.picture-in-picture.playback-speed.enabled).
 const SPEED_FEATURE_PREF = "whimsy.feature.playback-speed";
 const SPEED_STEP = 0.25;
+// [command, key id, key, change, string] for each playback speed command.
+const SPEED_COMMANDS = [
+  ["cmd_whimsySpeedUp", "key_whimsySpeedUp", ".", { delta: SPEED_STEP }, "whimsy-action-speed-up"],
+  ["cmd_whimsySlowDown", "key_whimsySlowDown", ",", { delta: -SPEED_STEP }, "whimsy-action-slow-down"],
+  ["cmd_whimsySpeedReset", "key_whimsySpeedReset", "0", { reset: true }, "whimsy-action-speed-reset"],
+];
 
 // fixD: two tabs playing, and switching tabs left one of them audible.
 // Firefox drops a tab's soundplaying flag 3 s after it goes quiet, and a
@@ -1215,12 +1221,7 @@ export const WhimsyMedia = {
   },
 
   initPlaybackSpeed(win) {
-    const commands = [
-      ["cmd_whimsySpeedUp", "key_whimsySpeedUp", ".", { delta: SPEED_STEP }, "whimsy-action-speed-up"],
-      ["cmd_whimsySlowDown", "key_whimsySlowDown", ",", { delta: -SPEED_STEP }, "whimsy-action-slow-down"],
-      ["cmd_whimsySpeedReset", "key_whimsySpeedReset", "0", { reset: true }, "whimsy-action-speed-reset"],
-    ];
-    for (const [id, keyId, key, change, l10nId] of commands) {
+    for (const [id, keyId, key, change, l10nId] of SPEED_COMMANDS) {
       lazy.WhimsyCommands.register(win, {
         id,
         l10nId,
@@ -1231,6 +1232,13 @@ export const WhimsyMedia = {
         isAvailable: w => this.playbackSpeedEnabled && lazy.WhimsyCommands.hasPage(w),
       });
     }
+  },
+
+  // A speed command for a tab other than the selected one (the side panel's
+  // page, W33).
+  changePlaybackRateFor(win, id, tab) {
+    const command = SPEED_COMMANDS.find(([commandId]) => commandId == id);
+    return command ? this.changePlaybackRate(win, command[3], tab) : null;
   },
 
   // Finds the frame whose media the tab is about and changes its speed.

@@ -1626,6 +1626,9 @@ support-files = ["whimsy_oauth_opener.html", "whimsy_oauth_popup.html"]
 ["browser_whimsy_side_panels.js"]
 support-files = ["head_side_panel.js"]
 
+["browser_whimsy_side_panel_commands.js"]
+support-files = ["head_side_panel.js"]
+
 ["browser_whimsy_side_panel_pip.js"]
 support-files = ["head_side_panel.js"]
 

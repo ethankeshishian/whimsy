@@ -494,13 +494,14 @@ export const WhimsyCopy = {
   // A Markdown quote: the page's selected text (or its title) as a
   // blockquote, then the source as a link. Rich editors get the same as
   // HTML. Arc's exact output is unverified.
-  async copyQuote(win) {
+  // `tab` is the side panel's page when that has focus (W33).
+  async copyQuote(win, tab = win.gBrowser.selectedTab) {
     if (!this.enabled) {
       return;
     }
-    const browser = win.gBrowser.selectedBrowser;
-    const tab = win.gBrowser.selectedTab;
-    const [uri] = win.gURLBar.zenStrippedURI ?? [browser.currentURI];
+    const browser = tab.linkedBrowser;
+    // The address bar's (stripped) address is the selected tab's.
+    const [uri] = (tab.selected && win.gURLBar.zenStrippedURI) || [browser.currentURI];
     const link = { url: this.displaySpec(uri), title: tab.label };
     let selected = null;
     try {

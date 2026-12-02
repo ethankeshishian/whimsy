@@ -27,6 +27,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
   saveCapture: "resource:///modules/whimsy/WhimsyFilesSection.sys.mjs",
   WhimsyRedact: "resource:///modules/whimsy/WhimsyRedactParent.sys.mjs",
+  WhimsySidePanel: "resource:///modules/whimsy/WhimsySidePanel.sys.mjs",
 });
 
 const CAPTURE_FEATURE_PREF = "whimsy.feature.capture";
@@ -123,6 +124,15 @@ export const READER_FONTS = [
 // command bar's own rule.
 function isWebPage(win) {
   return lazy.WhimsyCommands.hasPage(win);
+}
+
+// The same for any browser in the window (the side panel's page, W33).
+function isWebPageIn(win, browser) {
+  if (browser == win.gBrowser.selectedBrowser) {
+    return isWebPage(win);
+  }
+  const spec = browser?.currentURI?.spec ?? "";
+  return /^(https?|file):|^about:reader/.test(spec) && !lazy.WhimsyCommands.isErrorPage(browser);
 }
 
 export const WhimsyPage = {
@@ -272,6 +282,12 @@ export const WhimsyPage = {
     ) {
       return;
     }
+    // W33: the focused side panel's page, when it has focus.
+    if (lazy.WhimsySidePanel.runPageCommand(win, keyEl.getAttribute("command"))) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const command = win.document.getElementById(keyEl.getAttribute("command"));
     if (!command || command.getAttribute("disabled") == "true") {
       return;
@@ -284,7 +300,7 @@ export const WhimsyPage = {
   // Copies the whole page as a PNG (Screenshots draws it). Returns the image's size in CSS pixels,
   // or null when the page can't be captured.
   async copyFullPageScreenshot(win, browser = win.gBrowser.selectedBrowser) {
-    if (!this.captureEnabled || !isWebPage(win)) {
+    if (!this.captureEnabled || !isWebPageIn(win, browser)) {
       return null;
     }
     const { ScreenshotsUtils, BrowserUtils } = lazy;
