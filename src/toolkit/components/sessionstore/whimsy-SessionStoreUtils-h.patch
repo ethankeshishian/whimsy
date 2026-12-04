@@ -1,0 +1,12 @@
+diff --git a/toolkit/components/sessionstore/SessionStoreUtils.h b/toolkit/components/sessionstore/SessionStoreUtils.h
+--- a/toolkit/components/sessionstore/SessionStoreUtils.h
++++ b/toolkit/components/sessionstore/SessionStoreUtils.h
+@@ -106,7 +106,7 @@
+ 
+   MOZ_CAN_RUN_SCRIPT static already_AddRefed<Promise> InitializeRestore(
+       const GlobalObject& aGlobal, CanonicalBrowsingContext& aContext,
+-      nsISessionStoreRestoreData* aData, ErrorResult& aError);
++      nsISessionStoreRestoreData* aData, bool aRevalidate, ErrorResult& aError);
+ 
+   static void RestoreDocShellState(
+       nsIDocShell* aDocShell, const sessionstore::DocShellRestoreState& aState);

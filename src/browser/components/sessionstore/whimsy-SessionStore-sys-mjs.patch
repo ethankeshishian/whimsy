@@ -1,5 +1,4 @@
 diff --git a/browser/components/sessionstore/SessionStore.sys.mjs b/browser/components/sessionstore/SessionStore.sys.mjs
-index f9d5771..d0cc502 100644
 --- a/browser/components/sessionstore/SessionStore.sys.mjs
 +++ b/browser/components/sessionstore/SessionStore.sys.mjs
 @@ -356,6 +356,8 @@
@@ -11,7 +10,19 @@ index f9d5771..d0cc502 100644
    TabAttributes:
      "moz-src:///browser/components/sessionstore/TabAttributes.sys.mjs",
    TabCrashHandler: "resource:///modules/ContentCrashHandlers.sys.mjs",
-@@ -1446,6 +1448,14 @@
+@@ -427,6 +429,11 @@
+   // The history data needed to be restored in the parent.
+   /** @type {WeakMap<object, RestoreHistoryOptions>} */
+   #tabStateToRestore = new WeakMap();
++
++  // Whimsy: only a browser discarded in this process needs fresh content.
++  // Use the permanent key so adoption/process changes retain the marker;
++  // nothing is serialized into startup or closed-tab session state.
++  #whimsyDiscardedBrowsers = new WeakSet();
+ 
+   // For each <browser> element, records the current epoch.
+   #browserEpochs = new WeakMap();
+@@ -1446,6 +1453,14 @@
      if (this.#crashedBrowsers.has(permanentKey)) {
        return;
      }
@@ -26,7 +37,15 @@ index f9d5771..d0cc502 100644
  
      lazy.TabState.update(permanentKey, update);
      this.#saveStateDelayed(win);
-@@ -7862,6 +7872,8 @@
+@@ -3324,6 +3339,7 @@
+       return;
+     }
+ 
++    this.#whimsyDiscardedBrowsers.add(browser.permanentKey);
+     this.#cleanUpRemovedBrowser(aTab);
+ 
+     aTab.setAttribute("pending", "true");
+@@ -7862,6 +7878,8 @@
          aTabState.entries.length == 1 &&
          (entryUrl == "about:blank" ||
            (entryUrl == "about:home" && !aTabState.splitViewId) ||
@@ -35,3 +54,44 @@ index f9d5771..d0cc502 100644
            (entryUrl == "about:newtab" && !aTabState.splitViewId) ||
            entryUrl == "about:privatebrowsing") &&
          !aTabState.userTypedValue
+@@ -8807,7 +8825,7 @@
+    * @param {TabStateData} tabData
+    *        The tab data to restore.
+    */
+-  #restoreTabEntry(browser, tabData) {
++  #restoreTabEntry(browser, tabData, revalidate = false) {
+     let haveUserTypedValue = tabData.userTypedValue && tabData.userTypedClear;
+     // First take care of the common case where we load the history entry.
+     if (!haveUserTypedValue && tabData.entries.length) {
+@@ -8816,7 +8834,8 @@
+         lazy.SessionStoreHelper.buildRestoreData(
+           tabData.formdata,
+           tabData.scroll
+-        )
++        ),
++        revalidate
+       );
+     }
+     // Here, we need to load user data or about:blank instead.
+@@ -8855,6 +8874,12 @@
+   #restoreTabContentForBrowser(browser, options = {}) {
+     this.#restoreListeners.get(browser.permanentKey)?.unregister();
+ 
++    // Consume once even when a new navigation supersedes the saved entry.
++    // The pending/discarded attributes cannot distinguish all real discards
++    // from startup restores: "discarded" only marks forced discards.
++    const revalidate =
++      this.#whimsyDiscardedBrowsers.delete(browser.permanentKey) &&
++      options.reason != RESTORE_TAB_CONTENT_REASON.NAVIGATE_AND_RESTORE;
+     this.#restoreTabContentStarted(browser, options);
+ 
+     let state = this.#tabStateToRestore.get(browser.permanentKey);
+@@ -8863,7 +8888,7 @@
+     let promises = [this.#tabStateRestorePromises.get(browser.permanentKey)];
+ 
+     if (state) {
+-      promises.push(this.#restoreTabEntry(browser, state.tabData));
++      promises.push(this.#restoreTabEntry(browser, state.tabData, revalidate));
+     } else {
+       // The browser started another load, so we decided to not restore
+       // saved tab data. We should still wait for that new load to finish

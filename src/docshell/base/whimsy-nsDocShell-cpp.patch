@@ -1,0 +1,32 @@
+diff --git a/docshell/base/nsDocShell.cpp b/docshell/base/nsDocShell.cpp
+--- a/docshell/base/nsDocShell.cpp
++++ b/docshell/base/nsDocShell.cpp
+@@ -821,7 +821,9 @@
+                             aLoadState->LoadType(),
+                             aLoadState->HasValidUserGestureActivation(),
+                             aLoadState->NotifiedBeforeUnloadListeners(),
+-                            aLoadState->IsResumingInterceptedNavigation());
++                            aLoadState->IsResumingInterceptedNavigation(),
++                            aLoadState->HasInternalLoadFlags(
++                                INTERNAL_LOAD_FLAGS_WHIMSY_WAKE_REVALIDATE));
+   }
+ 
+   // On history navigation via Back/Forward buttons, don't execute
+@@ -11341,8 +11343,16 @@
+ nsresult nsDocShell::LoadHistoryEntry(const LoadingSessionHistoryInfo& aEntry,
+                                       uint32_t aLoadType, bool aUserActivation,
+                                       bool aNotifiedBeforeUnloadListeners,
+-                                      bool aIsResumingInterceptedNavigation) {
++                                      bool aIsResumingInterceptedNavigation,
++                                      bool aWhimsyWakeRevalidate) {
+   RefPtr<nsDocShellLoadState> loadState = aEntry.CreateLoadInfo();
++  // Whimsy: CreateLoadInfo rebuilds the state from saved history and resets
++  // internal flags in FillLoadInfo. Carry only this load's cache policy
++  // across that boundary; the other flags must still come from the entry.
++  // Never store the wake flag on the history entry itself.
++  if (aWhimsyWakeRevalidate) {
++    loadState->SetInternalLoadFlag(INTERNAL_LOAD_FLAGS_WHIMSY_WAKE_REVALIDATE);
++  }
+   loadState->SetHasValidUserGestureActivation(
+       loadState->HasValidUserGestureActivation() || aUserActivation);
+ 

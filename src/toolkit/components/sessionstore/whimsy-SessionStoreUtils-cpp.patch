@@ -1,0 +1,27 @@
+diff --git a/toolkit/components/sessionstore/SessionStoreUtils.cpp b/toolkit/components/sessionstore/SessionStoreUtils.cpp
+--- a/toolkit/components/sessionstore/SessionStoreUtils.cpp
++++ b/toolkit/components/sessionstore/SessionStoreUtils.cpp
+@@ -1533,7 +1533,7 @@
+ /* static */
+ already_AddRefed<Promise> SessionStoreUtils::InitializeRestore(
+     const GlobalObject& aGlobal, CanonicalBrowsingContext& aContext,
+-    nsISessionStoreRestoreData* aData, ErrorResult& aError) {
++    nsISessionStoreRestoreData* aData, bool aRevalidate, ErrorResult& aError) {
+   MOZ_DIAGNOSTIC_ASSERT(aContext.IsTop());
+ 
+   MOZ_DIAGNOSTIC_ASSERT(aData);
+@@ -1545,7 +1545,13 @@
+ 
+   nsCOMPtr<nsISHistory> shistory = aContext.GetSessionHistory();
+   MOZ_DIAGNOSTIC_ASSERT(shistory);
+-  shistory->ReloadCurrentEntry();
++  // Whimsy: retain the history restore, including its notifications and load
++  // type. Only the channel cache validation for this wake load changes.
++  nsresult rv = shistory->ReloadCurrentEntry(aRevalidate);
++  if (NS_FAILED(rv)) {
++    aError.Throw(rv);
++    return nullptr;
++  }
+ 
+   return aContext.GetRestorePromise();
+ }

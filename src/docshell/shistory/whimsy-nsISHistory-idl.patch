@@ -1,0 +1,14 @@
+diff --git a/docshell/shistory/nsISHistory.idl b/docshell/shistory/nsISHistory.idl
+--- a/docshell/shistory/nsISHistory.idl
++++ b/docshell/shistory/nsISHistory.idl
+@@ -124,7 +124,9 @@
+   void removeSHistoryListener(in nsISHistoryListener aListener);
+ 
+   [can_run_script]
+-  void reloadCurrentEntry();
++  // Whimsy: validate the discarded tab's document without changing the
++  // history restore into a reload. Existing callers retain their cache policy.
++  void reloadCurrentEntry([optional] in boolean aRevalidate);
+ 
+   /**
+    * Load the entry at the particular index.
