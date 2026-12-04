@@ -85,6 +85,7 @@ async function pageState(tab) {
   return SpecialPowers.spawn(tab.linkedBrowser, [], () => ({
     body: content.document.getElementById("status").textContent,
     scroll: content.scrollY,
+    navigationType: content.performance.getEntriesByType("navigation")[0].type,
   }));
 }
 
@@ -97,6 +98,8 @@ async function wake(tab) {
   const restored = BrowserTestUtils.waitForEvent(tab, "SSTabRestored");
   gBrowser.selectedTab = tab;
   await restored;
+  ok(!tab.hasAttribute("pending"), "SessionStore finishes the wake restore");
+  await TestUtils.waitForCondition(() => !tab.hasAttribute("busy"), "The wake load finishes");
 }
 
 const SLEEP = {
@@ -144,6 +147,7 @@ for (const [method, sleep] of Object.entries(SLEEP)) {
     is(current.requests.length, requests + 1, "Waking sends exactly one new document request");
     is(current.requests.at(-1).validator, '"Draft"', "Wake revalidates the cached response");
     is((await pageState(tab)).body, "Ready", "Wake shows the updated server body (fails without the fix)");
+    is((await pageState(tab)).navigationType, "back_forward", "Wake remains a history restore, not a native reload");
     await SpecialPowers.spawn(tab.linkedBrowser, [], async () => {
       await ContentTaskUtils.waitForCondition(() => content.scrollY == 900, "Wake restores the scroll position");
     });
@@ -161,6 +165,7 @@ for (const [method, sleep] of Object.entries(SLEEP)) {
     is(current.requests.at(-1).validator, '"Ready"', "The new validator is reused");
     is(current.requests.at(-1).status, 304, "An unchanged page uses a 304, not a forced cache bypass");
     is((await pageState(tab)).body, "Ready", "The validated cached body is retained");
+    is((await pageState(tab)).navigationType, "back_forward", "A 304 wake also keeps history restore semantics");
 
     // Ordinary back/forward loads keep their history cache policy, and the
     // discard marker must not leak into a later traversal.

@@ -1,0 +1,24 @@
+diff --git a/docshell/shistory/nsSHistory.cpp b/docshell/shistory/nsSHistory.cpp
+--- a/docshell/shistory/nsSHistory.cpp
++++ b/docshell/shistory/nsSHistory.cpp
+@@ -1791,10 +1791,19 @@
+ }
+ 
+ NS_IMETHODIMP
+-nsSHistory::ReloadCurrentEntry() {
++nsSHistory::ReloadCurrentEntry(bool aRevalidate) {
+   nsTArray<LoadEntryResult> loadResults;
+   nsresult rv = ReloadCurrentEntry(loadResults);
+   NS_ENSURE_SUCCESS(rv, rv);
++
++  if (aRevalidate) {
++    // Whimsy: the flag belongs to this load state, never the saved entry or
++    // browsing context. Back/forward and subsequent restores cannot inherit it.
++    for (const LoadEntryResult& loadEntry : loadResults) {
++      loadEntry.mLoadState->SetInternalLoadFlag(
++          nsDocShell::INTERNAL_LOAD_FLAGS_WHIMSY_WAKE_REVALIDATE);
++    }
++  }
+ 
+   LoadURIs(loadResults, /* aCheckForCancelation */ true);
+   return NS_OK;

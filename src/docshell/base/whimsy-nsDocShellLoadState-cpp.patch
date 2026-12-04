@@ -1,0 +1,19 @@
+diff --git a/docshell/base/nsDocShellLoadState.cpp b/docshell/base/nsDocShellLoadState.cpp
+--- a/docshell/base/nsDocShellLoadState.cpp
++++ b/docshell/base/nsDocShellLoadState.cpp
+@@ -1466,7 +1466,14 @@
+     case LOAD_HISTORY: {
+       // Only send VALIDATE_NEVER if mLSHE's URI was never changed via
+       // push/replaceState (bug 669671).
+-      if (!aUriModified) {
++      if (HasInternalLoadFlags(
++              nsDocShell::INTERNAL_LOAD_FLAGS_WHIMSY_WAKE_REVALIDATE)) {
++        // Whimsy: keep LOAD_HISTORY's restore machinery, but let the server
++        // validate this document, including a cheap 304 for unchanged content.
++        loadFlags &= ~(nsIRequest::VALIDATE_NEVER |
++                       nsIRequest::VALIDATE_ONCE_PER_SESSION);
++        loadFlags |= nsIRequest::VALIDATE_ALWAYS;
++      } else if (!aUriModified) {
+         loadFlags |= nsIRequest::VALIDATE_NEVER;
+       }
+       break;

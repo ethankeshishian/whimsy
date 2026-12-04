@@ -1,0 +1,14 @@
+diff --git a/docshell/base/nsDocShell.h b/docshell/base/nsDocShell.h
+--- a/docshell/base/nsDocShell.h
++++ b/docshell/base/nsDocShell.h
+@@ -142,6 +142,10 @@
+ 
+     // Whether the load should go through LoadURIDelegate.
+     INTERNAL_LOAD_FLAGS_BYPASS_LOAD_URI_DELEGATE = 0x2000,
++
++    // Whimsy: revalidate only the history load that wakes a discarded tab.
++    // Internal load flags already travel with nsDocShellLoadState over IPC.
++    INTERNAL_LOAD_FLAGS_WHIMSY_WAKE_REVALIDATE = 0x4000,
+   };
+ 
+   class InterfaceRequestorProxy : public nsIInterfaceRequestor {
