@@ -627,6 +627,7 @@ void PerformWork() {
 
 @interface WhimsyChromiumHost : NSView
 @property(nonatomic, assign) CGFloat cornerRadius;
+@property(nonatomic, assign) NSView* browserView;  // owned by the view tree
 @end
 
 @implementation WhimsyChromiumHost
@@ -636,12 +637,25 @@ void PerformWork() {
     self.wantsLayer = YES;
     self.layer.masksToBounds = YES;
     self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.focusRingType = NSFocusRingTypeNone;
+    // A real opaque surface under CEF, even before its first compositor frame.
+    self.layer.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
   }
   return self;
 }
 
 - (BOOL)isFlipped {
   return YES;
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  whimsy::UpdateEngineHostScale(self);
+}
+
+- (void)viewDidChangeBackingProperties {
+  [super viewDidChangeBackingProperties];
+  whimsy::UpdateEngineHostScale(self);
 }
 
 - (BOOL)acceptsFirstMouse:(NSEvent*)aEvent {
@@ -654,9 +668,15 @@ void PerformWork() {
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)aOldSize {
-  for (NSView* sub in [self subviews]) {
-    [sub setFrame:[self bounds]];
+  // CEF owns popup-widget geometry. Only its main browser view fills the card.
+  [self.browserView setFrame:self.bounds];
+}
+
+- (void)willRemoveSubview:(NSView*)aSubview {
+  if (self.browserView == aSubview) {
+    self.browserView = nil;
   }
+  [super willRemoveSubview:aSubview];
 }
 
 @end
@@ -681,6 +701,8 @@ struct TabEntry {
   NSView* mChildView = nil;          // weak; owned by the widget
   WhimsyChromiumHost* mHost = nil;   // retained
   cef_browser_t* mBrowser = nullptr;  // one reference
+  cef_color_t mBackgroundColor = 0;
+  bool mWindowless = false;
   nsCOMPtr<nsIWhimsyEngineTabListener> mListener;
   // W32 parity: what Gecko's tab unloader weighs. mAudio comes from the
   // page's frames (kFrameScript); mCapture from Chromium's media
@@ -3641,6 +3663,7 @@ bool EnsureCef() {
   settings.command_line_args_disabled = 1;
   settings.persist_session_cookies = 0;
   settings.disable_signal_handlers = 1;
+  settings.background_color = CefColorSetARGB(255, 255, 255, 255);
   settings.log_severity = LOGSEVERITY_INFO;
   SetCefString(&settings.browser_subprocess_path, HelperPath());
   SetCefString(&settings.framework_dir_path, FrameworkDir());
@@ -3670,6 +3693,7 @@ bool EnsureCef() {
     @"external_message_pump" : @1,
     @"multi_threaded_message_loop" : @0,
     @"command_line_args_disabled" : @1,
+    @"background_color" : @(settings.background_color),
     @"browser_subprocess_path" : HelperPath(),
     @"framework_dir_path" : FrameworkDir(),
     @"root_cache_path" : root,
@@ -4701,6 +4725,10 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
                            : CEF_RUNTIME_STYLE_ALLOY;
   cef_browser_settings_t bs = {};
   bs.size = sizeof(bs);
+  // Windowed CEF already defaults to white, but make opacity explicit in
+  // both settings objects. Blink still supplies the document canvas colour
+  // (including CSS color-scheme); no page CSS or forced-dark override.
+  bs.background_color = CefColorSetARGB(255, 255, 255, 255);
   CefStr url(@"about:blank");
   if (ctx) {
     ctx->base.base.add_ref(&ctx->base.base);  // the call takes one
@@ -4725,10 +4753,22 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
   }
   stored->mBrowser = browser;
   stored->mBrowserId = browser->get_identifier(browser);
-  for (NSView* sub in [host subviews]) {
-    [sub setFrame:[host bounds]];
-    sub.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  stored->mBackgroundColor = bs.background_color;
+  stored->mWindowless = info.windowless_rendering_enabled != 0;
+  cef_browser_host_t* browserHost = HostOf(stored);
+  NSView* browserView = browserHost
+      ? (NSView*)browserHost->get_window_handle(browserHost) : nil;
+  if (browserView && browserView != host && [browserView isDescendantOf:host]) {
+    // CEF may return an inner view. Resize its owning direct child, in the
+    // host's coordinates, and let CEF lay out that child's descendants.
+    while (browserView.superview != host) {
+      browserView = browserView.superview;
+    }
+    host.browserView = browserView;
+    browserView.frame = host.bounds;
+    browserView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   }
+  Rel(browserHost);
   gStats[@"lastCreateBrowserMs"] = @(ms);
   *aOutId = newId;
   return NS_OK;
@@ -4755,6 +4795,7 @@ nsWhimsyChromium::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
     frame = [entry->mChildView convertRect:rectInChild toView:parent];
   }
   [entry->mHost setFrame:frame];
+  whimsy::UpdateEngineHostScale(entry->mHost);
   [entry->mHost setCornerRadius:std::max(0.0, aRadius)];
   entry->mHoleRadius = std::max(0.0, aRadius);
   if (entry->mBelow) {
@@ -5867,6 +5908,8 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
   Rel(host);
   AssignNS(aOut, ToJSON(@{
              @"frame" : NSStringFromRect([entry->mHost frame]),
+             @"backgroundColor" : @(entry->mBackgroundColor),
+             @"windowless" : @(entry->mWindowless),
              @"cornerRadius" : @(entry->mHost.layer.cornerRadius),
              @"masksToBounds" : @(entry->mHost.layer.masksToBounds),
              @"cornerCurve" : entry->mHost.layer.cornerCurve ?: @"",
@@ -5884,6 +5927,27 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
              @"holes" : @(entry->mExclusionsInChild.size()),
              @"hitOnly" : @(entry->mHitOnlyInChild.size()),
            }));
+  return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ViewInfo(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mHost) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  cef_browser_host_t* browserHost = HostOf(entry);
+  NSView* page = browserHost
+                     ? (NSView*)browserHost->get_window_handle(browserHost)
+                     : nil;
+  if (!page) {
+    Rel(browserHost);
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  whimsy::EngineViewInfo(entry->mHost, page, entry->mChildView, aOut);
+  Rel(browserHost);
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }

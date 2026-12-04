@@ -17,7 +17,7 @@ interface nsIWhimsyEngineTabListener : nsISupports
   void onEvent(in uint32_t aId, in AString aType, in AString aData);
 };
 
-[scriptable, uuid(6b1f3c52-8e4d-4a7b-9f0e-2c5d7a9e41b3)]
+[scriptable, uuid(d56a2d08-3404-49bc-a465-01f73b6e885b)]
 interface nsIWhimsyEngineTab : nsISupports
 {
   // The engine this service runs: "webkit".
@@ -64,6 +64,9 @@ interface nsIWhimsyEngineTab : nsISupports
 
   AString hitTestAt(in uint32_t aId, in double aX, in double aY);
   boolean acceptsFirstMouseAt(in uint32_t aId, in double aX, in double aY);
+
+  // Native host/page geometry and backing scales, for paint regressions.
+  AString viewInfo(in uint32_t aId);
 
   void destroyTab(in uint32_t aId);
 
