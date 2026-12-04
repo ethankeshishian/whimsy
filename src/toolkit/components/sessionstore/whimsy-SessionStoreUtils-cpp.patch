@@ -1,0 +1,41 @@
+diff --git a/toolkit/components/sessionstore/SessionStoreUtils.cpp b/toolkit/components/sessionstore/SessionStoreUtils.cpp
+--- a/toolkit/components/sessionstore/SessionStoreUtils.cpp
++++ b/toolkit/components/sessionstore/SessionStoreUtils.cpp
+@@ -54,6 +54,7 @@
+ #include "nsIDocShell.h"
+ #include "nsIFormControl.h"
+ #include "nsISHistory.h"
++#include "nsIWebNavigation.h"
+ #include "nsIXULRuntime.h"
+ #include "nsPresContext.h"
+ #include "nsPrintfCString.h"
+@@ -1533,7 +1534,7 @@
+ /* static */
+ already_AddRefed<Promise> SessionStoreUtils::InitializeRestore(
+     const GlobalObject& aGlobal, CanonicalBrowsingContext& aContext,
+-    nsISessionStoreRestoreData* aData, ErrorResult& aError) {
++    nsISessionStoreRestoreData* aData, bool aRevalidate, ErrorResult& aError) {
+   MOZ_DIAGNOSTIC_ASSERT(aContext.IsTop());
+ 
+   MOZ_DIAGNOSTIC_ASSERT(aData);
+@@ -1545,7 +1546,19 @@
+ 
+   nsCOMPtr<nsISHistory> shistory = aContext.GetSessionHistory();
+   MOZ_DIAGNOSTIC_ASSERT(shistory);
+-  shistory->ReloadCurrentEntry();
++  // Whimsy: a discarded tab should validate like a normal reload, while
++  // retaining the history and the restore data installed above. Startup
++  // restores retain their existing history-load cache policy. No bypass:
++  // unchanged documents can use a conditional request and a 304 response.
++  if (aRevalidate) {
++    nsresult rv = shistory->Reload(nsIWebNavigation::LOAD_FLAGS_NONE);
++    if (NS_FAILED(rv)) {
++      aError.Throw(rv);
++      return nullptr;
++    }
++  } else {
++    shistory->ReloadCurrentEntry();
++  }
+ 
+   return aContext.GetRestorePromise();
+ }

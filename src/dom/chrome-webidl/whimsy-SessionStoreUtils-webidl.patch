@@ -1,0 +1,13 @@
+diff --git a/dom/chrome-webidl/SessionStoreUtils.webidl b/dom/chrome-webidl/SessionStoreUtils.webidl
+--- a/dom/chrome-webidl/SessionStoreUtils.webidl
++++ b/dom/chrome-webidl/SessionStoreUtils.webidl
+@@ -83,7 +83,8 @@
+ 
+    [Throws]
+    Promise<undefined> initializeRestore(CanonicalBrowsingContext browsingContext,
+-                                        nsISessionStoreRestoreData? data);
++                                        nsISessionStoreRestoreData? data,
++                                        optional boolean revalidate = false);
+ 
+    [NewObject]
+    Promise<undefined> restoreDocShellState(
