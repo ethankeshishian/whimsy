@@ -22,6 +22,9 @@
 const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
 );
+const { WhimsyWebKit } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyWebKit.sys.mjs"
+);
 const { WhimsyChromiumSpike } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyChromiumSpike.sys.mjs"
 );
@@ -84,6 +87,16 @@ function startLocalServer() {
   const port = srv.port;
   const connections = [];
   const respond = (path, method = "GET", body = "") => {
+    if (path.startsWith("/paint/")) {
+      const mode = path.split("/")[2];
+      const scheme = mode == "dark" ? "dark" : "light";
+      const background = mode == "explicit" ? "background:#79c9e5;" : "";
+      return {
+        body: `<!doctype html><html><head><meta charset="utf-8"><title>Paint ${mode}</title>` +
+          `<meta name="color-scheme" content="${scheme}"></head>` +
+          `<body style="margin:0;height:100vh;${background}"></body></html>`,
+      };
+    }
     if (path.startsWith("/form")) {
       // A form that posts to ?to= (the same origin's /submit by default).
       const to = new URL(path, "http://x").searchParams.get("to") || "/submit";
@@ -287,8 +300,248 @@ registerCleanupFunction(() => {
 });
 
 // ---------------------------------------------------------------------------
-// chromium-keychain-name: ensureReady before CEF starts.
+// W33: a refused Chromium pick explains the session's failed start.
+// Use the existing adapter service seam; never start or poison real CEF.
 
+add_task(async function test_failed_start_pick_shows_toast() {
+  closeToasts();
+  await SpecialPowers.pushPrefEnv({ set: [
+    ["whimsy.feature.chromium-tabs", true],
+    ["whimsy.webkit.sites", "{}"],
+    ["whimsy.chromium.sites", "{}"],
+  ] });
+  const server = startLocalServer();
+  const restore = [];
+  let tab;
+  let notices = 0;
+  let readiness = { ok: true };
+  let questions = 0;
+  const messageId = "whimsy-chromium-start-failed-toast";
+  const message = "Chromium couldn’t start. It will be ready after Whimsy restarts.";
+  try {
+    tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, server.url());
+    const runtime = { state: "failed" };
+    const manager = gZenUIManager.toasts;
+    const realOpen = manager.open;
+    restore.push(
+      stub(WhimsyChromiumSpike, "_service", {
+        available: () => false,
+        QueryInterface: () => runtime,
+      }),
+      stub(WhimsyChromiumSpike, "_installed", true),
+      stub(WhimsyChromiumSpike, "_headless", () => false),
+      stub(WhimsyChromiumEngine, "ensureReady", async () => readiness),
+      stub(WhimsyChromiumPrompts, "_confirm", async () => {
+        questions++;
+        return false;
+      }),
+      stub(manager, "open", function (id, options) {
+        if (id == messageId) {
+          notices++;
+        }
+        return realOpen.call(this, id, options);
+      })
+    );
+    const tabs = [...gBrowser.tabs];
+    const browser = tab.linkedBrowser;
+    const override = tab._whimsyWebKitOverride;
+    const overrideHost = tab._whimsyWebKitOverrideHost;
+    const assertUnchanged = () => {
+      Assert.equal(gBrowser.tabs.length, tabs.length, "No tab opens or closes");
+      Assert.ok(tabs.every((t, i) => gBrowser.tabs[i] == t), "The same tabs stay in order");
+      Assert.equal(gBrowser.selectedTab, tab, "The same tab stays selected");
+      Assert.equal(tab.linkedBrowser, browser, "The same browser stays in the tab");
+      Assert.equal(browser.currentURI.spec, server.url(), "The page stays put");
+      Assert.equal(WhimsyWebKit.engineOf(tab), "firefox", "The engine stays Firefox");
+      Assert.equal(WhimsyEngineTabs.stateOf(tab), null, "No Chromium view opens");
+      Assert.equal(tab._whimsyWebKitOverride, override, "No engine override changes");
+      Assert.equal(tab._whimsyWebKitOverrideHost, overrideHost, "No override host changes");
+      Assert.equal(WhimsyWebKit.siteEngine("127.0.0.1"), null, "No site rule changes");
+    };
+    const assertToast = async expected => {
+      Assert.equal(notices, expected, "Exactly one notice per refused pick");
+      const toasts = toastsFor(messageId);
+      Assert.equal(toasts.length, 1, "One standard Zen toast is visible");
+      const toast = toasts[0];
+      await toast.shown;
+      const label = toast.element.querySelector("label");
+      Assert.equal(await textOf(label), message, "The owner-approved copy");
+      Assert.ok(toast.element.classList.contains("zen-toast"), "Uses the existing toast");
+      Assert.equal(toast.element.querySelectorAll("button, toolbarbutton, moz-button").length, 0, "No buttons");
+      Assert.equal(getComputedStyle(label).whiteSpace, "normal", "The full explanation can wrap");
+      Assert.lessOrEqual(label.scrollWidth, label.clientWidth + 1, "No horizontally clipped copy");
+      Assert.lessOrEqual(label.scrollHeight, label.clientHeight + 1, "No vertically clipped copy");
+      assertUnchanged();
+    };
+
+    // A status query never shows a toast, including during startup.
+    Assert.ok(!WhimsyChromiumPrompts._canStart(), "Failed CEF cannot start again");
+    Assert.equal(notices, 0, "Checking the failed state is silent");
+
+    // Exercise the actual puzzle-menu Engine control in both schemes.
+    await whimsyBothSchemes("w33-chromium-start-failed-toast", async () => {
+      closeToasts();
+      const panel = await WhimsyWebKit.openExtensionsPanel(window);
+      try {
+        const chromium = panel.querySelector(
+          '#whimsy-extensions-panel-engine-seg [data-value="chromium"]'
+        );
+        Assert.ok(chromium?.checkVisibility(), "Chromium is offered and visible after a failed start");
+        const expected = notices + 1;
+        EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
+        await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
+        await assertToast(expected);
+        await TestUtils.waitForCondition(
+          () => panel.querySelector('#whimsy-extensions-panel-engine-seg [data-value="firefox"]')?.getAttribute("aria-checked") == "true",
+          "The picker returns to Firefox"
+        );
+      } finally {
+        await WhimsyWebKit.hideExtensionsPanel(window);
+      }
+      return () => closeToasts();
+    });
+
+    // The shared picker path also refuses a persistent choice before writing it.
+    Assert.ok(!(await WhimsyWebKit.setTabEngine(tab, "chromium", { persistSite: true })), "Persistent pick is refused");
+    await assertToast(3);
+    closeToasts();
+    Assert.ok(!(await WhimsyChromiumSpike.switchTab(tab, "chromium")), "Direct open is refused");
+    await assertToast(4);
+    closeToasts();
+
+    // An automatic site-rule/session load must not announce a pick at startup.
+    WhimsyWebKit.addSite("127.0.0.1", tab.userContextId || 0, "chromium");
+    WhimsyChromiumSpike.onGeckoLocationChange(tab, browser.currentURI);
+    await TestUtils.waitForCondition(() => !tab._whimsyChromiumOpening, "Automatic attempt finishes");
+    Assert.equal(notices, 4, "Automatic loads are silent");
+    Assert.equal(toastsFor(messageId).length, 0, "No startup toast");
+    WhimsyWebKit.clearSite("127.0.0.1", tab.userContextId || 0);
+    assertUnchanged();
+
+    readiness = { ok: false, reason: "damaged" };
+    Assert.ok(!(await WhimsyChromiumPrompts.ensureEngine(tab)), "A failed session cannot recover through a download");
+    await assertToast(5);
+    Assert.equal(questions, 0, "No download dialog accompanies the refusal");
+    closeToasts();
+    readiness = { ok: true };
+    for (const state of ["unloaded", "ready"]) {
+      runtime.state = state;
+      Assert.ok(await WhimsyChromiumPrompts.ensureEngine(tab), `${state} is not a failed start`);
+    }
+    Assert.equal(notices, 5, "Healthy states show no failure notice");
+  } finally {
+    closeToasts();
+    restore.reverse().forEach(r => r());
+    await removeTab(tab);
+    server.close();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// W33 engine paint: native compositing, canvas opacity, and popup masking.
+
+add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
+  if (!requireChromium()) {
+    return;
+  }
+  let tab;
+  let panel;
+  const bg = document.getElementById("zen-browser-background");
+  const properties = ["--zen-main-browser-background", "--zen-main-browser-background-old"];
+  const old = properties.map(name => [name, bg.style.getPropertyValue(name), bg.style.getPropertyPriority(name)]);
+  try {
+    for (const name of properties) {
+      bg.style.setProperty(name, "rgba(40, 80, 240, 0.8)");
+    }
+    tab = await openChromiumTab("/paint/light", "Paint light");
+    closeToasts();
+    const { id } = WhimsyEngineTabs.stateOf(tab);
+    WhimsyEngineTabs.syncLayout(window);
+    const host = JSON.parse(spike().hostViewInfo(id));
+    Assert.equal(host.backgroundColor, 0xffffffff, "CEF's browser settings explicitly request opaque white");
+    Assert.equal(JSON.parse(spike().statsJson()).settings.background_color, 0xffffffff,
+      "CEF's global settings explicitly request opaque white");
+    Assert.equal(host.windowless, false, "CEF owns native popup views; this is not an OSR paint path");
+    const v = JSON.parse(svc().viewInfo(id));
+    Assert.equal(v.hostScale, v.windowScale, "Chromium's clipping host uses the display scale");
+    Assert.equal(v.maskScale, v.windowScale, "Chromium's Gecko mask uses the display scale");
+    Assert.equal(v.hostRasterized, false, "The Chromium layer tree stays live");
+    const m = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+    const centre = { x: m.x + m.width / 2 - 10, y: m.y + m.height / 2 - 10, width: 20, height: 20 };
+    const sample = rect => JSON.parse(svc().sampleWindowColor(window, rect.x, rect.y, rect.width, rect.height));
+    const matches = (s, rgb) => s.a >= 254.5 && rgb.every((value, i) => Math.abs(s[["r", "g", "b"][i]] - value) <= 3);
+    const expectColor = async (rect, rgb, message) => {
+      let actual;
+      await TestUtils.waitForCondition(() => {
+        actual = sample(rect);
+        return matches(actual, rgb);
+      }, message);
+      Assert.ok(matches(actual, rgb), `${message}: ${JSON.stringify(actual)}`);
+    };
+    // Centre, upper edge, and lower edge catch a misplaced hole, transparent
+    // canvas, or a coloured square over the page, without querying page CSS.
+    for (const y of [m.y + m.height / 4, centre.y, m.y + m.height - 30]) {
+      await expectColor({ ...centre, y }, [255, 255, 255], "A light page has an opaque white canvas over the translucent theme");
+    }
+
+    panel = document.createXULElement("panel");
+    panel.setAttribute("type", "arrow");
+    panel.setAttribute("noautohide", "true");
+    const body = document.createElement("div");
+    body.style.cssText = "width:420px;height:220px;background:white";
+    panel.append(body);
+    document.getElementById("mainPopupSet").append(panel);
+    const shown = BrowserTestUtils.waitForEvent(panel, "popupshown");
+    panel.openPopupAtScreen(Math.round(window.mozInnerScreenX + centre.x - 200),
+      Math.round(window.mozInnerScreenY + centre.y - 100), false);
+    await shown;
+    WhimsyEngineTabs.syncLayout(window);
+    const open = JSON.parse(spike().hostViewInfo(id));
+    Assert.equal(open.holes, host.holes, "A native popup does not unmask any Gecko backdrop");
+    Assert.greater(open.hitOnly, host.hitOnly, "The native popup still reserves its hit region");
+    // The readback includes only the main window, not the separate popup.
+    await expectColor(centre, [255, 255, 255], "The canvas under an open native popup remains white");
+    const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+    panel.hidePopup();
+    await hidden;
+    WhimsyEngineTabs.syncLayout(window);
+    await expectColor(centre, [255, 255, 255], "Closing a popup leaves no black rectangle");
+
+    for (const mode of ["dark", "explicit"]) {
+      svc().loadURL(id, gServer.url(`/paint/${mode}`));
+      await TestUtils.waitForCondition(() => WhimsyEngineTabs.stateOf(tab)?.title == `Paint ${mode}` &&
+        !WhimsyEngineTabs.stateOf(tab)?.loading, `The ${mode} canvas loaded`);
+      if (mode == "explicit") {
+        await expectColor(centre, [121, 201, 229], "The page's explicit background wins over the host fallback");
+      } else {
+        let actual;
+        await TestUtils.waitForCondition(() => {
+          actual = sample(centre);
+          return actual.a >= 254.5 && [actual.r, actual.g, actual.b].every(c => c <= 45);
+        }, "A dark color-scheme supplies an opaque dark canvas");
+        Assert.ok(actual.a >= 254.5, "The dark canvas is opaque");
+      }
+    }
+  } finally {
+    if (panel?.state == "open" || panel?.state == "showing") {
+      const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+      panel.hidePopup();
+      await hidden;
+    }
+    panel?.remove();
+    for (const [name, value, priority] of old) {
+      if (value) {
+        bg.style.setProperty(name, value, priority);
+      } else {
+        bg.style.removeProperty(name);
+      }
+    }
+    await removeTab(tab);
+  }
+});
+
+// chromium-keychain-name: ensureReady before CEF starts.
 add_task(async function test_engine_ready_before_cef_starts() {
   if (!requireChromium()) {
     return;

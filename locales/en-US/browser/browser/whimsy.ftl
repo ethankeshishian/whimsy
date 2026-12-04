@@ -9421,3 +9421,6 @@ whimsy-chromium-download-cancel = Cancel
 whimsy-chromium-downloading = Downloading Chromium… { $percent }%
 whimsy-chromium-download-failed = Chromium couldn’t be downloaded. Check your connection, then try again.
 whimsy-chromium-download-retry = Try Again
+
+# CEF cannot retry a failed start in the same browser process.
+whimsy-chromium-start-failed-toast = Chromium couldn’t start. It will be ready after Whimsy restarts.
