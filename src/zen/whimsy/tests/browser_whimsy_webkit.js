@@ -154,6 +154,11 @@ function startLocalTestServer() {
                 body = pageHtml("WebKit Test Page One", "First Page", "/page2");
               }
 
+              if (contentType.startsWith("text/html")) {
+                const requestUA = /\r\nuser-agent:\s*([^\r\n]+)/i.exec(requestData)?.[1] || "";
+                body = body.replace("</head>",
+                  `<script>window.__requestUserAgent=${JSON.stringify(requestUA).replaceAll("<", "\\u003c")};</script></head>`);
+              }
               const response =
                 `HTTP/1.1 ${status}\r\n` +
                 extraHeaders +
@@ -563,6 +568,16 @@ add_webkit_task(async function test_switch_tab_to_webkit_and_back_with_metadata_
   );
 
   const ua = await WhimsyWebKit.evaluateInTab(tab, "navigator.userAgent");
+  const native = JSON.parse(WhimsyWebKit.service.viewInfo(WhimsyWebKit.stateOf(tab).id));
+  const safariVersion = native.systemSafariVersion.split(".").slice(0, 2).join(".");
+  Assert.equal(native.applicationName, `Version/${safariVersion} Safari/605.1.15`,
+    "The configuration sent to WebKit follows the installed Safari version");
+  Assert.ok(/^Mozilla\/5\.0 \(Macintosh; Intel Mac OS X \d+_\d+(?:_\d+)?\) AppleWebKit\/\d+(?:\.\d+)+ \(KHTML, like Gecko\) Version\/\d+\.\d+ Safari\/\d+(?:\.\d+)+$/.test(ua),
+    `WebKit sends a well-formed desktop Safari UA (${ua})`);
+  Assert.ok(ua.endsWith(native.applicationName),
+    "The page sees the same Safari version that the configuration requested");
+  Assert.equal(await WhimsyWebKit.evaluateInTab(tab, "window.__requestUserAgent"), ua,
+    "WebKit sends the Safari UA in HTTP requests as well as navigator.userAgent");
   Assert.ok(
     ua.includes("AppleWebKit") && ua.includes("Version/") && ua.includes("Safari/"),
     `WKWebView carries Safari-style Version/x Safari/y user agent (${ua})`
@@ -988,6 +1003,13 @@ add_webkit_task(async function test_closed_overlays_leave_no_rectangle_on_the_pa
           [],
           `The open ${type || "plain"} panel takes its rectangle out of the page`
         );
+        // sampleWindowColor reads the main window, excluding native popup
+        // windows. Under an open panel, the engine page must still be white:
+        // a drawn exclusion would instead expose the tinted Gecko backdrop.
+        WhimsyWebKit.syncLayout(window);
+        const underneath = await settledSample(centre, "Page under an open native panel");
+        assertSameColour(underneath, before, 3,
+          "An open native panel leaves no coloured rectangle in the main window");
         const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
         panel.hidePopup();
         await hidden;
@@ -1322,6 +1344,46 @@ async function setTranslucentTheme(colour) {
     }
   };
 }
+
+add_webkit_task(async function test_webkit_live_view_uses_window_backing_scale() {
+  if (!requireWebKit()) {
+    return;
+  }
+  const tab = await openWebKitTab("/solid/ffffff", "Solid ffffff");
+  const service = WhimsyWebKit.service;
+  const { id } = WhimsyWebKit.stateOf(tab);
+  const m = WhimsyWebKit.measureBrowserRect(window, tab.linkedBrowser);
+  try {
+    // Exercise native resizing at fractional point dimensions, as well as
+    // the initial attach. A 1x view scaled up to Retina must fail these checks.
+    for (const [width, height] of [
+      [m.width, m.height],
+      [m.width - 73.25, m.height - 41.5],
+    ]) {
+      service.setFrame(id, m.x, m.y, width, height, m.radius, "[]");
+      const v = JSON.parse(service.viewInfo(id));
+      Assert.greater(v.windowScale, 0, "The view is attached to a real window");
+      Assert.equal(v.hostScale, v.windowScale, "The clipping host uses the window's backing scale");
+      Assert.equal(v.pageScale, v.windowScale, "WKWebView's own layer uses the window's backing scale");
+      Assert.equal(v.hostRasterized, false, "The live WebKit tree is never flattened into a low-resolution host bitmap");
+      Assert.equal(v.hostFocusRing, 1, "The clipping host has no AppKit focus ring; WebKit draws field focus");
+      Assert.ok(v.hasMask, "The shared Gecko paint mask is installed");
+      Assert.equal(v.maskScale, v.windowScale, "The standalone paint mask uses the same backing scale");
+      Assert.equal(v.pageWidth, v.hostWidth, "The live page fills the resized host width");
+      Assert.equal(v.pageHeight, v.hostHeight, "The live page fills the resized host height");
+      Assert.lessOrEqual(Math.abs(v.hostWidth - width), 0.01, "The native frame stays in points");
+      Assert.lessOrEqual(Math.abs(v.backingWidth - width * v.windowScale), 0.01,
+        "WebKit has backing pixels for the full Retina width");
+      Assert.lessOrEqual(Math.abs(v.backingHeight - height * v.windowScale), 0.01,
+        "WebKit has backing pixels for the full Retina height");
+    }
+  } finally {
+    WhimsyWebKit.syncLayout(window);
+  }
+  const dpr = Number(await WhimsyWebKit.evaluateInTab(tab, "window.devicePixelRatio"));
+  const v = JSON.parse(service.viewInfo(id));
+  Assert.equal(dpr, v.windowScale, "The page renders at the native display's pixel ratio");
+});
 
 add_webkit_task(async function test_webkit_page_is_not_dimmed() {
   if (!requireWebKit()) {

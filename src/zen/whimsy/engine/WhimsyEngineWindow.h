@@ -23,6 +23,12 @@ namespace whimsy {
 // The Gecko ChildView of a chrome window, or nil.
 NSView* ChildViewForWindow(mozIDOMWindowProxy* aWindow);
 
+// Only our clipping host is managed here. WKWebView and CEF own their
+// descendant layers and receive AppKit's backing-property notifications.
+void UpdateEngineHostScale(NSView* aHost);
+void EngineViewInfo(NSView* aHost, NSView* aPage, NSView* aChild,
+                    nsAString& aOut);
+
 // Reads back what the window server shows for a rect of aWindow (CSS pixels,
 // relative to the window's content) as JSON {r, g, b, a, min, max}.
 nsresult SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX, double aY,
@@ -35,9 +41,9 @@ struct EngineHole {
   CGFloat mRadius = 0;
   // Overlays Gecko draws and takes clicks for.
   std::vector<NSRect> mExclusions;
-  // Areas Gecko takes clicks for but doesn't draw over the page: a tab-modal
-  // prompt's overlay, which makes the whole page modal while the prompt's
-  // box (in mExclusions) is the only part drawn.
+  // Areas Gecko takes clicks for but doesn't draw over the page: native
+  // popup windows, or a tab-modal prompt's overlay, which makes the whole
+  // page modal while the prompt's box (in mExclusions) is the only part drawn.
   std::vector<NSRect> mHitOnly;
 };
 
