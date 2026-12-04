@@ -167,16 +167,10 @@ class nsZenLiveFoldersManager {
       if (event.type === "TabUngrouped") {
         const target = event.detail;
         target.removeAttribute("zen-live-folder-item-id");
-
-        const showSublabel = target.hasAttribute("zen-show-sublabel");
-        if (showSublabel) {
-          target.removeAttribute("zen-show-sublabel");
-
-          const label = target.querySelector(".zen-tab-sublabel");
-          this.window.document.l10n.setArgs(label, {
-            tabSubtitle: "zen-default-pinned",
-          });
-        }
+        target.removeAttribute("zen-live-folder-sublabel");
+        target.removeAttribute("zen-live-folder-url");
+        target.documentGlobal.gZenPinnedTabManager.onResetPinButtonMouseOut(target);
+        target.documentGlobal.gZenWindowSync?.syncTabSubtitle(target);
       }
 
       this.dismissedItems.add(itemId);
@@ -449,9 +443,10 @@ class nsZenLiveFoldersManager {
     }
 
     // itemid -> id:itemid
-    const itemIds = new Set(
-      items.map(item => this.#makeCompositeId(liveFolder.id, item.id))
+    const itemsById = new Map(
+      items.map(item => [this.#makeCompositeId(liveFolder.id, item.id), item])
     );
+    const itemIds = new Set(itemsById.keys());
 
     const outdatedTabs = [];
     const existingItemIds = new Set();
@@ -468,6 +463,16 @@ class nsZenLiveFoldersManager {
       }
 
       existingItemIds.add(itemId);
+      // Refresh canonical metadata even while away or asleep. This also
+      // repairs old saves whose visibility attribute lost the provider text.
+      const item = itemsById.get(itemId);
+      if (item.subtitle) {
+        tab.setAttribute("zen-live-folder-sublabel", item.subtitle);
+      } else {
+        tab.removeAttribute("zen-live-folder-sublabel");
+      }
+      tab.setAttribute("zen-live-folder-url", item.url);
+      this.window.gZenWindowSync.syncTabSubtitle(tab);
     }
 
     this.window.gBrowser.removeTabs(outdatedTabs, {
@@ -535,11 +540,9 @@ class nsZenLiveFoldersManager {
             this.#makeCompositeId(liveFolder.id, item.id)
           );
           if (item.subtitle) {
-            tab.setAttribute("zen-show-sublabel", item.subtitle);
-            const tabLabel = tab.querySelector(".zen-tab-sublabel");
-            this.window.document.l10n.setArgs(tabLabel, {
-              tabSubtitle: item.subtitle,
-            });
+            tab.setAttribute("zen-live-folder-sublabel", item.subtitle);
+            tab.setAttribute("zen-live-folder-url", item.url);
+            this.window.gZenPinnedTabManager._updatePinnedTabSublabel(tab);
           }
 
           return tab;
@@ -662,7 +665,8 @@ class nsZenLiveFoldersManager {
 
         tabsState.push({
           itemId,
-          label: tab.getAttribute("zen-show-sublabel"),
+          label: tab.getAttribute("zen-live-folder-sublabel"),
+          url: tab.getAttribute("zen-live-folder-url"),
         });
       }
 

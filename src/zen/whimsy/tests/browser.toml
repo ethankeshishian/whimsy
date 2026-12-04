@@ -1781,3 +1781,6 @@ support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]
 
 # W32 perf (P10, plan §4.8): resting on a link on an https page opens a speculative connection to its host, never a load; passing over, private windows, and the speculative-connect prefs leave it alone.
 ["browser_whimsy_warm.js"]
+
+# W33: pinned and live-folder subtitles across navigation, sleep, restore, and window sync.
+["browser_whimsy_pinned_sublabel.js"]

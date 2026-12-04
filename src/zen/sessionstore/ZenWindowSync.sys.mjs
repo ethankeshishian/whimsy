@@ -577,35 +577,43 @@ class nsZenWindowSync {
       );
       this.#syncItemPosition(aOriginalItem, aTargetItem, aWindow);
     }
-    if (aOriginalItem.hasAttribute("zen-live-folder-item-id")) {
-      this.#maybeSyncAttributeChange(
-        aOriginalItem,
-        aTargetItem,
-        "zen-live-folder-item-id"
-      );
-      this.#maybeSyncAttributeChange(
-        aOriginalItem,
-        aTargetItem,
-        "zen-show-sublabel"
-      );
+    if (gBrowser.isTab(aOriginalItem)) {
       this.#syncTabSubtitle(aWindow, aOriginalItem, aTargetItem);
-    } else if (aTargetItem.hasAttribute("zen-live-folder-item-id")) {
-      aTargetItem.removeAttribute("zen-live-folder-item-id");
-      if (aTargetItem.hasAttribute("zen-show-sublabel")) {
-        this.#syncTabSubtitle(aWindow, aOriginalItem, aTargetItem);
-        aTargetItem.removeAttribute("zen-show-sublabel");
-      }
     }
   }
 
+  // Whimsy hotfix: synchronize durable metadata and derived visibility, never
+  // the localized reset-button hover text. Inactive copies can be about:blank.
   #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem) {
-    const subLabel = aOriginalItem.getAttribute("zen-show-sublabel");
-    const targetLabel = aTargetItem.querySelector(".zen-tab-sublabel");
-    if (targetLabel) {
-      aWindow.document.l10n.setArgs(targetLabel, {
-        tabSubtitle: subLabel || "zen-default-pinned",
-      });
+    for (const attribute of [
+      "zen-live-folder-item-id",
+      "zen-live-folder-sublabel",
+      "zen-live-folder-url",
+      "zen-show-sublabel",
+    ]) {
+      this.#maybeSyncAttributeChange(aOriginalItem, aTargetItem, attribute);
     }
+    const location = aOriginalItem.hasAttribute("zen-show-sublabel")
+      ? aOriginalItem.getAttribute("zen-live-folder-url")
+      : "";
+    aWindow.gZenPinnedTabManager._updatePinnedTabSublabel(aTargetItem, location);
+  }
+
+  getTabSublabelLocation(tab) {
+    const source =
+      !tab._zenContentsVisible &&
+      this.#getActiveTabFromOtherWindows(tab.documentGlobal, tab.id);
+    return (source || tab).linkedBrowser?.currentURI?.spec;
+  }
+
+  syncTabSubtitle(tab, location = this.getTabSublabelLocation(tab)) {
+    tab.documentGlobal.gZenPinnedTabManager._updatePinnedTabSublabel(tab, location);
+    this.#runOnAllWindows(tab.documentGlobal, win => {
+      const target = this.getItemFromWindow(win, tab.id);
+      if (target) {
+        this.#syncTabSubtitle(win, tab, target);
+      }
+    });
   }
 
   /**

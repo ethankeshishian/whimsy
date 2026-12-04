@@ -589,3 +589,38 @@ supplied test-run.log.
 - Named Local plugins with its existing visible label for Settings search/breadcrumbs; recognized page/menu label forms in the test. Fixed old missing Preferences registrations in Look, Spaces, and Extensions, preserving int/string/bool types; added coverage of all nine affected switches.
 - VPN setup selects/owns its profile-2 tab, explicitly forces fake devices independent of loopback prefs, exposes capture/offer phases, and owns cleanup before workspace creation. The old log cannot identify the stalled content operation. Private-video decoder initialization and shutdown-hang attribution also remain unresolved; no speculative product patch or timeout increase.
 - Seven focused source checks, all seven changed JS syntax checks, TOML parsing, and diff whitespace pass. Precheck ran twice and reports only missing Zen strings in this engine-less worktree, BUILD: faster. Browser/consumer/visual validation is blocked by the missing mandated /tmp/w13/w24run.sh; requested an updated authorized runner. No mach/import/build/verify, commits, background jobs, or wait loops. RESULT.md contains evidence, source lines, ordered proof suites, all 92 direct Settings consumers, and explicit remaining work. Not verified green.
+
+## 2026-12-04 — W33 pinned and live-folder sublabels (uncommitted)
+
+- Root causes: the first away navigation kept zen-show-sublabel; provider text
+  was stored in that presentation attribute, so clearing it lost the label,
+  restoring it re-exposed text away from the item page, and window sync could
+  pair persistent visibility with default reset-button text. CSS :hover and
+  pending modifier listeners also outlived an interrupted hover during unload.
+- Added overlay HOTFIXES for ZenPinnedTabManager, ZenLiveFoldersManager,
+  ZenLiveFoldersUI, ZenWindowSync, and vertical-tabs.css. Canonical provider
+  text and item URL are saved independently; navigation, sleep, wake, restore,
+  provider refresh, and window sync derive visibility from the current page.
+  Explicit hover state and abortable key listeners are cleared on browser
+  replacement. Inactive window placeholders consult the window holding the
+  live page. No new UI, engine edits, or direct Zen edits.
+- Added and registered browser_whimsy_pinned_sublabel.js. It covers ordinary
+  pins and fake GitHub items, first and repeated navigation (including
+  pushState, fragments, and about:blank), direct discard and folder unload,
+  computed opacity before and after wake, interrupted hover, explicit reset,
+  saved provider metadata, SessionStore/UI restore inputs, legacy records,
+  provider refresh, and second-window restore, wake, reset, and navigation.
+- Static validation: node syntax checks pass for the regression and all four
+  affected JS modules; Python AST, browser.toml parsing/registration, exact
+  presence of all 16 sublabel HOTFIX replacements, and git diff --check pass.
+  Overlay apply and the final overlay check report 0 problems and 0 not applied.
+  No mach, build, import,
+  browser tests, or commits, per the owner. Browser behavior and full-process
+  restart remain for owner validation; the regression exercises the saved
+  SessionStore and live-folder UI restoration paths without restarting Gecko.
+- Relevant existing consumers include browser_whimsy_folder_tab_latest.js,
+  browser_whimsy_favicon_home.js, browser_whimsy_reopen_pinned.js,
+  browser_whimsy_live_folders_restart.js, browser_whimsy_live_folders_restore.js,
+  browser_whimsy_live_folders_reading.js, browser_whimsy_live_folders_resync.js,
+  browser_whimsy_zen_parity.js, browser_whimsy_secfix_spaces_sync.js, and
+  browser_whimsy_form_protection.js. All runtime/consumer runs are owner-only.
