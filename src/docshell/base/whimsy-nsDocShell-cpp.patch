@@ -12,7 +12,7 @@ diff --git a/docshell/base/nsDocShell.cpp b/docshell/base/nsDocShell.cpp
    }
  
    // On history navigation via Back/Forward buttons, don't execute
-@@ -11341,8 +11343,17 @@
+@@ -11341,8 +11343,16 @@
  nsresult nsDocShell::LoadHistoryEntry(const LoadingSessionHistoryInfo& aEntry,
                                        uint32_t aLoadType, bool aUserActivation,
                                        bool aNotifiedBeforeUnloadListeners,
