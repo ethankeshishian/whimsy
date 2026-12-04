@@ -12,3 +12,12 @@ diff --git a/docshell/base/nsDocShell.h b/docshell/base/nsDocShell.h
    };
  
    class InterfaceRequestorProxy : public nsIInterfaceRequestor {
+@@ -983,7 +987,7 @@
+   nsresult LoadHistoryEntry(
+       const mozilla::dom::LoadingSessionHistoryInfo& aEntry, uint32_t aLoadType,
+       bool aUserActivation, bool aNotifiedBeforeUnloadListeners,
+-      bool aIsResumingInterceptedNavigation);
++      bool aIsResumingInterceptedNavigation, bool aWhimsyWakeRevalidate);
+   MOZ_CAN_RUN_SCRIPT
+   nsresult LoadHistoryEntry(nsDocShellLoadState* aLoadState, uint32_t aLoadType,
+                             bool aLoadingCurrentEntry);
