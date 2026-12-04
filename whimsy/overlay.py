@@ -90,20 +90,20 @@ HOTFIXES = [
         "id": "pinned-sublabel-lifecycle",
         "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
         "why": "Reconcile sublabels and cancel transient hover state on sleep, restore, and close.",
-        "old": "    this.observer = new ZenPinnedTabsObserver();",
-        "new": '''    // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
-    for (const type of [
-      "TabBrowserDiscarded",
-      "TabBrowserInserted",
-      "SSTabRestoring",
-      "SSTabRestored",
-      "TabClose",
-    ]) {
-      gBrowser.tabContainer.addEventListener(type, event => {
-        this.onResetPinButtonMouseOut(event.target);
-      });
-    }
-    this.observer = new ZenPinnedTabsObserver();''',
+        "old": "      gBrowser.addTabsProgressListener(this);",
+        "new": '''      gBrowser.addTabsProgressListener(this);
+      // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
+      for (const type of [
+        "TabBrowserDiscarded",
+        "TabBrowserInserted",
+        "SSTabRestoring",
+        "SSTabRestored",
+        "TabClose",
+      ]) {
+        gBrowser.tabContainer.addEventListener(type, event => {
+          this.onResetPinButtonMouseOut(event.target);
+        });
+      }''',
     },
     {
         "id": "pinned-sublabel-hover-and-render",

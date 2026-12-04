@@ -72,18 +72,6 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
       "zen.pinned-tab-manager.debug",
       false
     );
-    // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
-    for (const type of [
-      "TabBrowserDiscarded",
-      "TabBrowserInserted",
-      "SSTabRestoring",
-      "SSTabRestored",
-      "TabClose",
-    ]) {
-      gBrowser.tabContainer.addEventListener(type, event => {
-        this.onResetPinButtonMouseOut(event.target);
-      });
-    }
     this.observer = new ZenPinnedTabsObserver();
     this._initClosePinnedTabShortcut();
     this._insertItemsIntoTabContextMenu();
@@ -94,6 +82,18 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
     gZenWorkspaces._resolvePinnedInitialized();
     gZenWorkspaces.promiseInitialized.then(() => {
       gBrowser.addTabsProgressListener(this);
+      // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
+      for (const type of [
+        "TabBrowserDiscarded",
+        "TabBrowserInserted",
+        "SSTabRestoring",
+        "SSTabRestored",
+        "TabClose",
+      ]) {
+        gBrowser.tabContainer.addEventListener(type, event => {
+          this.onResetPinButtonMouseOut(event.target);
+        });
+      }
       if (lazy.zenPinnedTabRestorePinnedTabsToPinnedUrl) {
         for (const tab of gZenWorkspaces.allStoredTabs) {
           try {
