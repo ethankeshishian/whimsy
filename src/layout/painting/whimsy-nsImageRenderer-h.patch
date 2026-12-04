@@ -1,0 +1,12 @@
+diff --git a/layout/painting/nsImageRenderer.h b/layout/painting/nsImageRenderer.h
+--- a/layout/painting/nsImageRenderer.h
++++ b/layout/painting/nsImageRenderer.h
+@@ -265,7 +265,7 @@
+                      const nsRect& aDirtyRect, const nsRect& aDest,
+                      const nsRect& aFill, const nsPoint& aAnchor,
+                      const nsSize& aRepeatSize, const mozilla::CSSIntRect& aSrc,
+-                     float aOpacity = 1.0);
++                     float aOpacity = 1.0, bool aIsBorderImage = false);
+ 
+   /**
+    * Builds WebRender DisplayItems for the image.

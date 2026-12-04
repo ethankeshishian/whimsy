@@ -1,0 +1,77 @@
+diff --git a/layout/painting/nsCSSRenderingGradients.cpp b/layout/painting/nsCSSRenderingGradients.cpp
+--- a/layout/painting/nsCSSRenderingGradients.cpp
++++ b/layout/painting/nsCSSRenderingGradients.cpp
+@@ -668,7 +668,7 @@
+ nsCSSGradientRenderer nsCSSGradientRenderer::Create(
+     nsPresContext* aPresContext, ComputedStyle* aComputedStyle,
+     const nsIFrame* aFrame, const StyleGradient& aGradient,
+-    const nsSize& aIntrinsicSize) {
++    const nsSize& aIntrinsicSize, whimsy::DarkColorRole aRole) {
+   auto srcSize = CSSSize::FromAppUnits(aIntrinsicSize);
+ 
+   // Compute "gradient line" start and end relative to the intrinsic size of
+@@ -706,6 +706,7 @@
+   nsCSSGradientRenderer renderer;
+   renderer.mPresContext = aPresContext;
+   renderer.mFrame = aFrame;
++  renderer.mColorRole = aRole;
+   renderer.mGradient = &aGradient;
+   renderer.mStops = std::move(stops);
+   renderer.mLineStart = {
+@@ -995,9 +996,9 @@
+           const nsTArray<ColorStop>& aStops,
+           const StyleColorInterpolationMethod& aStyleColorInterpolationMethod,
+           bool aExtend, nsTArray<gfx::GradientStop>& aResult,
+-          const nsIFrame* aFrame)
++          const nsIFrame* aFrame, whimsy::DarkColorRole aRole)
+           : ColorStopInterpolator(aStops, aStyleColorInterpolationMethod,
+-                                  aExtend, aFrame),
++                                  aExtend, aFrame, aRole),
+             mStops(aResult) {}
+       void CreateStop(float aPosition, gfx::DeviceColor aColor) {
+         mStops.AppendElement(gfx::GradientStop{aPosition, aColor});
+@@ -1010,12 +1011,13 @@
+     bool extend = !isRepeat && styleColorInterpolationMethod.hue ==
+                                    StyleHueInterpolationMethod::Longer;
+     GradientStopInterpolator interpolator(mStops, styleColorInterpolationMethod,
+-                                          extend, rawStops, mFrame);
++                                          extend, rawStops, mFrame, mColorRole);
+     interpolator.CreateStops();
+   } else {
+     rawStops.SetLength(mStops.Length());
+     for (uint32_t i = 0; i < mStops.Length(); i++) {
+-      rawStops[i].color = ToDeviceColor(mStops[i].mColor, mFrame);
++      rawStops[i].color = ToDeviceColor(whimsy::MapDarkStyleColor(
++          mStops[i].mColor.ToColor(nullptr), mFrame, mColorRole));
+       rawStops[i].color.a *= aOpacity;
+       rawStops[i].offset = stopScale * (mStops[i].mPosition - stopOrigin);
+     }
+@@ -1207,9 +1209,9 @@
+       const nsTArray<ColorStop>& aStops,
+       const StyleColorInterpolationMethod& aStyleColorInterpolationMethod,
+       float aOpacity, nsTArray<wr::GradientStop>& aResult, bool aExtend,
+-      const nsIFrame* aFrame)
++      const nsIFrame* aFrame, whimsy::DarkColorRole aRole)
+       : ColorStopInterpolator(aStops, aStyleColorInterpolationMethod, aExtend,
+-                              aFrame),
++                              aFrame, aRole),
+         mResult(aResult),
+         mOpacity(aOpacity),
+         mOutputStop(0) {}
+@@ -1289,12 +1291,14 @@
+                   styleColorInterpolationMethod.hue ==
+                       StyleHueInterpolationMethod::Longer;
+     WrColorStopInterpolator interpolator(mStops, styleColorInterpolationMethod,
+-                                         aOpacity, aStops, extend, mFrame);
++                                         aOpacity, aStops, extend, mFrame,
++                                         mColorRole);
+     interpolator.CreateStops();
+   } else {
+     aStops.SetLength(mStops.Length());
+     for (uint32_t i = 0; i < mStops.Length(); i++) {
+-      aStops[i].color = wr::ToColorF(ToDeviceColor(mStops[i].mColor, mFrame));
++      aStops[i].color = wr::ToColorF(ToDeviceColor(whimsy::MapDarkStyleColor(
++          mStops[i].mColor.ToColor(nullptr), mFrame, mColorRole)));
+       aStops[i].color.a *= aOpacity;
+       aStops[i].offset = (float)mStops[i].mPosition;
+     }
