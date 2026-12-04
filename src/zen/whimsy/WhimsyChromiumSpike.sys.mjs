@@ -279,7 +279,7 @@ export const WhimsyChromiumSpike = {
     });
   },
 
-  async switchTab(tab, engine, { url = null, waitForLoad = true, postData = null, keepOverride = false } = {}) {
+  async switchTab(tab, engine, { url = null, waitForLoad = true, postData = null, keepOverride = false, notifyStartFailure = true } = {}) {
     const win = tab?.ownerDocument?.defaultView;
     if (!win || win.closed) {
       return false;
@@ -296,7 +296,7 @@ export const WhimsyChromiumSpike = {
       }
       // W33: after a failed start this session (a site rule still offers
       // the installed engine), don't ask about the VPN for nothing.
-      if (!state && !lazy.WhimsyChromiumPrompts._canStart()) {
+      if (!state && !lazy.WhimsyChromiumPrompts._canStart(notifyStartFailure ? tab : null)) {
         return false;
       }
       // W32 Chromium UI (V1): ask before the page skips the VPN.
@@ -322,7 +322,7 @@ export const WhimsyChromiumSpike = {
         // W32 Chromium UI: the engine downloads on first use (Firefox's
         // prompt asks first), and ensureReady shares the keychain item
         // before anything starts CEF, so CEF never makes its own.
-        if (!(await lazy.WhimsyChromiumPrompts.ensureEngine(tab))) {
+        if (!(await lazy.WhimsyChromiumPrompts.ensureEngine(tab, { notifyStartFailure }))) {
           return false;
         }
         this._installed = null;
@@ -520,7 +520,11 @@ export const WhimsyChromiumSpike = {
       WebKit.isSiteIn(host, tab.userContextId || 0, "chromium")
     ) {
       tab._whimsyChromiumOpening = true;
-      this.switchTab(tab, "chromium", { url: location.spec, waitForLoad: false })
+      this.switchTab(tab, "chromium", {
+        url: location.spec,
+        waitForLoad: false,
+        notifyStartFailure: false,
+      })
         .catch(e => console.error("WhimsyChromium: site rule", e))
         .finally(() => {
           tab._whimsyChromiumOpening = false;
