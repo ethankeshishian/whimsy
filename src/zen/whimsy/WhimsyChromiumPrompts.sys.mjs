@@ -520,11 +520,14 @@ export const WhimsyChromiumPrompts = {
   // keychain item is shared (so CEF never makes a second one). W33: a
   // damaged engine is replaced by the same download (install() replaces an
   // engine whose files fail their check).
-  async ensureEngine(tab) {
+  async ensureEngine(tab, { notifyStartFailure = true } = {}) {
     const engine = lazy.WhimsyChromiumEngine;
     let result = await engine.ensureReady();
+    if (!this._canStart(notifyStartFailure ? tab : null)) {
+      return false;
+    }
     if (result.ok) {
-      return this._canStart();
+      return true;
     }
     if (result.reason != "not-installed" && result.reason != "damaged") {
       console.error(`WhimsyChromiumPrompts: Chromium can't start (${result.reason})`, result.error ?? "");
@@ -548,8 +551,11 @@ export const WhimsyChromiumPrompts = {
       }
       if (installed) {
         result = await engine.ensureReady();
+        if (!this._canStart(notifyStartFailure ? tab : null)) {
+          return false;
+        }
         if (result.ok) {
-          return this._canStart();
+          return true;
         }
       }
       if (!(await this._confirm(tab, "whimsy-chromium-download-failed", "whimsy-chromium-download-retry", null))) {
@@ -562,13 +568,19 @@ export const WhimsyChromiumPrompts = {
   // once refused the quarantined framework). ensureReady has verified the
   // engine and cleared its quarantine by now, so it starts on the next
   // launch; until then nothing switches and no site rule is added.
-  _canStart() {
+  // Pass the requesting tab only for a user's pick. Automatic site rules
+  // and session restoration check silently, so startup never shows it.
+  _canStart(tab = null) {
     let state = "";
     try {
       state = lazy.WhimsyChromiumSpike.spike?.state ?? "";
     } catch {}
     if (state == "failed") {
       console.error("WhimsyChromiumPrompts: Chromium failed to start in this session; it starts after a restart");
+      tab?.documentGlobal?.gZenUIManager?.toasts?.open(
+        "whimsy-chromium-start-failed-toast",
+        { closable: false }
+      );
       return false;
     }
     return true;
