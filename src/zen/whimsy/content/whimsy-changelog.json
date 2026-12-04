@@ -1,6 +1,14 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1735",
+      "date": "2026-12-03",
+      "title": "Sleeping tabs wake up to date",
+      "fixed": [
+        "A sleeping tab shows the latest version of its page when you open it, not an old saved copy, like a pull request that has since been marked ready. Its scroll position and history are kept."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1729",
       "date": "2026-12-02",
       "title": "Logos and icons on dark pages",
