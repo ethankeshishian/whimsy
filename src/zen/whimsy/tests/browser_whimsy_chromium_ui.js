@@ -393,8 +393,33 @@ add_task(async function test_failed_start_pick_shows_toast() {
         );
         Assert.ok(chromium?.checkVisibility(), "Chromium is offered and visible after a failed start");
         const expected = notices + 1;
+        // DIAG (temporary)
+        const realCanStart = WhimsyChromiumPrompts._canStart;
+        const realSet = WhimsyWebKit.setTabEngine;
+        WhimsyChromiumPrompts._canStart = function (t = null) {
+          info(`DIAG _canStart tab=${!!t} same=${t == tab} stack=${new Error().stack.split("\n").slice(1, 6).join(" | ")}`);
+          return realCanStart.call(this, t);
+        };
+        WhimsyWebKit.setTabEngine = function (t, e, o) {
+          info(`DIAG setTabEngine ${e} same=${t == tab} offered=${WhimsyWebKit.chromiumOfferedForTab(t)} installed=${WhimsyChromiumSpike._installed}`);
+          return realSet.call(this, t, e, o);
+        };
+        const onClick = ev => info(`DIAG ${ev.type} target=${ev.target.localName}#${ev.target.id}.${ev.target.className} value=${ev.target.closest?.("[data-value]")?.dataset.value} x=${ev.clientX} y=${ev.clientY}`);
+        window.addEventListener("click", onClick, true);
+        window.addEventListener("mousedown", onClick, true);
+        const r = chromium.getBoundingClientRect();
+        info(`DIAG before click connected=${chromium.isConnected} rect=${r.x},${r.y},${r.width},${r.height} panel=${panel.state} installed=${WhimsyChromiumSpike._installed}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
-        await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
+        info(`DIAG after click connected=${chromium.isConnected} panel=${panel.state}`);
+        try {
+          await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
+        } finally {
+          info(`DIAG end connected=${chromium.isConnected} panel=${panel.state} notices=${notices} installed=${WhimsyChromiumSpike._installed}`);
+          WhimsyChromiumPrompts._canStart = realCanStart;
+          WhimsyWebKit.setTabEngine = realSet;
+          window.removeEventListener("click", onClick, true);
+          window.removeEventListener("mousedown", onClick, true);
+        }
         await assertToast(expected);
         await TestUtils.waitForCondition(
           () => panel.querySelector('#whimsy-extensions-panel-engine-seg [data-value="firefox"]')?.getAttribute("aria-checked") == "true",
