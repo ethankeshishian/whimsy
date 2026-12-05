@@ -615,3 +615,54 @@ supplied test-run.log.
 - Added browser_whimsy_dark_pages_keepdark.js and its registered HTML fixture. Drawn-pixel assertions cover a black banner, a floating dark-grey menu, light text on both, the white body becoming dark with light text, dark navy/currentColor surfaces, sRGB/Oklab gradients, foreground borders/border gradients, contrast, and exact restoration when adaptation is off. Updated the existing contrast test's obsolete expectation that dark navigation turns light.
 - Validation: all 11 patches pass strict git apply --check using the shared engine's HEAD plus Zen patches in temporary preimages; all nine new patches also pass directly in ~/Repos/whimsy/engine. The two extended patches already exist in that imported engine, so their complete replacement patches were checked against reconstructed preimages. Correct hunk counts, JavaScript syntax, browser.toml parsing, and diff whitespace checks pass. The engine was never modified.
 - No mach, imports, builds, tests, or commits were run, as instructed. C++ compilation and drawn-pixel behavior remain for the owner's harness. The CSS mapper shares Zen's inversion flag, so manually enabled Smart Invert also receives the role-aware CSS rule; image consumers keep their existing mapping.
+## 2026-12-04 — W33 pinned and live-folder sublabels (uncommitted)
+
+- Root causes: the first away navigation kept zen-show-sublabel; provider text
+  was stored in that presentation attribute, so clearing it lost the label,
+  restoring it re-exposed text away from the item page, and window sync could
+  pair persistent visibility with default reset-button text. CSS :hover and
+  pending modifier listeners also outlived an interrupted hover during unload.
+- Added overlay HOTFIXES for ZenPinnedTabManager, ZenLiveFoldersManager,
+  ZenLiveFoldersUI, ZenWindowSync, and vertical-tabs.css. Canonical provider
+  text and item URL are saved independently; navigation, sleep, wake, restore,
+  provider refresh, and window sync derive visibility from the current page.
+  Explicit hover state and abortable key listeners are cleared on browser
+  replacement. Inactive window placeholders consult the window holding the
+  live page. No new UI, engine edits, or direct Zen edits.
+- Added and registered browser_whimsy_pinned_sublabel.js. It covers ordinary
+  pins and fake GitHub items, first and repeated navigation (including
+  pushState, fragments, and about:blank), direct discard and folder unload,
+  computed opacity before and after wake, interrupted hover, explicit reset,
+  saved provider metadata, SessionStore/UI restore inputs, legacy records,
+  provider refresh, and second-window restore, wake, reset, and navigation.
+- Static validation: node syntax checks pass for the regression and all four
+  affected JS modules; Python AST, browser.toml parsing/registration, exact
+  presence of all 16 sublabel HOTFIX replacements, and git diff --check pass.
+  Overlay apply and the final overlay check report 0 problems and 0 not applied.
+  No mach, build, import,
+  browser tests, or commits, per the owner. Browser behavior and full-process
+  restart remain for owner validation; the regression exercises the saved
+  SessionStore and live-folder UI restoration paths without restarting Gecko.
+- Relevant existing consumers include browser_whimsy_folder_tab_latest.js,
+  browser_whimsy_favicon_home.js, browser_whimsy_reopen_pinned.js,
+  browser_whimsy_live_folders_restart.js, browser_whimsy_live_folders_restore.js,
+  browser_whimsy_live_folders_reading.js, browser_whimsy_live_folders_resync.js,
+  browser_whimsy_zen_parity.js, browser_whimsy_secfix_spaces_sync.js, and
+  browser_whimsy_form_protection.js. All runtime/consumer runs are owner-only.
+
+## 2026-12-04 — W33 pinned-sublabel restore timeout follow-up (uncommitted)
+
+- The 106 passing assertions in the owner's lane log place the timeout at
+  the test's SSTabRestoring wait after SessionStore.setTabState on the already
+  discarded live item. SessionStore's restoreTab branch for a disconnected
+  browser updates its lazy history synchronously, without sending restore
+  history; SSTabRestoring is emitted by restoreHistoryComplete only after
+  insertion. The test waited before selecting the tab, so wake never ran.
+- Replaced that impossible event wait with assertions that the browser stays
+  disconnected and pending, and exposes the saved away URL. Provider metadata
+  still restores before wake, and all second-window, visibility, reset, and
+  canonical-text checks remain. Added info milestones around restore, wake,
+  flush, second-window startup, and reset for owner-run diagnostics.
+- Changed only the Whimsy regression and this log. No product or overlay
+  changes, direct Zen or engine edits, builds, tests, or commits. Runtime
+  validation remains with the owner.
