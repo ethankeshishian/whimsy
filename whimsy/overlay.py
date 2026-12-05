@@ -87,6 +87,37 @@ HOOKS = [
 
 HOTFIXES = [
     {
+        "id": "bang-search-mode-heuristic",
+        "file": "src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch",
+        "why": "Bang site mode has no search engine name, but its local keyword heuristic must survive the local-mode filter, including the empty query after Tab.",
+        "old": '''@@ -914,6 +914,7 @@ export class Query {
+     if (
+       result.heuristic &&
+       this.context.searchMode &&
++      !(this.context.searchMode.source === lazy.UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS && result.payload?.zenAction) &&
+       (!this.context.trimmedSearchString ||
+         (!this.context.searchMode.engineName && !result.autofill))
+     ) {
+@@ -1060,6 +1061,7 @@ function updateSourcesIfEmpty(context) {''',
+        "new": '''@@ -914,6 +914,8 @@ export class Query {
+     if (
+       result.heuristic &&
+       this.context.searchMode &&
++      !(this.context.searchMode.source === lazy.UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS && result.payload?.zenAction) &&
++      !(this.context.searchMode.whimsyBang && provider.name === "WhimsyBangs") &&
+       (!this.context.trimmedSearchString ||
+         (!this.context.searchMode.engineName && !result.autofill))
+     ) {
+@@ -1060,6 +1062,7 @@ function updateSourcesIfEmpty(context) {''',
+    },
+    {
+        "id": "bang-search-mode-patch-offset",
+        "file": "src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch",
+        "why": "Keep the later hunk's output offset aligned with the bang heuristic exception.",
+        "old": "@@ -1119,6 +1121,14 @@ function updateSourcesIfEmpty(context) {",
+        "new": "@@ -1119,6 +1122,14 @@ function updateSourcesIfEmpty(context) {",
+    },
+    {
         "id": "pinned-sublabel-lifecycle",
         "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
         "why": "Reconcile sublabels and cancel transient hover state on sleep, restore, and close.",

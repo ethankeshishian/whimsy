@@ -710,3 +710,29 @@ supplied test-run.log.
   Inspect the new file's `w33-bang-tab-hint-{light,dark}.png` and
   `w33-bang-tab-mode-{light,dark}.png` exports with WHIMSY_SHOTS. Runtime
   behavior and default-width light/dark appearance are not yet verified.
+
+## 2026-12-05 — W33 tabhint: preserve site-mode bang results
+
+- Compared `d92f7283^1..d92f7283`: no urlbar/provider, pref, or shared
+  test-head changes. The merged pinned-sublabel and engine-paint changes do
+  not introduce the missing-row filter; the earlier green result cannot be
+  attributed to a source difference in those paths.
+- Read the lines before both failures in the owner's `20261205-154544`
+  `test-p1.log`: navigation rows, Tab handling, native chip and placeholder
+  all pass. Only queries inside the new bang search mode lose their rows.
+  `Query.add()` treats any mode without `engineName` as local and drops its
+  non-autofill heuristic (also on empty input). WhimsyBangs is the highest
+  priority provider, so nothing remains. Ordinary `!bang` queries have no
+  search mode and bypass that filter, explaining the existing bangs pass.
+- Fixed the product through `overlay.py` HOTFIXES applied to Zen's provider
+  patch: only WhimsyBangs results in a bang mode bypass this filter. Other
+  local modes and providers keep their existing behavior. No engine or Zen
+  original was hand-edited. The exception also keeps the initial home-page
+  row after Tab, avoiding an empty view and a deferred close/revert.
+- Strengthened the existing browser regression to require that initial
+  heuristic row in normal/private windows and the typed-query heuristic.
+  No builds, mach, imports, or tests run, per owner instruction. Validation
+  is limited to syntax, patch applicability, and whitespace review.
+- Commit blocked by workspace permissions: explicit-path `git add` cannot
+  create the linked worktree's index lock under the main repository's
+  `.git/worktrees/w33-tabhint/`. The four changed files remain unstaged.

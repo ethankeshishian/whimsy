@@ -87,6 +87,10 @@ async function enterSite(win = window) {
   is(bar.value, "", "The partial site name is cleared");
   is(win.gBrowser.selectedBrowser.currentURI.spec, before, "Tab does not navigate");
   is(bar.view.panel.querySelectorAll(HINT).length, 0, "Search mode has no Tab hint");
+  const { result } = await UrlbarTestUtils.getDetailsOfResultAt(win, 0);
+  is(result.providerName, "WhimsyBangs", "Empty site mode keeps the bang navigation row");
+  ok(result.heuristic, "The site row remains the Enter destination in search mode");
+  is(UrlbarTestUtils.getResultCount(win), 1, "Only the selected site's row appears after Tab");
 }
 
 add_task(async function catalog_and_exact_hosts() {
@@ -120,6 +124,7 @@ add_task(async function first_row_copy_and_search_mode() {
   await UrlbarTestUtils.promiseAutocompleteResultPopup({ window, value: "red & 雪 !gh" });
   const { result } = await UrlbarTestUtils.getDetailsOfResultAt(window, 0);
   is(result.providerName, "WhimsyBangs", "The existing local bang provider owns the search");
+  ok(result.heuristic, "The site query retains its heuristic through provider filtering");
   is(result.payload.url, "https://www.youtube.com/results?search_query=red%20%26%20%E9%9B%AA%20!gh", "Query is encoded as site-search data, including bang-like text");
   is(UrlbarTestUtils.getResultCount(window), 1, "No default-engine search competes");
   await closeBar(window);
