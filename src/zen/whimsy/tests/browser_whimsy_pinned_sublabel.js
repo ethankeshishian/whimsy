@@ -293,28 +293,39 @@ add_task(async function provider_refresh_restore_and_second_window_keep_only_can
     for (const name of ["zen-show-sublabel", "zen-live-folder-sublabel", "zen-live-folder-url"]) {
       tab.removeAttribute(name);
     }
-    const restoring = BrowserTestUtils.waitForEvent(tab, "SSTabRestoring");
+    info("Restoring the saved away history into the sleeping live item");
     SessionStore.setTabState(tab, saved);
-    await restoring;
+    // A discarded browser is disconnected. setTabState updates its lazy
+    // history synchronously; SSTabRestoring only fires after insertion on
+    // wake. Waiting for that event here would prevent us from ever waking it.
+    ok(!tab.linkedBrowser.isConnected, "Session restore keeps the sleeping browser lazy");
+    ok(tab.hasAttribute("pending"), "Session restore keeps the live item pending");
+    is(tab.linkedBrowser.currentURI.spec, away, "Session restore installs the saved away URL before wake");
+    info("Restoring canonical provider metadata before waking the live item");
     gZenLiveFoldersUI.init();
     await TestUtils.waitForCondition(() => tab.getAttribute("zen-live-folder-sublabel") === "bob", "The restore UI reads the saved provider text");
     await assertHidden(tab, "Session restore does not show the saved provider subtitle away");
+    info("Waking the live item after session and provider metadata restore");
     await wake(tab, away);
     await assertHidden(tab, "Wake after session restore");
 
+    info("Flushing the restored live item before opening the second window");
     await TabStateFlusher.flush(tab.linkedBrowser);
     const win = await BrowserTestUtils.openNewBrowserWindow();
     windows.push(win);
+    info("Waiting for the second window's workspace and live item");
     await win.gZenWorkspaces.promiseInitialized;
     await TestUtils.waitForCondition(() => win.document.getElementById(tab.id), "The second window restores the live item");
     const copy = win.document.getElementById(tab.id);
     await TestUtils.waitForCondition(() => copy.getAttribute("zen-live-folder-sublabel") === "bob", "Window sync carries canonical provider metadata");
     await assertHidden(copy, "Second-window restore while away");
+    info("Focusing the second window and waking its live item");
     await SimpleTest.promiseFocus(win);
     await wake(copy, away);
     await assertHidden(copy, "Second-window wake while away");
     await assertHidden(tab, "Original window after the page moves to the second window");
 
+    info("Resetting the second-window item to its canonical provider page");
     const loaded = BrowserTestUtils.browserLoaded(copy.linkedBrowser, false, home);
     win.gZenPinnedTabManager.resetPinnedTab(copy);
     await loaded;

@@ -641,3 +641,20 @@ supplied test-run.log.
   browser_whimsy_live_folders_reading.js, browser_whimsy_live_folders_resync.js,
   browser_whimsy_zen_parity.js, browser_whimsy_secfix_spaces_sync.js, and
   browser_whimsy_form_protection.js. All runtime/consumer runs are owner-only.
+
+## 2026-12-04 — W33 pinned-sublabel restore timeout follow-up (uncommitted)
+
+- The 106 passing assertions in the owner's lane log place the timeout at
+  the test's SSTabRestoring wait after SessionStore.setTabState on the already
+  discarded live item. SessionStore's restoreTab branch for a disconnected
+  browser updates its lazy history synchronously, without sending restore
+  history; SSTabRestoring is emitted by restoreHistoryComplete only after
+  insertion. The test waited before selecting the tab, so wake never ran.
+- Replaced that impossible event wait with assertions that the browser stays
+  disconnected and pending, and exposes the saved away URL. Provider metadata
+  still restores before wake, and all second-window, visibility, reset, and
+  canonical-text checks remain. Added info milestones around restore, wake,
+  flush, second-window startup, and reset for owner-run diagnostics.
+- Changed only the Whimsy regression and this log. No product or overlay
+  changes, direct Zen or engine edits, builds, tests, or commits. Runtime
+  validation remains with the owner.
