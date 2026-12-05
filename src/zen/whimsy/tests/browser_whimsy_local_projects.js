@@ -358,6 +358,33 @@ add_task(async function test_approved_ui_copy_logs_clipboard_and_boundaries() {
   await BrowserTestUtils.switchTab(gBrowser, tab);
   await loaded;
   const stack = tab.linkedBrowser.closest(".browserStack");
+  // DIAG-TEMP
+  const diag = async (label, ctx) => {
+    const g = ctx.currentWindowGlobal;
+    info(`DIAG ${label} ctx=${ctx.id} uri=${g?.documentURI?.spec} inner=${g?.innerWindowId} pid=${g?.osPid} content=${g?.documentPrincipal?.isContentPrincipal}`);
+    try {
+      info(`DIAG ${label} actor=` + JSON.stringify(await g.getActor("WhimsyLocalProjectErrors").sendQuery("WhimsyLocalProjectErrors:Read")));
+    } catch (e) {
+      info(`DIAG ${label} actor threw ${e}`);
+    }
+    try {
+      info(`DIAG ${label} spawn=` + JSON.stringify(await SpecialPowers.spawn(ctx, [], () => {
+        const s = Cc["@mozilla.org/consoleAPI-storage;1"].getService(Ci.nsIConsoleAPIStorage);
+        return {
+          inner: content.windowGlobalChild.innerWindowId,
+          all: s.getEvents().map(e => [e.innerID, e.level, e.filename, String(e.arguments?.[0]).slice(0, 80)]),
+          html: content.document.documentElement.outerHTML.slice(0, 300),
+          cs: content.document.characterSet,
+        };
+      })));
+    } catch (e) {
+      info(`DIAG ${label} spawn threw ${e}`);
+    }
+    for (const child of ctx.children) {
+      await diag(label, child);
+    }
+  };
+  await diag("first-load", tab.linkedBrowser.browsingContext);
   is(tab.label, `api · :${port}`, "The sidebar uses the approved running copy");
   is(tab.getAttribute("whimsy-local-project-status"), "running", "The row has the green running dot");
   ok(!stack.querySelector(".whimsy-local-project-log"), "No drawer for an externally launched process");
@@ -416,6 +443,7 @@ add_task(async function test_approved_ui_copy_logs_clipboard_and_boundaries() {
   otherTab = await BrowserTestUtils.openNewForegroundTab(gBrowser, url);
   await SpecialPowers.spawn(otherTab.linkedBrowser, [], () => content.console.error("unrelated tab error"));
   await BrowserTestUtils.switchTab(gBrowser, tab);
+  await diag("pre-copy", tab.linkedBrowser.browsingContext);
   const copied = await SimpleTest.promiseClipboardChange(
     text => text.includes("only this project’s console error") && text.includes("embedded frame error") && text.includes("stderr failure"),
     () => clickProjectButton(drawer, "copy-errors")
