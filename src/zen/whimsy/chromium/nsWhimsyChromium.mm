@@ -3537,6 +3537,53 @@ static NSUInteger BlendedLayers(CALayer* aLayer) {
   return n;
 }
 
+// The remote layers that show the GPU process's frames, and each layer's
+// fill, for tests: the window readback cannot see remote content.
+static void DescribeLayers(CALayer* aLayer, CALayer* aHost, NSUInteger aDepth,
+                           NSMutableArray* aOut, NSUInteger* aLive) {
+  bool remote = [aLayer isKindOfClass:NSClassFromString(@"CALayerHost")];
+  uint32_t context = 0;
+  if (remote) {
+    @try {
+      context = [[aLayer valueForKey:@"contextId"] unsignedIntValue];
+    } @catch (NSException*) {
+    }
+  }
+  CGRect inHost = [aLayer convertRect:aLayer.bounds toLayer:aHost];
+  NSString* fill = @"-";
+  if (aLayer.backgroundColor) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGColorRef srgb = CGColorCreateCopyByMatchingToColorSpace(
+        space, kCGRenderingIntentDefault, aLayer.backgroundColor, nullptr);
+    CGColorSpaceRelease(space);
+    const CGFloat* c = srgb ? CGColorGetComponents(srgb) : nullptr;
+    if (c && CGColorGetNumberOfComponents(srgb) >= 4) {
+      fill = [NSString stringWithFormat:@"%d,%d,%d,%.2f", (int)lround(c[0] * 255),
+                                        (int)lround(c[1] * 255),
+                                        (int)lround(c[2] * 255), c[3]];
+    }
+    if (srgb) {
+      CGColorRelease(srgb);
+    }
+  }
+  [aOut addObject:[NSString stringWithFormat:@"%*s%@ fill=%@ hidden=%d opacity=%.2f frame=%@%@",
+                                              (int)(aDepth * 2), "",
+                                              NSStringFromClass([aLayer class]), fill,
+                                              aLayer.hidden, aLayer.opacity,
+                                              NSStringFromRect(NSRectFromCGRect(inHost)),
+                                              remote ? [NSString stringWithFormat:@" context=%u", context] : @""]];
+  // A CALayerHost has no size of its own; its content is sized remotely.
+  if (remote && context && !aLayer.hidden && aLayer.opacity > 0.99) {
+    (*aLive)++;
+  }
+  if (aLayer.hidden || aLayer.opacity < 0.01) {
+    return;  // Nothing below a hidden layer reaches the screen.
+  }
+  for (CALayer* sub in aLayer.sublayers) {
+    DescribeLayers(sub, aHost, aDepth + 1, aOut, aLive);
+  }
+}
+
 void AdoptCrAppProtocols(const char* aWhen) {
   Class cls = [NSApp class];
   if (!cls) {
@@ -5944,6 +5991,9 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
   cef_browser_host_t* host = HostOf(entry);
   NSView* handle = host ? (NSView*)host->get_window_handle(host) : nil;
   Rel(host);
+  NSMutableArray* layers = [NSMutableArray array];
+  NSUInteger liveRemote = 0;
+  DescribeLayers(entry->mHost.layer, entry->mHost.layer, 0, layers, &liveRemote);
   AssignNS(aOut, ToJSON(@{
              @"frame" : NSStringFromRect([entry->mHost frame]),
              @"backgroundColor" : @(entry->mBackgroundColor),
@@ -5965,6 +6015,8 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
              @"holes" : @(entry->mExclusionsInChild.size()),
              @"hitOnly" : @(entry->mHitOnlyInChild.size()),
              @"blendedLayers" : @(BlendedLayers(entry->mHost.layer)),
+             @"layers" : layers,
+             @"liveRemoteLayers" : @(liveRemote),
              @"webContentsVibrancy" :
                  @([[[handle subviews] firstObject] allowsVibrancy]),
            }));

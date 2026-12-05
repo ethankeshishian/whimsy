@@ -490,16 +490,25 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
       if (!matches(actual, rgb)) {
         const vi = JSON.parse(svc().viewInfo(id));
         page = ` (window occlusion ${vi.windowOcclusion}, page ${await evalIn(tab,
-          "document.visibilityState + ' ' + document.readyState + ' ' + innerWidth + 'x' + innerHeight")})`;
+          "document.visibilityState + ' ' + document.readyState + ' ' + innerWidth + 'x' + innerHeight")}, ` +
+          `layers ${JSON.stringify(JSON.parse(spike().hostViewInfo(id)).layers)})`;
       }
       Assert.ok(matches(actual, rgb), `${message}: wanted ${JSON.stringify(rgb)}, last sample ${JSON.stringify(actual)}${page}`);
     };
     Assert.equal(host.webContentsVibrancy, false, "Chromium's web contents view opts out of AppKit vibrancy");
     Assert.equal(host.blendedLayers, 0, "No layer under the host blends the page with what is below it");
     // Page content, not just a canvas: a white host with missing or blended
-    // frames passes every white check below but fails this one.
-    await expectColor({ x: m.x + 80, y: m.y + 80, width: 20, height: 20 }, [200, 40, 60],
-      "The light page's coloured block is drawn");
+    // frames passes every white check below but fails these. The window
+    // readback only sees layers in this process (the canvas Chromium fills
+    // here), not the GPU process's remote layer that draws the coloured
+    // block, so the block is proven by that layer being attached and live.
+    await TestUtils.waitForCondition(() => JSON.parse(spike().hostViewInfo(id)).liveRemoteLayers > 0,
+      "Chromium attaches its GPU frames under the host");
+    const live = JSON.parse(spike().hostViewInfo(id));
+    Assert.equal(live.liveRemoteLayers, 1,
+      `Exactly one live remote layer shows the page: ${JSON.stringify(live.layers)}`);
+    Assert.equal(await evalIn(tab, "getComputedStyle(document.elementFromPoint(100, 100)).backgroundColor"),
+      "rgb(200, 40, 60)", "The light page's coloured block is laid out where the host shows it");
     // Centre, upper edge, and lower edge catch a misplaced hole, transparent
     // canvas, or a coloured square over the page, without querying page CSS.
     for (const y of [m.y + m.height / 4, centre.y, m.y + m.height - 30]) {
@@ -537,11 +546,17 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
         await expectColor(centre, [121, 201, 229], "The page's explicit background wins over the host fallback");
       } else {
         let actual;
-        await TestUtils.waitForCondition(() => {
-          actual = sample(centre);
-          return actual.a >= 254.5 && [actual.r, actual.g, actual.b].every(c => c <= 45);
-        }, "A dark color-scheme supplies an opaque dark canvas");
-        Assert.ok(actual.a >= 254.5, "The dark canvas is opaque");
+        const dark = () => actual.a >= 254.5 && [actual.r, actual.g, actual.b].every(c => c <= 45);
+        try {
+          await TestUtils.waitForCondition(() => {
+            actual = sample(centre);
+            return dark();
+          }, "A dark color-scheme supplies an opaque dark canvas");
+        } catch (e) {
+          // Report the sample and Chromium's layers, not just "timed out".
+        }
+        Assert.ok(dark(), `A dark color-scheme supplies an opaque dark canvas: last sample ` +
+          `${JSON.stringify(actual)}, layers ${JSON.stringify(JSON.parse(spike().hostViewInfo(id)).layers)}`);
       }
     }
   } finally {
