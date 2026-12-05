@@ -411,7 +411,20 @@ add_task(async function test_failed_start_pick_shows_toast() {
         );
         Assert.ok(chromium?.checkVisibility(), "Chromium is offered and visible after a failed start");
         const expected = notices + 1;
+        // DIAG (temporary)
+        const d = e => { const r = e?.getBoundingClientRect(); return r ? `${e.localName}#${e.id}[${e.dataset?.value ?? ""}]@${r.x},${r.y},${r.width}x${r.height}` : "none"; };
+        const onEv = ev => info(`DIAG ${ev.type} target=${d(ev.target)} orig=${d(ev.originalTarget)} panel=${panel.state} defPrev=${ev.defaultPrevented}`);
+        for (const t of ["mousedown", "mouseup", "click", "command", "popuphiding", "popupshowing"]) { window.addEventListener(t, onEv, true); }
+        const origSet = WhimsyWebKit.setTabEngine;
+        WhimsyWebKit.setTabEngine = function (...a) { info(`DIAG setTabEngine ${a[1]} sameTab=${a[0] == gBrowser.selectedTab}`); const r = origSet.apply(this, a); Promise.resolve(r).then(v => info(`DIAG setTabEngine -> ${v} notices=${notices}`)); return r; };
+        const cr = chromium.getBoundingClientRect();
+        const pt = window.windowUtils.elementFromPoint(cr.x + cr.width / 2, cr.y + cr.height / 2, true, false);
+        info(`DIAG pre-pick seg=${d(chromium)} atPoint=${d(pt)} panelRect=${d(panel)} panelState=${panel.state} disabled=${chromium.getAttribute("aria-disabled")} checked=${chromium.getAttribute("aria-checked")} cs=${getComputedStyle(chromium).pointerEvents}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
+        await new Promise(r => window.setTimeout(r, 1000));
+        info(`DIAG post-pick notices=${notices} panelState=${panel.state} seg=${d(chromium)}`);
+        for (const t of ["mousedown", "mouseup", "click", "command", "popuphiding", "popupshowing"]) { window.removeEventListener(t, onEv, true); }
+        WhimsyWebKit.setTabEngine = origSet;
         await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
         await assertToast(expected);
         await TestUtils.waitForCondition(
