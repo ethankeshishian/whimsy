@@ -94,7 +94,12 @@ function startLocalServer() {
       return {
         body: `<!doctype html><html><head><meta charset="utf-8"><title>Paint ${mode}</title>` +
           `<meta name="color-scheme" content="${scheme}"></head>` +
-          `<body style="margin:0;height:100vh;${background}"></body></html>`,
+          `<body style="margin:0;height:100vh;${background}">` +
+          // A coloured block proves real page content reaches the screen;
+          // a blank or additively blended host cannot reproduce it.
+          (mode == "light" ? `<div style="position:fixed;left:40px;top:40px;width:120px;height:120px;` +
+            `background:rgb(200,40,60)"></div>` : "") +
+          `</body></html>`,
       };
     }
     if (path.startsWith("/form")) {
@@ -473,12 +478,22 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
     const matches = (s, rgb) => s.a >= 254.5 && rgb.every((value, i) => Math.abs(s[["r", "g", "b"][i]] - value) <= 3);
     const expectColor = async (rect, rgb, message) => {
       let actual;
-      await TestUtils.waitForCondition(() => {
-        actual = sample(rect);
-        return matches(actual, rgb);
-      }, message);
-      Assert.ok(matches(actual, rgb), `${message}: ${JSON.stringify(actual)}`);
+      try {
+        await TestUtils.waitForCondition(() => {
+          actual = sample(rect);
+          return matches(actual, rgb);
+        }, message);
+      } catch (e) {
+        // Report what was on screen, not just "timed out".
+      }
+      Assert.ok(matches(actual, rgb), `${message}: wanted ${JSON.stringify(rgb)}, last sample ${JSON.stringify(actual)}`);
     };
+    Assert.equal(host.webContentsVibrancy, false, "Chromium's web contents view opts out of AppKit vibrancy");
+    Assert.equal(host.blendedLayers, 0, "No layer under the host blends the page with what is below it");
+    // Page content, not just a canvas: a white host with missing or blended
+    // frames passes every white check below but fails this one.
+    await expectColor({ x: m.x + 80, y: m.y + 80, width: 20, height: 20 }, [200, 40, 60],
+      "The light page's coloured block is drawn");
     // Centre, upper edge, and lower edge catch a misplaced hole, transparent
     // canvas, or a coloured square over the page, without querying page CSS.
     for (const y of [m.y + m.height / 4, centre.y, m.y + m.height - 30]) {

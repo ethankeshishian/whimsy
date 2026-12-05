@@ -3500,6 +3500,36 @@ void AddProtocolByName(Class aCls, const char* aName, NSMutableArray* aLog) {
   }
 }
 
+// Chromium's WebContentsViewCocoa answers allowsVibrancy YES so it can join
+// a vibrant hierarchy. Our host lives inside Zen's NSVisualEffectView, so
+// AppKit gives that view's layer a plus-lighter compositing filter: the
+// page then adds onto whatever is below it (white host fill = blank white,
+// clear fill = see-through page). Web content must composite normally.
+static BOOL WhimsyNoVibrancy(id, SEL) { return NO; }
+
+static void DisableWebContentsVibrancy() {
+  static bool done = false;
+  if (done) {
+    return;
+  }
+  Class cls = NSClassFromString(@"WebContentsViewCocoa");
+  if (!cls) {
+    return;  // Framework not loaded yet; try again at the next creation.
+  }
+  done = true;
+  class_replaceMethod(cls, @selector(allowsVibrancy),
+                      reinterpret_cast<IMP>(WhimsyNoVibrancy), "c@:");
+}
+
+// Layers under the host with a compositing filter (vibrancy blending).
+static NSUInteger BlendedLayers(CALayer* aLayer) {
+  NSUInteger n = aLayer.compositingFilter ? 1 : 0;
+  for (CALayer* sub in aLayer.sublayers) {
+    n += BlendedLayers(sub);
+  }
+  return n;
+}
+
 void AdoptCrAppProtocols(const char* aWhen) {
   Class cls = [NSApp class];
   if (!cls) {
@@ -4733,6 +4763,7 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
   if (ctx) {
     ctx->base.base.add_ref(&ctx->base.base);  // the call takes one
   }
+  DisableWebContentsVibrancy();
   gCreatingId = newId;
   double t0 = NowMs();
   cef_browser_t* browser =
@@ -5926,6 +5957,9 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
              @"tree" : ViewTree(entry->mHost, 0),
              @"holes" : @(entry->mExclusionsInChild.size()),
              @"hitOnly" : @(entry->mHitOnlyInChild.size()),
+             @"blendedLayers" : @(BlendedLayers(entry->mHost.layer)),
+             @"webContentsVibrancy" :
+                 @([[[handle subviews] firstObject] allowsVibrancy]),
            }));
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
