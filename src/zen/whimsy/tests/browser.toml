@@ -524,6 +524,8 @@ support-files = ["whimsy_call.html"]
 ["browser_whimsy_command_context.js"]
 
 # wave3/cmdbar: offline bangs and the Settings editor.
+["browser_whimsy_bang_tab_hint.js"]
+
 ["browser_whimsy_bangs.js"]
 
 # W24 emoji: emoji from the command bar (":" or the Emoji command).

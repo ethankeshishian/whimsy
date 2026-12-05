@@ -598,3 +598,47 @@ supplied test-run.log.
 - Added `test_failed_start_pick_shows_toast` to the already registered `browser_whimsy_chromium_ui.js`. Its existing service seam fakes failure without starting CEF. It covers repeated real puzzle-menu clicks, persistent picks, direct opens, exact text, no buttons, unchanged tabs/engine/overrides/rules, silent automatic loads, damaged-engine refusal, and healthy states. Includes light/dark screenshots and copy-clipping assertions for the owner's run.
 - Static validation: all three changed JS/module files pass `node --check`; `browser.toml` parses with tomllib; `git diff --check` passes. No builds, tests, imports, app runs, commits, or background jobs were run, per the owner's instructions. Browser/consumer tests and light/dark screenshot inspection remain for the owner. Direct module consumers: chromium_ui, chromium_offer, chromium_entry, chromium_spike, chromium_netlog, and chromium_parity. Other direct stylesheet consumers can be found with `rg -l 'whimsy-browser\.css' src/zen/whimsy/tests`.
 - Changes remain uncommitted on `lane/w33-cefnotice`; only Whimsy-owned paths changed.
+
+## 2026-12-04 — W33 tabhint: Tab enters a site's bang search
+
+- Added the approved first-site-row hint: the existing `kbd.whimsy-cmdbar-key`
+  (`content/whimsy-cmdbar-ai.css:118`) reads `Tab`, followed by `to search
+  YouTube` (catalog site name). The hint aligns at the row's trailing edge;
+  its text stays intact while the existing title/URL region can shrink. No
+  new control, setting, or other command-bar copy. Uses the existing
+  `whimsy.feature.offline-bangs` switch.
+- Plain Tab on that selected first visible navigation/tab row enters the
+  native `#urlbar-search-mode-indicator`, whose existing accent/on-accent
+  styling is in `content/whimsy-browser.css:8673`. The chip reads `YouTube`,
+  the field clears (including a native autofilled prefix), and its placeholder
+  reads `Search YouTube`. The existing bang provider encodes subsequent
+  queries into the saved site's URL directly. Other rows, unselected rows,
+  Shift+Tab, other modified Tabs, non-bang sites, and existing search modes
+  retain their native behavior. The shared view serves the command bar and
+  address bar; native per-tab mode storage also isolates windows.
+- Matching walks the actual saved bang catalog, with exact hosts, optional
+  www, and exact ports. Catalog order chooses among aliases/search services
+  sharing a host. Added display-name metadata for bundled destinations;
+  custom destinations use their host. Empty, invalid, and disabled catalogs
+  offer no hint. Query changes clear stale hints before results arrive.
+- Gecko changes are exclusively the existing Whimsy-owned UrlbarInputBase
+  and UrlbarView patches. No Zen originals or engine files were edited.
+- Added and registered `browser_whimsy_bang_tab_hint.js`: exact keycap/hint/
+  chip/placeholder copy, top-row-only rendering, native Tab fallbacks,
+  autofill clearing, live row reuse, catalog overrides/removal/corruption,
+  encoded site queries, real local-server navigation, private windows,
+  per-tab state, and light/dark contrast, clipping, and screenshot cases.
+- Static validation: JS/module syntax checks and tomllib manifest parsing
+  passed. Both combined overlay patches apply to temporary copies of the
+  post-Zen source and reproduce the reviewed modules. `git diff --check`
+  passed. No mach, builds, browser tests, imports, app runs, commits,
+  background jobs, or wait loops. Changes remain on lane/w33-tabhint.
+- Owner validation remains: run the new file, existing `browser_whimsy_bangs.js`,
+  `browser_whimsy_command_bar_dedup.js`, `browser_whimsy_command_bar_extras.js`,
+  `browser_whimsy_command_ranking.js`, `browser_whimsy_private_command_bar.js`,
+  `browser_whimsy_tab_search_spaces.js`, `browser_whimsy_cmdbar_motion.js`,
+  and `browser_whimsy_screens.js`. Other direct stylesheet/source consumers
+  found by name: chat_motion, lazy_sheets, media_notes_idle, and font_inspector.
+  Inspect the new file's `w33-bang-tab-hint-{light,dark}.png` and
+  `w33-bang-tab-mode-{light,dark}.png` exports with WHIMSY_SHOTS. Runtime
+  behavior and default-width light/dark appearance are not yet verified.

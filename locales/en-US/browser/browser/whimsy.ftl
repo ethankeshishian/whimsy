@@ -9424,3 +9424,9 @@ whimsy-chromium-download-retry = Try Again
 
 # CEF cannot retry a failed start in the same browser process.
 whimsy-chromium-start-failed-toast = Chromium couldn’t start. It will be ready after Whimsy restarts.
+
+# W33: only the first site result offers its local bang search.
+whimsy-bang-tab-key = Tab
+whimsy-bang-tab-hint = to search { $site }
+whimsy-bang-search-placeholder =
+    .placeholder = Search { $site }

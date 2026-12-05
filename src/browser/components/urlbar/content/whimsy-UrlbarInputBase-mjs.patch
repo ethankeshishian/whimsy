@@ -1,8 +1,15 @@
 diff --git a/browser/components/urlbar/content/UrlbarInputBase.mjs b/browser/components/urlbar/content/UrlbarInputBase.mjs
-index 3ca7b07..4857f97 100644
 --- a/browser/components/urlbar/content/UrlbarInputBase.mjs
 +++ b/browser/components/urlbar/content/UrlbarInputBase.mjs
-@@ -1763,6 +1763,14 @@
+@@ -85,6 +85,7 @@
+     "resource://gre/modules/XPCOMUtils.sys.mjs"
+   );
+   ChromeUtils.defineESModuleGetters(lazy, {
++    WhimsyBangs: "resource:///modules/whimsy/WhimsyBangs.sys.mjs",
+     AIWindow:
+       "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+     BrowserUIUtils: "resource:///modules/BrowserUIUtils.sys.mjs",
+@@ -1763,6 +1764,14 @@
    handleEmptyValueNavigation(_event) {}
  
    handleRevert() {
@@ -17,7 +24,29 @@ index 3ca7b07..4857f97 100644
      this.userTypedValue = null;
      // Nullify search mode before setURI so it won't try to restore it.
      this.searchMode = null;
-@@ -3355,6 +3363,26 @@
+@@ -2990,6 +2999,10 @@
+    *   Pass the selected browser for the searchbar.
+    */
+   async setSearchMode(searchMode, browser) {
++    // Whimsy: validate the local bang before storing native per-tab mode.
++    if (searchMode?.whimsyBang) {
++      searchMode = lazy.WhimsyBangs.searchMode(searchMode.whimsyBang);
++    }
+     let currentSearchMode = this.getSearchMode(browser);
+     let areSearchModesSame =
+       (!currentSearchMode && !searchMode) ||
+@@ -3050,6 +3063,10 @@
+       }
+     }
+
++    if (newSearchMode && searchMode?.whimsyBang) {
++      newSearchMode.whimsyBang = searchMode.whimsyBang;
++    }
++
+     let modes = this.#getSearchModesObject(browser);
+
+     if (newSearchMode) {
+@@ -3355,6 +3372,26 @@
      if (this.view.isOpen && this.view.visibleRowCount) {
        return;
      }
@@ -44,7 +73,18 @@ index 3ca7b07..4857f97 100644
 +    }
      if (this._zenHandleUrlbarClose) {
        this._zenHandleUrlbarClose();
-@@ -5217,6 +5245,25 @@
+@@ -5205,7 +5242,9 @@
+     }
+
+     if (this.#navigationEnabled) {
+-      if (engineName) {
++      if (searchMode?.whimsyBang) {
++        lazy.WhimsyBangs.updateSearchModeUI(this, searchMode);
++      } else if (engineName) {
+         // Set text content for the search mode indicator.
+         if (this._searchModeIndicatorTitle) {
+           this._searchModeIndicatorTitle.textContent = engineName;
+@@ -5217,6 +5256,25 @@
              : "urlbar-placeholder-search-mode-other-engine",
            { name: engineName }
          );
@@ -70,7 +110,7 @@ index 3ca7b07..4857f97 100644
        } else if (source) {
          const messageIDs = {
            actions: "urlbar-placeholder-search-mode-other-actions",
-@@ -5708,7 +5755,15 @@
+@@ -5708,7 +5766,15 @@
      if (!this._hideFocus) {
        this.toggleAttribute("focused", true);
      }
@@ -87,3 +127,15 @@ index 3ca7b07..4857f97 100644
 
      // If the value was trimmed, check whether we should untrim it.
      // This is necessary when a protocol was typed, but the whole url has
+@@ -6238,6 +6304,11 @@
+       return;
+     }
+
++    // Whimsy: only the selected first site row claims plain Tab.
++    if (event.key == "Tab" && lazy?.WhimsyBangs.onTab(this, event)) {
++      return;
++    }
++
+     // Repeated KeyboardEvents can easily cause subtle bugs in this logic, if
+     // not properly handled, so let's first handle things that should not be
+     // evaluated repeatedly.
