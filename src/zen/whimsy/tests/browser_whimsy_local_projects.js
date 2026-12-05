@@ -423,7 +423,7 @@ add_task(async function test_approved_ui_copy_logs_clipboard_and_boundaries() {
   );
   // promiseClipboardChange resolves after the predicate, not with its value.
   void copied;
-  const clip = SpecialPowers.getClipboardData("text/unicode");
+  const clip = SpecialPowers.getClipboardData("text/plain");
   ok(clip.includes("Error: log error") && clip.includes("Command: npm run dev"), "Copy errors produces an agent-ready console and log handoff");
   ok(!clip.includes("unrelated tab error") && !clip.includes("\nserver ready\n"), "The handoff excludes other tabs and ordinary logs");
   for (const dark of [false, true]) {
@@ -454,14 +454,14 @@ add_task(async function test_approved_ui_copy_logs_clipboard_and_boundaries() {
   ok(!privateState.views.has(privateTab), "Private pages cannot expose a remembered project's controls or errors");
   await BrowserTestUtils.closeWindow(privateWin);
   privateWin = null;
-  await BrowserTestUtils.switchTab(gBrowser, tab);
+  // The project tab is still selected here; switchTab would wait forever for
+  // a TabSwitched event that never fires.
+  is(gBrowser.selectedTab, tab, "The project tab stays selected in the main window");
 
-  await BrowserTestUtils.loadURIString(tab.linkedBrowser, "https://example.com/");
-  await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, "https://example.com/");
+  await BrowserTestUtils.loadURIString({ browser: tab.linkedBrowser, uriString: "https://example.com/" });
   ok(!stack.querySelector(".whimsy-local-project-log"), "Navigating away removes the drawer");
   ok(!(await ProjectUI.copyErrors(tab)), "Copy errors cannot read a page outside this project");
-  await BrowserTestUtils.loadURIString(tab.linkedBrowser, url);
-  await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+  await BrowserTestUtils.loadURIString({ browser: tab.linkedBrowser, uriString: url });
   drawer = stack.querySelector(".whimsy-local-project-log");
   ok(drawer, "Returning to the project restores its owned drawer");
   await translated(drawer);
