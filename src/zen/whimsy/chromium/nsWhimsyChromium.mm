@@ -2454,6 +2454,16 @@ static bool PageCanvasIsStale(TabEntry* aEntry) {
   return false;
 }
 
+static void CEF_CALLBACK DiagResult(cef_dev_tools_message_observer_t*, cef_browser_t*, int aId, int aOk, const void* aRes, size_t aLen) {  // DIAG
+  fprintf(stderr, "WHIMSY-DIAG devtools result msg %d ok %d %.*s\n", aId, aOk, aOk ? 0 : (int)std::min<size_t>(aLen, 200), (const char*)aRes);  // DIAG
+}  // DIAG
+static void DiagObserve(cef_browser_host_t* aHost) {  // DIAG
+  static cef_dev_tools_message_observer_t obs;  // DIAG
+  static std::set<cef_browser_host_t*> seen;  // DIAG
+  if (!obs.base.size) { obs.base.size = sizeof(obs); obs.base.add_ref = NoopAddRef; obs.base.release = NoopRelease; obs.base.has_one_ref = NoopHasOne; obs.base.has_at_least_one_ref = NoopHasAtLeastOne; obs.on_dev_tools_method_result = DiagResult; }  // DIAG
+  if (seen.insert(aHost).second) aHost->add_dev_tools_message_observer(aHost, &obs);  // DIAG
+}  // DIAG
+
 // After a load, check the canvas again once its last frames have landed,
 // and if the race was lost, have Chromium draw one more frame (a forced
 // redraw, with nothing the page can see) so the swap applies the colour.
@@ -2470,14 +2480,23 @@ static void ScheduleCanvasCheck(uint32_t aId) {
             "WhimsyChromium::CanvasCheck",
             [aId, generation] {
               TabEntry* entry = FindEntry(aId);
+              fprintf(stderr, "WHIMSY-DIAG check tab %u gen %u/%u loading %d stale %d\n", aId, generation, entry ? entry->mCanvasChecks : 0, entry ? (int)entry->mLoading : -1, entry ? (int)PageCanvasIsStale(entry) : -1);  // DIAG
               if (!entry || entry->mCanvasChecks != generation ||
                   entry->mLoading || !PageCanvasIsStale(entry)) {
                 return;
               }
               cef_browser_host_t* host = HostOf(entry);
               if (host) {
+                DiagObserve(host);  // DIAG
                 CefStr method(@"Page.captureScreenshot");
-                host->execute_dev_tools_method(host, 0, method.get(), nullptr);
+                int diagId = host->execute_dev_tools_method(host, 0, method.get(), nullptr);  // DIAG
+                fprintf(stderr, "WHIMSY-DIAG nudge tab %u msg %d\n", aId, diagId);  // DIAG
+                for (int ms = 100; ms <= 3000; ms += 100) {  // DIAG
+                  NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId, ms] {  // DIAG
+                    TabEntry* e = FindEntry(aId);  // DIAG
+                    if (e && (ms % 500 == 0)) fprintf(stderr, "WHIMSY-DIAG poll tab %u +%dms stale %d\n", aId, ms, (int)PageCanvasIsStale(e));  // DIAG
+                  }), ms);  // DIAG
+                }  // DIAG
               }
               Rel(host);
             }),
