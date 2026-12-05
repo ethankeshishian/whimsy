@@ -2543,7 +2543,6 @@ static void CEF_CALLBACK OnCanvasRead(cef_dev_tools_message_observer_t*,
   }
   [CATransaction commit];
   CGColorRelease(colour);
-  fprintf(stderr, "WHIMSY-DIAG recoloured tab %u %.0f,%.0f,%.0f\n", tabId, rgb[0]*255, rgb[1]*255, rgb[2]*255);  // DIAG
 }
 
 static cef_dev_tools_message_observer_t* CanvasReadObserver() {
@@ -2609,18 +2608,11 @@ static void ScheduleCanvasCheck(uint32_t aId) {
             "WhimsyChromium::CanvasCheck",
             [aId, generation] {
               TabEntry* entry = FindEntry(aId);
-              fprintf(stderr, "WHIMSY-DIAG check tab %u gen %u/%u loading %d stale %d\n", aId, generation, entry ? entry->mCanvasChecks : 0, entry ? (int)entry->mLoading : -1, entry ? (int)PageCanvasIsStale(entry) : -1);  // DIAG
               if (!entry || entry->mCanvasChecks != generation ||
                   entry->mLoading || !PageCanvasIsStale(entry)) {
                 return;
               }
               RecolourStaleCanvas(entry);
-              for (int ms = 100; ms <= 1000; ms += 300) {  // DIAG
-                NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId, ms] {  // DIAG
-                  TabEntry* e = FindEntry(aId);  // DIAG
-                  if (e) fprintf(stderr, "WHIMSY-DIAG poll tab %u +%dms stale %d\n", aId, ms, (int)PageCanvasIsStale(e));  // DIAG
-                }), ms);  // DIAG
-              }  // DIAG
             }),
         delayMs);
   }
