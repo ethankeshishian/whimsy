@@ -413,16 +413,16 @@ add_task(async function test_failed_start_pick_shows_toast() {
         };
         const onClick = ev => info(`DIAG ${ev.type} target=${ev.target.localName}#${ev.target.id}.${ev.target.className} value=${ev.target.closest?.("[data-value]")?.dataset.value} x=${ev.clientX} y=${ev.clientY} screen=${ev.screenX},${ev.screenY} ${geo()}`);
         window.addEventListener("mouseup", onClick, true);
-        for (let i = 0; i < 4; i++) {
-          info(`DIAG frame ${i} ${geo()}`);
-          await new Promise(r => requestAnimationFrame(r));
-        }
         window.addEventListener("click", onClick, true);
         window.addEventListener("mousedown", onClick, true);
         const r = chromium.getBoundingClientRect();
         info(`DIAG before click connected=${chromium.isConnected} rect=${r.x},${r.y},${r.width},${r.height} panel=${panel.state} installed=${WhimsyChromiumSpike._installed}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
         info(`DIAG after click connected=${chromium.isConnected} panel=${panel.state}`);
+        for (let i = 0; i < 6; i++) {
+          info(`DIAG frame ${i} ${geo()}`);
+          await new Promise(r => requestAnimationFrame(r));
+        }
         try {
           await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
         } finally {
