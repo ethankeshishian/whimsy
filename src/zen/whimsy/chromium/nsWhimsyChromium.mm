@@ -2177,10 +2177,22 @@ int CEF_CALLBACK DoClose(cef_life_span_handler_t*, cef_browser_t* aBrowser) {
   return 1;
 }
 
+// The canvas colour reads' DevTools observer, registered once per browser.
+std::map<int, cef_registration_t*> gDevToolsObservers;  // one reference each
+
+void ReleaseDevToolsObserver(int aBrowserId) {
+  auto it = gDevToolsObservers.find(aBrowserId);
+  if (it != gDevToolsObservers.end()) {
+    Rel(it->second);
+    gDevToolsObservers.erase(it);
+  }
+}
+
 void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
                                 cef_browser_t* aBrowser) {
   gOpenBrowsers--;
   gClosedBrowsers++;
+  ReleaseDevToolsObserver(aBrowser->get_identifier(aBrowser));
   auto it = gLiveBrowsers.find(aBrowser->get_identifier(aBrowser));
   if (it != gLiveBrowsers.end()) {
     Rel(it->second);
@@ -2440,7 +2452,8 @@ static void CollectPageCanvases(NSView* aView, NSMutableArray* aOut) {
 // Every tab asks for an opaque background, so a transparent canvas is
 // always that lost race.
 static bool PageCanvasIsStale(TabEntry* aEntry) {
-  if (!aEntry || !aEntry->mHost || aEntry->mWindowless) {
+  if (!aEntry || !aEntry->mHost || aEntry->mWindowless ||
+      !aEntry->mVisible || aEntry->mHost.isHiddenOrHasHiddenAncestor) {
     return false;
   }
   NSMutableArray* canvases = [NSMutableArray array];
@@ -2454,19 +2467,135 @@ static bool PageCanvasIsStale(TabEntry* aEntry) {
   return false;
 }
 
-static void CEF_CALLBACK DiagResult(cef_dev_tools_message_observer_t*, cef_browser_t*, int aId, int aOk, const void* aRes, size_t aLen) {  // DIAG
-  fprintf(stderr, "WHIMSY-DIAG devtools result msg %d ok %d %.*s\n", aId, aOk, aOk ? 0 : (int)std::min<size_t>(aLen, 200), (const char*)aRes);  // DIAG
-}  // DIAG
-static void DiagObserve(cef_browser_host_t* aHost) {  // DIAG
-  static cef_dev_tools_message_observer_t obs;  // DIAG
-  static std::set<cef_browser_host_t*> seen;  // DIAG
-  if (!obs.base.size) { obs.base.size = sizeof(obs); obs.base.add_ref = NoopAddRef; obs.base.release = NoopRelease; obs.base.has_one_ref = NoopHasOne; obs.base.has_at_least_one_ref = NoopHasAtLeastOne; obs.on_dev_tools_method_result = DiagResult; }  // DIAG
-  if (seen.insert(aHost).second) aHost->add_dev_tools_message_observer(aHost, &obs);  // DIAG
-}  // DIAG
+// The page's root background as Chromium paints it: the root element's
+// background colour, else the body's (CSS background propagation), laid
+// over the tab's opaque base, which a dark colour scheme makes Chromium's
+// dark canvas. Read-only; it answers [r, g, b].
+static NSString* CanvasColourScript(cef_color_t aBase) {
+  return [NSString
+      stringWithFormat:
+          @"(()=>{const d=document,r=d.documentElement;if(!r)return null;"
+          @"const p=c=>{const m=/^rgba?\\(([^)]*)\\)$/.exec(c||'');if(!m)"
+          @"return null;const v=m[1].split(/[\\s,\\/]+/).filter(Boolean)"
+          @".map(parseFloat);return v.length<3?null:[v[0],v[1],v[2],"
+          @"v.length>3?v[3]:1]};const rs=getComputedStyle(r);"
+          @"let c=p(rs.backgroundColor);if((!c||!c[3])&&d.body&&"
+          @"rs.backgroundImage==='none')c=p(getComputedStyle(d.body)"
+          @".backgroundColor);const m=d.querySelector('meta[name=\"color-"
+          @"scheme\"]');const s=(rs.colorScheme==='normal'&&m?m.content:"
+          @"rs.colorScheme).toLowerCase();const dark=/\\bdark\\b/.test(s)&&"
+          @"(!/\\blight\\b/.test(s)||matchMedia('(prefers-color-scheme: "
+          @"dark)').matches);const b=dark?[18,18,18]:[%u,%u,%u];c=c||"
+          @"[0,0,0,0];return b.map((x,i)=>Math.round(c[i]*c[3]+x*(1-c[3])))"
+          @"})()",
+          unsigned((aBase >> 16) & 0xff), unsigned((aBase >> 8) & 0xff),
+          unsigned(aBase & 0xff)];
+}
 
-// After a load, check the canvas again once its last frames have landed,
-// and if the race was lost, have Chromium draw one more frame (a forced
-// redraw, with nothing the page can see) so the swap applies the colour.
+// Answers to the canvas colour reads, by browser and DevTools message id.
+std::map<std::pair<int, int>, uint32_t> gCanvasReads;
+int gNextCanvasRead = 1 << 30;
+
+static void CEF_CALLBACK OnCanvasRead(cef_dev_tools_message_observer_t*,
+                                      cef_browser_t* aBrowser, int aMessageId,
+                                      int aSuccess, const void* aResult,
+                                      size_t aSize) {
+  auto it =
+      gCanvasReads.find({aBrowser->get_identifier(aBrowser), aMessageId});
+  if (it == gCanvasReads.end()) {
+    return;
+  }
+  uint32_t tabId = it->second;
+  gCanvasReads.erase(it);
+  TabEntry* entry = FindEntry(tabId);
+  if (!aSuccess || !aResult || !PageCanvasIsStale(entry)) {
+    return;
+  }
+  NSData* data = [NSData dataWithBytes:aResult length:aSize];
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  id value = [obj isKindOfClass:[NSDictionary class]]
+                 ? ((NSDictionary*)obj)[@"result"]
+                 : nil;
+  value = [value isKindOfClass:[NSDictionary class]]
+              ? ((NSDictionary*)value)[@"value"]
+              : nil;
+  if (![value isKindOfClass:[NSArray class]] || [value count] != 3) {
+    return;
+  }
+  CGFloat rgb[3];
+  for (NSUInteger i = 0; i < 3; i++) {
+    id n = ((NSArray*)value)[i];
+    if (![n isKindOfClass:[NSNumber class]]) {
+      return;
+    }
+    rgb[i] = std::clamp([n doubleValue], 0.0, 255.0) / 255.0;
+  }
+  CGColorRef colour = CGColorCreateSRGB(rgb[0], rgb[1], rgb[2], 1.0);
+  NSMutableArray* canvases = [NSMutableArray array];
+  CollectPageCanvases(entry->mHost, canvases);
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (CALayer* layer in canvases) {
+    CGColorRef current = layer.backgroundColor;
+    if (!current || CGColorGetAlpha(current) < 0.999) {
+      layer.backgroundColor = colour;
+    }
+  }
+  [CATransaction commit];
+  CGColorRelease(colour);
+  fprintf(stderr, "WHIMSY-DIAG recoloured tab %u %.0f,%.0f,%.0f\n", tabId, rgb[0]*255, rgb[1]*255, rgb[2]*255);  // DIAG
+}
+
+static cef_dev_tools_message_observer_t* CanvasReadObserver() {
+  static cef_dev_tools_message_observer_t observer;
+  if (!observer.base.size) {
+    observer.base.size = sizeof(observer);
+    observer.base.add_ref = NoopAddRef;
+    observer.base.release = NoopRelease;
+    observer.base.has_one_ref = NoopHasOne;
+    observer.base.has_at_least_one_ref = NoopHasAtLeastOne;
+    observer.on_dev_tools_method_result = OnCanvasRead;
+  }
+  return &observer;
+}
+
+// The canvas is still transparent after the page's frames have landed.
+// Chromium applies the right colour at its next swap, which a still page
+// never makes, so: ask it for one more frame (the forced redraw behind a
+// surface screenshot, which the page can't see), and meanwhile colour the
+// canvas from the page's root background, which that swap then confirms.
+static void RecolourStaleCanvas(TabEntry* aEntry) {
+  cef_browser_host_t* host = HostOf(aEntry);
+  if (!host) {
+    return;
+  }
+  int browserId = aEntry->mBrowserId;
+  if (!gDevToolsObservers.count(browserId)) {
+    gDevToolsObservers[browserId] =
+        host->add_dev_tools_message_observer(host, CanvasReadObserver());
+  }
+  CefStr screenshot(@"Page.captureScreenshot");
+  host->execute_dev_tools_method(host, 0, screenshot.get(), nullptr);
+  int messageId = gNextCanvasRead++;
+  NSDictionary* message = @{
+    @"id" : @(messageId),
+    @"method" : @"Runtime.evaluate",
+    @"params" : @{
+      @"expression" : CanvasColourScript(aEntry->mBackgroundColor),
+      @"returnByValue" : @YES,
+      @"silent" : @YES,
+    },
+  };
+  NSData* json = [NSJSONSerialization dataWithJSONObject:message
+                                                 options:0
+                                                   error:nil];
+  if (json && host->send_dev_tools_message(host, json.bytes, json.length)) {
+    gCanvasReads[{browserId, messageId}] = aEntry->mId;
+  }
+  Rel(host);
+}
+
+// After a load, check the canvas again once its last frames have landed.
 static void ScheduleCanvasCheck(uint32_t aId) {
   TabEntry* entry = FindEntry(aId);
   if (!entry) {
@@ -2485,20 +2614,13 @@ static void ScheduleCanvasCheck(uint32_t aId) {
                   entry->mLoading || !PageCanvasIsStale(entry)) {
                 return;
               }
-              cef_browser_host_t* host = HostOf(entry);
-              if (host) {
-                DiagObserve(host);  // DIAG
-                CefStr method(@"Page.captureScreenshot");
-                int diagId = host->execute_dev_tools_method(host, 0, method.get(), nullptr);  // DIAG
-                fprintf(stderr, "WHIMSY-DIAG nudge tab %u msg %d\n", aId, diagId);  // DIAG
-                for (int ms = 100; ms <= 3000; ms += 100) {  // DIAG
-                  NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId, ms] {  // DIAG
-                    TabEntry* e = FindEntry(aId);  // DIAG
-                    if (e && (ms % 500 == 0)) fprintf(stderr, "WHIMSY-DIAG poll tab %u +%dms stale %d\n", aId, ms, (int)PageCanvasIsStale(e));  // DIAG
-                  }), ms);  // DIAG
-                }  // DIAG
-              }
-              Rel(host);
+              RecolourStaleCanvas(entry);
+              for (int ms = 100; ms <= 1000; ms += 300) {  // DIAG
+                NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId, ms] {  // DIAG
+                  TabEntry* e = FindEntry(aId);  // DIAG
+                  if (e) fprintf(stderr, "WHIMSY-DIAG poll tab %u +%dms stale %d\n", aId, ms, (int)PageCanvasIsStale(e));  // DIAG
+                }), ms);  // DIAG
+              }  // DIAG
             }),
         delayMs);
   }
