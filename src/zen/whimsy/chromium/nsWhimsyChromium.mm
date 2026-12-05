@@ -689,6 +689,7 @@ struct TabEntry {
   bool mBelow = true;
   bool mVisible = true;
   bool mLoading = false;
+  uint32_t mCanvasChecks = 0;
   bool mCanGoBack = false;
   bool mCanGoForward = false;
   nsCString mRequestedStyle;
@@ -1901,6 +1902,13 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
   if (whimsy::chromium_runtime::UseMockKeychain()) {
     AppendSwitch(aCmd, @"use-mock-keychain");
   }
+  // Test windows often sit behind others or on a hidden space; Chromium
+  // would mark such pages hidden and never produce a frame, so the harness
+  // would read the host's fallback fill instead of the page. Real use keeps
+  // Chromium's occlusion throttling.
+  if (xpc::IsInAutomation()) {
+    AppendSwitch(aCmd, @"disable-backgrounding-occluded-windows");
+  }
   // Gate 11: every request the browser process makes.
   if (gNetLogPath) {
     AppendSwitch(aCmd, @"log-net-log", gNetLogPath);
@@ -2169,10 +2177,22 @@ int CEF_CALLBACK DoClose(cef_life_span_handler_t*, cef_browser_t* aBrowser) {
   return 1;
 }
 
+// The canvas colour reads' DevTools observer, registered once per browser.
+std::map<int, cef_registration_t*> gDevToolsObservers;  // one reference each
+
+void ReleaseDevToolsObserver(int aBrowserId) {
+  auto it = gDevToolsObservers.find(aBrowserId);
+  if (it != gDevToolsObservers.end()) {
+    Rel(it->second);
+    gDevToolsObservers.erase(it);
+  }
+}
+
 void CEF_CALLBACK OnBeforeClose(cef_life_span_handler_t*,
                                 cef_browser_t* aBrowser) {
   gOpenBrowsers--;
   gClosedBrowsers++;
+  ReleaseDevToolsObserver(aBrowser->get_identifier(aBrowser));
   auto it = gLiveBrowsers.find(aBrowser->get_identifier(aBrowser));
   if (it != gLiveBrowsers.end()) {
     Rel(it->second);
@@ -2400,12 +2420,211 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
   Rel(aBrowser);
 }
 
+cef_browser_host_t* HostOf(TabEntry* aEntry);
+
+// Chromium's page canvas: the background layer of each shown
+// RenderWidgetHostViewCocoa under the host. Chromium colours it with the
+// page's root background, and it is what shows wherever the GPU process's
+// remote layer has no content (before a frame, while resizing).
+static void CollectPageCanvases(NSView* aView, NSMutableArray* aOut) {
+  static Class cls = NSClassFromString(@"RenderWidgetHostViewCocoa");
+  for (NSView* sub in aView.subviews) {
+    if (sub.hidden) {
+      continue;
+    }
+    if (cls && [sub isKindOfClass:cls]) {
+      if (sub.layer) {
+        [aOut addObject:sub.layer];
+      }
+      continue;
+    }
+    CollectPageCanvases(sub, aOut);
+  }
+}
+
+// Chromium sets that layer's colour only when a GPU frame swaps, from the
+// last frame metadata the renderer reported
+// (RenderWidgetHostViewMac::AcceleratedWidgetCALayerParamsUpdated). The
+// swap and the metadata reach the browser over separate channels, and the
+// colour starts transparent. When a still page's last swap lands before its
+// metadata, no later swap applies the page's colour: the canvas stays
+// transparent and our white host shows through it, on dark pages too.
+// Every tab asks for an opaque background, so a transparent canvas is
+// always that lost race.
+static bool PageCanvasIsStale(TabEntry* aEntry) {
+  if (!aEntry || !aEntry->mHost || aEntry->mWindowless ||
+      !aEntry->mVisible || aEntry->mHost.isHiddenOrHasHiddenAncestor) {
+    return false;
+  }
+  NSMutableArray* canvases = [NSMutableArray array];
+  CollectPageCanvases(aEntry->mHost, canvases);
+  for (CALayer* layer in canvases) {
+    CGColorRef color = layer.backgroundColor;
+    if (!color || CGColorGetAlpha(color) < 0.999) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The page's root background as Chromium paints it: the root element's
+// background colour, else the body's (CSS background propagation), laid
+// over the tab's opaque base, which a dark colour scheme makes Chromium's
+// dark canvas. Read-only; it answers [r, g, b].
+static NSString* CanvasColourScript(cef_color_t aBase) {
+  return [NSString
+      stringWithFormat:
+          @"(()=>{const d=document,r=d.documentElement;if(!r)return null;"
+          @"const p=c=>{const m=/^rgba?\\(([^)]*)\\)$/.exec(c||'');if(!m)"
+          @"return null;const v=m[1].split(/[\\s,\\/]+/).filter(Boolean)"
+          @".map(parseFloat);return v.length<3?null:[v[0],v[1],v[2],"
+          @"v.length>3?v[3]:1]};const rs=getComputedStyle(r);"
+          @"let c=p(rs.backgroundColor);if((!c||!c[3])&&d.body&&"
+          @"rs.backgroundImage==='none')c=p(getComputedStyle(d.body)"
+          @".backgroundColor);const m=d.querySelector('meta[name=\"color-"
+          @"scheme\"]');const s=(rs.colorScheme==='normal'&&m?m.content:"
+          @"rs.colorScheme).toLowerCase();const dark=/\\bdark\\b/.test(s)&&"
+          @"(!/\\blight\\b/.test(s)||matchMedia('(prefers-color-scheme: "
+          @"dark)').matches);const b=dark?[18,18,18]:[%u,%u,%u];c=c||"
+          @"[0,0,0,0];return b.map((x,i)=>Math.round(c[i]*c[3]+x*(1-c[3])))"
+          @"})()",
+          unsigned((aBase >> 16) & 0xff), unsigned((aBase >> 8) & 0xff),
+          unsigned(aBase & 0xff)];
+}
+
+// Answers to the canvas colour reads, by browser and DevTools message id.
+std::map<std::pair<int, int>, uint32_t> gCanvasReads;
+int gNextCanvasRead = 1 << 30;
+
+static void CEF_CALLBACK OnCanvasRead(cef_dev_tools_message_observer_t*,
+                                      cef_browser_t* aBrowser, int aMessageId,
+                                      int aSuccess, const void* aResult,
+                                      size_t aSize) {
+  auto it =
+      gCanvasReads.find({aBrowser->get_identifier(aBrowser), aMessageId});
+  if (it == gCanvasReads.end()) {
+    return;
+  }
+  uint32_t tabId = it->second;
+  gCanvasReads.erase(it);
+  TabEntry* entry = FindEntry(tabId);
+  if (!aSuccess || !aResult || !PageCanvasIsStale(entry)) {
+    return;
+  }
+  NSData* data = [NSData dataWithBytes:aResult length:aSize];
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  id value = [obj isKindOfClass:[NSDictionary class]]
+                 ? ((NSDictionary*)obj)[@"result"]
+                 : nil;
+  value = [value isKindOfClass:[NSDictionary class]]
+              ? ((NSDictionary*)value)[@"value"]
+              : nil;
+  if (![value isKindOfClass:[NSArray class]] || [value count] != 3) {
+    return;
+  }
+  CGFloat rgb[3];
+  for (NSUInteger i = 0; i < 3; i++) {
+    id n = ((NSArray*)value)[i];
+    if (![n isKindOfClass:[NSNumber class]]) {
+      return;
+    }
+    rgb[i] = std::clamp([n doubleValue], 0.0, 255.0) / 255.0;
+  }
+  CGColorRef colour = CGColorCreateSRGB(rgb[0], rgb[1], rgb[2], 1.0);
+  NSMutableArray* canvases = [NSMutableArray array];
+  CollectPageCanvases(entry->mHost, canvases);
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (CALayer* layer in canvases) {
+    CGColorRef current = layer.backgroundColor;
+    if (!current || CGColorGetAlpha(current) < 0.999) {
+      layer.backgroundColor = colour;
+    }
+  }
+  [CATransaction commit];
+  CGColorRelease(colour);
+}
+
+static cef_dev_tools_message_observer_t* CanvasReadObserver() {
+  static cef_dev_tools_message_observer_t observer;
+  if (!observer.base.size) {
+    observer.base.size = sizeof(observer);
+    observer.base.add_ref = NoopAddRef;
+    observer.base.release = NoopRelease;
+    observer.base.has_one_ref = NoopHasOne;
+    observer.base.has_at_least_one_ref = NoopHasAtLeastOne;
+    observer.on_dev_tools_method_result = OnCanvasRead;
+  }
+  return &observer;
+}
+
+// The canvas is still transparent after the page's frames have landed.
+// Chromium applies the right colour at its next swap, which a still page
+// never makes, so: ask it for one more frame (the forced redraw behind a
+// surface screenshot, which the page can't see), and meanwhile colour the
+// canvas from the page's root background, which that swap then confirms.
+static void RecolourStaleCanvas(TabEntry* aEntry) {
+  cef_browser_host_t* host = HostOf(aEntry);
+  if (!host) {
+    return;
+  }
+  int browserId = aEntry->mBrowserId;
+  if (!gDevToolsObservers.count(browserId)) {
+    gDevToolsObservers[browserId] =
+        host->add_dev_tools_message_observer(host, CanvasReadObserver());
+  }
+  CefStr screenshot(@"Page.captureScreenshot");
+  host->execute_dev_tools_method(host, 0, screenshot.get(), nullptr);
+  int messageId = gNextCanvasRead++;
+  NSDictionary* message = @{
+    @"id" : @(messageId),
+    @"method" : @"Runtime.evaluate",
+    @"params" : @{
+      @"expression" : CanvasColourScript(aEntry->mBackgroundColor),
+      @"returnByValue" : @YES,
+      @"silent" : @YES,
+    },
+  };
+  NSData* json = [NSJSONSerialization dataWithJSONObject:message
+                                                 options:0
+                                                   error:nil];
+  if (json && host->send_dev_tools_message(host, json.bytes, json.length)) {
+    gCanvasReads[{browserId, messageId}] = aEntry->mId;
+  }
+  Rel(host);
+}
+
+// After a load, check the canvas again once its last frames have landed.
+static void ScheduleCanvasCheck(uint32_t aId) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return;
+  }
+  // Only the latest load's checks run; a load reports its end more than once.
+  uint32_t generation = ++entry->mCanvasChecks;
+  for (uint32_t delayMs : {150u, 600u, 1500u, 4000u}) {
+    NS_DelayedDispatchToCurrentThread(
+        NS_NewRunnableFunction(
+            "WhimsyChromium::CanvasCheck",
+            [aId, generation] {
+              TabEntry* entry = FindEntry(aId);
+              if (!entry || entry->mCanvasChecks != generation ||
+                  entry->mLoading || !PageCanvasIsStale(entry)) {
+                return;
+              }
+              RecolourStaleCanvas(entry);
+            }),
+        delayMs);
+  }
+}
+
 void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
                             cef_frame_t* aFrame, int) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry && aFrame) {
     RunScriptInFrame(aFrame, kFrameScript);
     if (aFrame->is_main(aFrame)) {
+      ScheduleCanvasCheck(entry->mId);
       RunLoginScript(entry, aFrame);
       RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
@@ -2419,10 +2638,11 @@ void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
                                        int aBack, int aForward) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    entry->mLoading = aLoading;
     if (!aLoading) {
       RunFrameScriptInAllFrames(aBrowser);
+      ScheduleCanvasCheck(entry->mId);
     }
-    entry->mLoading = aLoading;
     entry->mCanGoBack = aBack;
     entry->mCanGoForward = aForward;
     NotifyListener(entry->mId, @"history",
@@ -3497,6 +3717,83 @@ void AddProtocolByName(Class aCls, const char* aName, NSMutableArray* aLog) {
   if (proto && !class_conformsToProtocol(aCls, proto)) {
     class_addProtocol(aCls, proto);
     [aLog addObject:[NSString stringWithUTF8String:aName]];
+  }
+}
+
+// Chromium's WebContentsViewCocoa answers allowsVibrancy YES so it can join
+// a vibrant hierarchy. Our host lives inside Zen's NSVisualEffectView, so
+// AppKit gives that view's layer a plus-lighter compositing filter: the
+// page then adds onto whatever is below it (white host fill = blank white,
+// clear fill = see-through page). Web content must composite normally.
+static BOOL WhimsyNoVibrancy(id, SEL) { return NO; }
+
+static void DisableWebContentsVibrancy() {
+  static bool done = false;
+  if (done) {
+    return;
+  }
+  Class cls = NSClassFromString(@"WebContentsViewCocoa");
+  if (!cls) {
+    return;  // Framework not loaded yet; try again at the next creation.
+  }
+  done = true;
+  class_replaceMethod(cls, @selector(allowsVibrancy),
+                      reinterpret_cast<IMP>(WhimsyNoVibrancy), "c@:");
+}
+
+// Layers under the host with a compositing filter (vibrancy blending).
+static NSUInteger BlendedLayers(CALayer* aLayer) {
+  NSUInteger n = aLayer.compositingFilter ? 1 : 0;
+  for (CALayer* sub in aLayer.sublayers) {
+    n += BlendedLayers(sub);
+  }
+  return n;
+}
+
+// The remote layers that show the GPU process's frames, and each layer's
+// fill, for tests: the window readback cannot see remote content.
+static void DescribeLayers(CALayer* aLayer, CALayer* aHost, NSUInteger aDepth,
+                           NSMutableArray* aOut, NSUInteger* aLive) {
+  bool remote = [aLayer isKindOfClass:NSClassFromString(@"CALayerHost")];
+  uint32_t context = 0;
+  if (remote) {
+    @try {
+      context = [[aLayer valueForKey:@"contextId"] unsignedIntValue];
+    } @catch (NSException*) {
+    }
+  }
+  CGRect inHost = [aLayer convertRect:aLayer.bounds toLayer:aHost];
+  NSString* fill = @"-";
+  if (aLayer.backgroundColor) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGColorRef srgb = CGColorCreateCopyByMatchingToColorSpace(
+        space, kCGRenderingIntentDefault, aLayer.backgroundColor, nullptr);
+    CGColorSpaceRelease(space);
+    const CGFloat* c = srgb ? CGColorGetComponents(srgb) : nullptr;
+    if (c && CGColorGetNumberOfComponents(srgb) >= 4) {
+      fill = [NSString stringWithFormat:@"%d,%d,%d,%.2f", (int)lround(c[0] * 255),
+                                        (int)lround(c[1] * 255),
+                                        (int)lround(c[2] * 255), c[3]];
+    }
+    if (srgb) {
+      CGColorRelease(srgb);
+    }
+  }
+  [aOut addObject:[NSString stringWithFormat:@"%*s%@ fill=%@ hidden=%d opacity=%.2f frame=%@%@",
+                                              (int)(aDepth * 2), "",
+                                              NSStringFromClass([aLayer class]), fill,
+                                              aLayer.hidden, aLayer.opacity,
+                                              NSStringFromRect(NSRectFromCGRect(inHost)),
+                                              remote ? [NSString stringWithFormat:@" context=%u", context] : @""]];
+  // A CALayerHost has no size of its own; its content is sized remotely.
+  if (remote && context && !aLayer.hidden && aLayer.opacity > 0.99) {
+    (*aLive)++;
+  }
+  if (aLayer.hidden || aLayer.opacity < 0.01) {
+    return;  // Nothing below a hidden layer reaches the screen.
+  }
+  for (CALayer* sub in aLayer.sublayers) {
+    DescribeLayers(sub, aHost, aDepth + 1, aOut, aLive);
   }
 }
 
@@ -4733,6 +5030,7 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
   if (ctx) {
     ctx->base.base.add_ref(&ctx->base.base);  // the call takes one
   }
+  DisableWebContentsVibrancy();
   gCreatingId = newId;
   double t0 = NowMs();
   cef_browser_t* browser =
@@ -5906,6 +6204,9 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
   cef_browser_host_t* host = HostOf(entry);
   NSView* handle = host ? (NSView*)host->get_window_handle(host) : nil;
   Rel(host);
+  NSMutableArray* layers = [NSMutableArray array];
+  NSUInteger liveRemote = 0;
+  DescribeLayers(entry->mHost.layer, entry->mHost.layer, 0, layers, &liveRemote);
   AssignNS(aOut, ToJSON(@{
              @"frame" : NSStringFromRect([entry->mHost frame]),
              @"backgroundColor" : @(entry->mBackgroundColor),
@@ -5926,6 +6227,11 @@ nsWhimsyChromium::HostViewInfo(uint32_t aId, nsAString& aOut) {
              @"tree" : ViewTree(entry->mHost, 0),
              @"holes" : @(entry->mExclusionsInChild.size()),
              @"hitOnly" : @(entry->mHitOnlyInChild.size()),
+             @"blendedLayers" : @(BlendedLayers(entry->mHost.layer)),
+             @"layers" : layers,
+             @"liveRemoteLayers" : @(liveRemote),
+             @"webContentsVibrancy" :
+                 @([[[handle subviews] firstObject] allowsVibrancy]),
            }));
   return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);

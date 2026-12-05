@@ -94,7 +94,12 @@ function startLocalServer() {
       return {
         body: `<!doctype html><html><head><meta charset="utf-8"><title>Paint ${mode}</title>` +
           `<meta name="color-scheme" content="${scheme}"></head>` +
-          `<body style="margin:0;height:100vh;${background}"></body></html>`,
+          `<body style="margin:0;height:100vh;${background}">` +
+          // A coloured block proves real page content reaches the screen;
+          // a blank or additively blended host cannot reproduce it.
+          (mode == "light" ? `<div style="position:fixed;left:40px;top:40px;width:120px;height:120px;` +
+            `background:rgb(200,40,60)"></div>` : "") +
+          `</body></html>`,
       };
     }
     if (path.startsWith("/form")) {
@@ -381,7 +386,19 @@ add_task(async function test_failed_start_pick_shows_toast() {
     // Exercise the actual puzzle-menu Engine control in both schemes.
     await whimsyBothSchemes("w33-chromium-start-failed-toast", async () => {
       closeToasts();
+      // Start with the address bar closed, as a person picking from the
+      // panel has it (opening the test tab can leave it focused).
+      gURLBar.view.close();
+      gBrowser.selectedBrowser.focus();
+      await TestUtils.waitForCondition(
+        () => !gURLBar.focused && gURLBar.getAttribute("zen-floating-urlbar") != "true",
+        "The address bar is closed before the panel opens"
+      );
       const panel = await WhimsyWebKit.openExtensionsPanel(window);
+      // A panel hung on #urlbar floats the bar open; the press in the panel
+      // then drops it back and the panel jumps away mid-click.
+      Assert.notEqual(panel.anchorNode?.id, "urlbar", "The panel doesn't hang on the address bar");
+      Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The address bar stays in place");
       try {
         const chromium = panel.querySelector(
           '#whimsy-extensions-panel-engine-seg [data-value="chromium"]'
@@ -473,12 +490,37 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
     const matches = (s, rgb) => s.a >= 254.5 && rgb.every((value, i) => Math.abs(s[["r", "g", "b"][i]] - value) <= 3);
     const expectColor = async (rect, rgb, message) => {
       let actual;
-      await TestUtils.waitForCondition(() => {
-        actual = sample(rect);
-        return matches(actual, rgb);
-      }, message);
-      Assert.ok(matches(actual, rgb), `${message}: ${JSON.stringify(actual)}`);
+      try {
+        await TestUtils.waitForCondition(() => {
+          actual = sample(rect);
+          return matches(actual, rgb);
+        }, message);
+      } catch (e) {
+        // Report what was on screen, not just "timed out".
+      }
+      let page = "";
+      if (!matches(actual, rgb)) {
+        const vi = JSON.parse(svc().viewInfo(id));
+        page = ` (window occlusion ${vi.windowOcclusion}, page ${await evalIn(tab,
+          "document.visibilityState + ' ' + document.readyState + ' ' + innerWidth + 'x' + innerHeight")}, ` +
+          `layers ${JSON.stringify(JSON.parse(spike().hostViewInfo(id)).layers)})`;
+      }
+      Assert.ok(matches(actual, rgb), `${message}: wanted ${JSON.stringify(rgb)}, last sample ${JSON.stringify(actual)}${page}`);
     };
+    Assert.equal(host.webContentsVibrancy, false, "Chromium's web contents view opts out of AppKit vibrancy");
+    Assert.equal(host.blendedLayers, 0, "No layer under the host blends the page with what is below it");
+    // Page content, not just a canvas: a white host with missing or blended
+    // frames passes every white check below but fails these. The window
+    // readback only sees layers in this process (the canvas Chromium fills
+    // here), not the GPU process's remote layer that draws the coloured
+    // block, so the block is proven by that layer being attached and live.
+    await TestUtils.waitForCondition(() => JSON.parse(spike().hostViewInfo(id)).liveRemoteLayers > 0,
+      "Chromium attaches its GPU frames under the host");
+    const live = JSON.parse(spike().hostViewInfo(id));
+    Assert.equal(live.liveRemoteLayers, 1,
+      `Exactly one live remote layer shows the page: ${JSON.stringify(live.layers)}`);
+    Assert.equal(await evalIn(tab, "getComputedStyle(document.elementFromPoint(100, 100)).backgroundColor"),
+      "rgb(200, 40, 60)", "The light page's coloured block is laid out where the host shows it");
     // Centre, upper edge, and lower edge catch a misplaced hole, transparent
     // canvas, or a coloured square over the page, without querying page CSS.
     for (const y of [m.y + m.height / 4, centre.y, m.y + m.height - 30]) {
@@ -516,11 +558,17 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
         await expectColor(centre, [121, 201, 229], "The page's explicit background wins over the host fallback");
       } else {
         let actual;
-        await TestUtils.waitForCondition(() => {
-          actual = sample(centre);
-          return actual.a >= 254.5 && [actual.r, actual.g, actual.b].every(c => c <= 45);
-        }, "A dark color-scheme supplies an opaque dark canvas");
-        Assert.ok(actual.a >= 254.5, "The dark canvas is opaque");
+        const dark = () => actual.a >= 254.5 && [actual.r, actual.g, actual.b].every(c => c <= 45);
+        try {
+          await TestUtils.waitForCondition(() => {
+            actual = sample(centre);
+            return dark();
+          }, "A dark color-scheme supplies an opaque dark canvas");
+        } catch (e) {
+          // Report the sample and Chromium's layers, not just "timed out".
+        }
+        Assert.ok(dark(), `A dark color-scheme supplies an opaque dark canvas: last sample ` +
+          `${JSON.stringify(actual)}, layers ${JSON.stringify(JSON.parse(spike().hostViewInfo(id)).layers)}`);
       }
     }
   } finally {

@@ -1,7 +1,25 @@
 diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
 --- a/layout/base/PresShell.cpp
 +++ b/layout/base/PresShell.cpp
-@@ -9619,6 +9619,70 @@
+@@ -140,6 +140,7 @@
+ #include "mozilla/layers/WebRenderUserData.h"
+ #include "mozilla/layout/ScrollAnchorContainer.h"
+ #include "mozilla/nsZenBoostsBackend.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "nsAnimationManager.h"
+ #include "nsAutoLayoutPhase.h"
+ #include "nsCOMArray.h"
+@@ -5778,6 +5779,7 @@
+   if (!mPresContext) {
+     return NS_RGB(255, 255, 255);
+   }
+-  return zen::nsZenBoostsBackend::ResolveStyleColor(
+-      mPresContext->DefaultBackgroundColor(), GetRootFrame());
++  return whimsy::MapDarkStyleColor(
++      mPresContext->DefaultBackgroundColor(), GetRootFrame(),
++      whimsy::DarkColorRole::Background);
+ }
+@@ -9619,6 +9621,70 @@
    }
  }
  
@@ -72,7 +90,7 @@ diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
  void PresShell::EventHandler::MaybeHandleKeyboardEventBeforeDispatch(
      WidgetKeyboardEvent* aKeyboardEvent) {
    MOZ_ASSERT(aKeyboardEvent);
-@@ -9675,6 +9739,13 @@
+@@ -9675,6 +9741,13 @@
  
        // If fullscreen keyboard-lock is enabled, return here, as we don't allow
        // escaping from pointerlock when escape is pressed.
