@@ -688,7 +688,7 @@ zen-library {
         opacity: 0;
       }
 
-      &[zen-pinned-changed="true"]:not([zen-essential]) .tab-reset-pin-button:hover {
+      &[zen-pinned-changed="true"][zen-reset-pin-hovered]:not([zen-essential]) .tab-reset-pin-button:hover {
         & ~ .tab-label-container {
           .tab-label {
             transform: translateY(-6px);

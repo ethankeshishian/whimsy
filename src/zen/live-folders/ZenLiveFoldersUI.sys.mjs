@@ -72,17 +72,25 @@ export class ZenLiveFoldersUI extends ZenUIComponent {
       return;
     }
 
-    for (const { itemId, label } of liveFolder.tabsState) {
+    for (const { itemId, label, url } of liveFolder.tabsState) {
       const tab = folder.tabs.find(
         t => t.getAttribute("zen-live-folder-item-id") === itemId
       );
-      if (tab && label) {
-        const tabLabel = tab.querySelector(".zen-tab-sublabel");
-        tab.setAttribute("zen-show-sublabel", label);
-
-        this.document.l10n.setArgs(tabLabel, {
-          tabSubtitle: label,
-        });
+      if (tab) {
+        // Older saves stored the provider label in the visibility attribute.
+        // Missing metadata fails closed until the provider supplies it again.
+        if (label) {
+          tab.setAttribute("zen-live-folder-sublabel", label);
+        } else {
+          tab.removeAttribute("zen-live-folder-sublabel");
+        }
+        const home = url || tab._zenPinnedInitialState?.entry?.url;
+        if (home) {
+          tab.setAttribute("zen-live-folder-url", home);
+        } else {
+          tab.removeAttribute("zen-live-folder-url");
+        }
+        this.window.gZenPinnedTabManager.onResetPinButtonMouseOut(tab);
       }
     }
 

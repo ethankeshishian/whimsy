@@ -82,6 +82,18 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
     gZenWorkspaces._resolvePinnedInitialized();
     gZenWorkspaces.promiseInitialized.then(() => {
       gBrowser.addTabsProgressListener(this);
+      // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
+      for (const type of [
+        "TabBrowserDiscarded",
+        "TabBrowserInserted",
+        "SSTabRestoring",
+        "SSTabRestored",
+        "TabClose",
+      ]) {
+        gBrowser.tabContainer.addEventListener(type, event => {
+          this.onResetPinButtonMouseOut(event.target);
+        });
+      }
       if (lazy.zenPinnedTabRestorePinnedTabsToPinnedUrl) {
         for (const tab of gZenWorkspaces.allStoredTabs) {
           try {
@@ -180,44 +192,82 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
   }
 
   _onAccelKeyChange(e) {
-    let tab = this._tabWithResetPinButtonHovered;
+    const tab = this._tabWithResetPinButtonHovered;
     if (!tab) {
       return;
     }
-    let accelHeld =
+    const accelHeld =
       e.getModifierState("Accel") || (e.metaKey && e.type == "keydown");
     this._setResetPinSublabel(tab, accelHeld);
-    // Up <-> down events until the mouse leaves the button.
-    // When hovered with accelHeld, we should listen to the next keyup event
-    let nextEvent = accelHeld ? "keyup" : "keydown";
-    let handler = nextE => this._onAccelKeyChange(nextE);
-    window.addEventListener(nextEvent, handler, { once: true });
+    window.addEventListener(
+      accelHeld ? "keyup" : "keydown",
+      nextEvent => this._onAccelKeyChange(nextEvent),
+      { once: true, signal: this._resetPinHoverController.signal }
+    );
   }
 
   _setResetPinSublabel(tab, accelHeld) {
-    let label = tab.querySelector(".zen-tab-sublabel");
-    const getLabel = b => (b ? "zen-default-pinned-cmd" : "zen-default-pinned");
-    // We might not want to change the sublabel if it was already customized by,
-    // for example, live folders, so only change it if it's currently the default one.
-    if (
-      document.l10n.getAttributes(label).args.tabSubtitle !=
-      getLabel(!accelHeld)
-    ) {
-      return;
+    const label = tab.querySelector(".zen-tab-sublabel");
+    if (label && !tab.hasAttribute("zen-show-sublabel")) {
+      document.l10n.setArgs(label, {
+        tabSubtitle: accelHeld ? "zen-default-pinned-cmd" : "zen-default-pinned",
+      });
     }
-    document.l10n.setArgs(label, {
-      tabSubtitle: getLabel(accelHeld),
-    });
+  }
+
+  // Whimsy hotfix: durable provider metadata is separate from presentation.
+  // Lazy browsers expose their saved URL, so the same rule works before wake.
+  _updatePinnedTabSublabel(
+    tab,
+    location = window.gZenWindowSync?.getTabSublabelLocation(tab) ??
+      tab.linkedBrowser?.currentURI?.spec
+  ) {
+    const subtitle = tab.getAttribute("zen-live-folder-sublabel");
+    const home =
+      tab.getAttribute("zen-live-folder-url") ||
+      tab._zenPinnedInitialState?.entry?.url;
+    let atHome = false;
+    try {
+      atHome =
+        !!home &&
+        !!location &&
+        Services.io.newURI(location).equalsExceptRef(Services.io.newURI(home));
+    } catch {}
+    const show =
+      tab.pinned && tab.hasAttribute("zen-live-folder-item-id") &&
+      subtitle && atHome;
+    if (show) {
+      tab.setAttribute("zen-show-sublabel", subtitle);
+    } else {
+      tab.removeAttribute("zen-show-sublabel");
+    }
+    const label = tab.querySelector(".zen-tab-sublabel");
+    if (label) {
+      document.l10n.setArgs(label, {
+        tabSubtitle: show ? subtitle : "zen-default-pinned",
+      });
+    }
   }
 
   onResetPinButtonMouseOver(tab, event) {
+    if (this._tabWithResetPinButtonHovered) {
+      this.onResetPinButtonMouseOut(this._tabWithResetPinButtonHovered);
+    }
+    this._updatePinnedTabSublabel(tab);
     this._tabWithResetPinButtonHovered = tab;
+    this._resetPinHoverController = new AbortController();
+    tab.setAttribute("zen-reset-pin-hovered", "true");
     this._onAccelKeyChange(event);
   }
 
   onResetPinButtonMouseOut(tab) {
-    this._setResetPinSublabel(tab, false);
-    delete this._tabWithResetPinButtonHovered;
+    tab.removeAttribute("zen-reset-pin-hovered");
+    if (this._tabWithResetPinButtonHovered === tab) {
+      this._resetPinHoverController?.abort();
+      delete this._resetPinHoverController;
+      delete this._tabWithResetPinButtonHovered;
+    }
+    this._updatePinnedTabSublabel(tab);
   }
 
   resetPinnedTab(tab) {
@@ -951,6 +1001,17 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
     }
     // eslint-disable-next-line no-shadow
     let location = aLocationURI ? aLocationURI.spec : "";
+    const sublabelTab = gBrowser.getTabForBrowser(aBrowser);
+    // Window-sync placeholders navigate to about:blank after a docshell swap.
+    // A real navigation to about:blank still needs to hide the item subtitle.
+    if (
+      sublabelTab?.pinned &&
+      (location !== "about:blank" ||
+        !window.gZenWindowSync || sublabelTab._zenContentsVisible)
+    ) {
+      this._updatePinnedTabSublabel(sublabelTab, location);
+      window.gZenWindowSync?.syncTabSubtitle(sublabelTab, location);
+    }
     if (
       (location == "about:blank" &&
         BrowserUIUtils.checkEmptyPageOrigin(aBrowser)) ||
@@ -974,32 +1035,22 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
     if (
       Services.io.newURI(currentUrl).spec === Services.io.newURI(pinUrl).spec
     ) {
-      this.resetPinChangedUrl(tab);
+      this.resetPinChangedUrl(tab, location);
       return;
     }
-    this.pinHasChangedUrl(tab);
+    this.pinHasChangedUrl(tab, location);
   }
 
-  resetPinChangedUrl(tab) {
-    if (!tab.hasAttribute("zen-pinned-changed")) {
-      return;
-    }
+  resetPinChangedUrl(tab, location) {
+    this._updatePinnedTabSublabel(tab, location);
     tab.removeAttribute("zen-pinned-changed");
     tab.removeAttribute("had-zen-pinned-changed");
     tab.style.removeProperty("--zen-original-tab-icon");
   }
 
-  pinHasChangedUrl(tab) {
+  pinHasChangedUrl(tab, location) {
+    this._updatePinnedTabSublabel(tab, location);
     if (tab.hasAttribute("zen-pinned-changed")) {
-      const showSublabel = tab.hasAttribute("zen-show-sublabel");
-      if (showSublabel) {
-        tab.removeAttribute("zen-show-sublabel");
-
-        const label = tab.querySelector(".zen-tab-sublabel");
-        document.l10n.setArgs(label, {
-          tabSubtitle: "zen-default-pinned",
-        });
-      }
       return;
     }
     if (tab.group?.hasAttribute("split-view-group")) {
