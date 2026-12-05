@@ -2407,12 +2407,85 @@ void CEF_CALLBACK OnLoadStart(cef_load_handler_t*, cef_browser_t* aBrowser,
   Rel(aBrowser);
 }
 
+cef_browser_host_t* HostOf(TabEntry* aEntry);
+
+// Chromium's page canvas: the background layer of each shown
+// RenderWidgetHostViewCocoa under the host. Chromium colours it with the
+// page's root background, and it is what shows wherever the GPU process's
+// remote layer has no content (before a frame, while resizing).
+static void CollectPageCanvases(NSView* aView, NSMutableArray* aOut) {
+  static Class cls = NSClassFromString(@"RenderWidgetHostViewCocoa");
+  for (NSView* sub in aView.subviews) {
+    if (sub.hidden) {
+      continue;
+    }
+    if (cls && [sub isKindOfClass:cls]) {
+      if (sub.layer) {
+        [aOut addObject:sub.layer];
+      }
+      continue;
+    }
+    CollectPageCanvases(sub, aOut);
+  }
+}
+
+// Chromium sets that layer's colour only when a GPU frame swaps, from the
+// last frame metadata the renderer reported
+// (RenderWidgetHostViewMac::AcceleratedWidgetCALayerParamsUpdated). The
+// swap and the metadata reach the browser over separate channels, and the
+// colour starts transparent. When a still page's last swap lands before its
+// metadata, no later swap applies the page's colour: the canvas stays
+// transparent and our white host shows through it, on dark pages too.
+// Every tab asks for an opaque background, so a transparent canvas is
+// always that lost race.
+static bool PageCanvasIsStale(TabEntry* aEntry) {
+  if (!aEntry || !aEntry->mHost || aEntry->mWindowless) {
+    return false;
+  }
+  NSMutableArray* canvases = [NSMutableArray array];
+  CollectPageCanvases(aEntry->mHost, canvases);
+  for (CALayer* layer in canvases) {
+    CGColorRef color = layer.backgroundColor;
+    if (!color || CGColorGetAlpha(color) < 0.999) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// After a load, check the canvas again once its last frames have landed,
+// and if the race was lost, have Chromium draw one more frame (a forced
+// redraw, with nothing the page can see) so the swap applies the colour.
+static void ScheduleCanvasCheck(uint32_t aId) {
+  for (uint32_t delayMs : {150u, 600u, 1500u}) {
+    NS_DelayedDispatchToCurrentThread(
+        NS_NewRunnableFunction("WhimsyChromium::CanvasCheck",
+                               [aId] {
+                                 TabEntry* entry = FindEntry(aId);
+                                 if (!entry || entry->mLoading ||
+                                     !PageCanvasIsStale(entry)) {
+                                   return;
+                                 }
+                                 fprintf(stderr, "WHIMSY-DIAG canvas stale tab %u, nudging\n", aId);  // DIAG
+                                 cef_browser_host_t* host = HostOf(entry);
+                                 if (host) {
+                                   CefStr method(@"Page.captureScreenshot");
+                                   host->execute_dev_tools_method(
+                                       host, 0, method.get(), nullptr);
+                                 }
+                                 Rel(host);
+                               }),
+        delayMs);
+  }
+}
+
 void CEF_CALLBACK OnLoadEnd(cef_load_handler_t*, cef_browser_t* aBrowser,
                             cef_frame_t* aFrame, int) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry && aFrame) {
     RunScriptInFrame(aFrame, kFrameScript);
     if (aFrame->is_main(aFrame)) {
+      ScheduleCanvasCheck(entry->mId);
       RunLoginScript(entry, aFrame);
       RunNotifyScript(entry, aFrame, MainFrameOriginOf(aBrowser));
     }
@@ -2426,10 +2499,11 @@ void CEF_CALLBACK OnLoadingStateChange(cef_load_handler_t*,
                                        int aBack, int aForward) {
   TabEntry* entry = EntryForBrowser(aBrowser);
   if (entry) {
+    entry->mLoading = aLoading;
     if (!aLoading) {
       RunFrameScriptInAllFrames(aBrowser);
+      ScheduleCanvasCheck(entry->mId);
     }
-    entry->mLoading = aLoading;
     entry->mCanGoBack = aBack;
     entry->mCanGoForward = aForward;
     NotifyListener(entry->mId, @"history",
