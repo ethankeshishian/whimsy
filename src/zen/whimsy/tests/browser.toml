@@ -1552,6 +1552,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_blend.html", "w
 ["browser_whimsy_dark_pages_contrast.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 
+# W33: backgrounds only darken, and foregrounds only lighten.
+["browser_whimsy_dark_pages_keepdark.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_keepdark.html"]
+
 # W33: a light landing page: call-to-action text stays readable, dark one-colour raster logos are lightened, a modal scrim still dims the page.
 ["browser_whimsy_dark_pages_landing.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]

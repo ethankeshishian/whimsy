@@ -5,11 +5,11 @@ diff --git a/layout/style/StyleColor.cpp b/layout/style/StyleColor.cpp
  #include "nsIFrame.h"
  #include "nsStyleStruct.h"
  #include "mozilla/nsZenBoostsBackend.h"
-+#include "mozilla/whimsy/WhimsyEmoji.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
  #include "nsStyleUtil.h"
  
  namespace mozilla {
-@@ -166,13 +167,20 @@
+@@ -166,13 +167,13 @@
      }
    }
  
@@ -25,15 +25,8 @@ diff --git a/layout/style/StyleColor.cpp b/layout/style/StyleColor.cpp
 +              nsStyleUtil::FloatToColorComponent(translatedColor.components._1),
 +              nsStyleUtil::FloatToColorComponent(translatedColor.components._2),
 +              nsStyleUtil::FloatToColorComponent(translatedColor.alpha));
-+  const nscolor boosted =
-+      zen::nsZenBoostsBackend::ResolveStyleColor(color, aFrame);
-+  // Whimsy: an inline SVG emoji (an <svg> or <use> that says it's one, like
-+  // Twemoji's sprites) keeps its colours under Automatic Dark Mode and
-+  // Boosts, as emoji text and emoji images do.
-+  if (boosted != color && whimsy::IsInSvgEmoji(aFrame)) {
-+    return color;
-+  }
-+  return boosted;
++  return whimsy::MapDarkStyleColor(color, aFrame,
++                                   whimsy::DarkColorRole::Foreground);
  }
  
  }  // namespace mozilla
