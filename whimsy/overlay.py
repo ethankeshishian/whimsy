@@ -505,6 +505,31 @@ HOTFIXES = [
                "  // Whimsy hotfix: flip luminance too, so bright saturated colours turn dark.\n"
                "  mozilla::whimsy::KeepLightnessFlipped(aColor, rShifted, gShifted, bShifted);\n",
     },
+    # Classify whole SVG artwork before any paint is mapped. This shared
+    # resolver sees both inline SVG and image documents with a Boosts override,
+    # including fills, strokes, gradient stops, and <use> clones. Keeping this
+    # below GetZenBoostsDataForFrame also composes with directional CSS mapping.
+    {
+        "id": "dark-svg-artwork-include",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "A coloured SVG badge and its light glyph must keep all their authored paints.",
+        "old": '#include "nsZenBoostsBackend.h"\n',
+        "new": '#include "nsZenBoostsBackend.h"\n'
+               '#include "mozilla/whimsy/WhimsyDarkCanvas.h"  // Whimsy hotfix\n',
+    },
+    {
+        "id": "dark-svg-artwork",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "A coloured SVG badge and its light glyph must keep all their authored paints.",
+        "old": "  if (accentNS) {\n"
+               "    // Resolve (and cache) the base + complementary accent for this accent and\n",
+        "new": "  // Whimsy hotfix: treat multicolour SVG as one piece of artwork.\n"
+               "  if (invertColors && mozilla::whimsy::IsSvgArtwork(aFrame)) {\n"
+               "    return aColor;\n"
+               "  }\n"
+               "  if (accentNS) {\n"
+               "    // Resolve (and cache) the base + complementary accent for this accent and\n",
+    },
     {
         "id": "extension-window-initial-space",
         "file": "src/zen/spaces/ZenSpaceManager.mjs",

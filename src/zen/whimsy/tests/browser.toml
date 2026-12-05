@@ -1555,6 +1555,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]
 ["browser_whimsy_dark_pages_mixed.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_mixed.html"]
 
+# W33: coloured artwork keeps both its badge colour and its own light details.
+["browser_whimsy_dark_pages_badges.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_badges.html"]
+
 ["browser_whimsy_dark_pages_dynamic.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_test_image.png"]
 

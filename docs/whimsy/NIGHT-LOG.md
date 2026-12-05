@@ -598,3 +598,54 @@ supplied test-run.log.
 - Added `test_failed_start_pick_shows_toast` to the already registered `browser_whimsy_chromium_ui.js`. Its existing service seam fakes failure without starting CEF. It covers repeated real puzzle-menu clicks, persistent picks, direct opens, exact text, no buttons, unchanged tabs/engine/overrides/rules, silent automatic loads, damaged-engine refusal, and healthy states. Includes light/dark screenshots and copy-clipping assertions for the owner's run.
 - Static validation: all three changed JS/module files pass `node --check`; `browser.toml` parses with tomllib; `git diff --check` passes. No builds, tests, imports, app runs, commits, or background jobs were run, per the owner's instructions. Browser/consumer tests and light/dark screenshot inspection remain for the owner. Direct module consumers: chromium_ui, chromium_offer, chromium_entry, chromium_spike, chromium_netlog, and chromium_parity. Other direct stylesheet consumers can be found with `rg -l 'whimsy-browser\.css' src/zen/whimsy/tests`.
 - Changes remain uncommitted on `lane/w33-cefnotice`; only Whimsy-owned paths changed.
+
+## 2026-12-04 — W33 darkicons: preserve coloured reaction artwork
+
+- Inspected the owner's LinkedIn screenshot. The light-to-dark damage is
+  explained by the SVG paint path: `SVGUtils::GetFallbackOrPaintColor` maps
+  fills and strokes through `StyleColor` and `nsZenBoostsBackend`. SVG images
+  and CSS SVG backgrounds inherit the host's Boosts inversion through
+  `SVGImageContext` and `AutoRestoreSVGState`. The raster path instead only
+  lightens eligible ink: `nsImageFrame` and `nsCSSRendering` call the shared
+  `DarkGlyphSurface`/`DarkGlyphImage` classifier. The screenshot alone cannot
+  identify LinkedIn's exact DOM representation; both SVG paths are covered.
+- Added a general whole-artwork guard in `WhimsyDarkCanvas.{cpp,h}`, called
+  from the shared resolver via two `overlay.py` HOTFIXES. Multiple saturated
+  hues, or saturated colour with distinct light details, preserve every SVG
+  paint, including currentColor and rendered use clones. Reads authored
+  computed paints without re-entering mapping; no stale style cache. The
+  walk skips non-display definitions and is bounded at 256 frames/32 levels;
+  complex artwork, gradients, patterns, and context paints are conservatively
+  preserved. The resolver returns the authored colour before darkstay's
+  directional CSS mapping, without changing or duplicating that mapping.
+- Hardened the cached raster classifier: a small light detail vetoes the
+  former 90%-dark shortcut, whole-ink lightening requires a narrow colour
+  range and one hue, and neutral ink inside the colour mark is protected.
+  Separate dark neutral lettering beside a colour mark still qualifies, as
+  required by the Gmail mixed fixture. The existing mixed/logo tests remain
+  unchanged. Conservative bounds may also leave overlapping dark wordmarks
+  unlightened; runtime compatibility and paint cost remain unverified.
+- Added and registered `browser_whimsy_dark_pages_badges.js` and its HTML
+  fixture. Six reaction shapes exercise inline SVG, SVG images, SVG CSS
+  backgrounds, transparent PNG images generated in-test, PNG backgrounds,
+  and use sprites. Pixel assertions cover exact circle/glyph colours, dark
+  mouth details, transparent corners, both loading modes, mode restoration,
+  tiny light details, dark multihue raster interiors, monochrome controls,
+  unused definitions, and dynamic paint changes. Optional upload screenshots
+  record original/generated/restored states for the owner's run.
+- Static validation: JS/fixture script syntax, Python AST, TOML/support-file
+  parsing, and diff whitespace pass. The initial full overlay check found
+  only the two new missing hooks (zero problems); applied only those hooks
+  using `overlay.apply_hotfixes`, generating the local Zen backend change
+  through the overlay. Moved the include to an independent anchor after the
+  full check exposed an interaction with the existing luminance include.
+  Final full overlay check: zero problems, zero not applied. No engine patch files
+  were added or modified. Direct `git apply --check` of the generated hook
+  diff in `~/Repos/whimsy/engine` rejects the Zen source symlink; it passes
+  against a dereferenced copy of that exact source in a temporary directory
+  inside this worktree. No engine files or other checkouts were modified.
+- No mach, builds, tests, imports, commits, or app runs, per the owner.
+  Owner validation: badges, mixed, logo, emoji, canvas, dark_canvas_budget,
+  landing, contrast, and the remaining dark-pages browser consumers. Browser
+  pixel assertions and screenshot inspection have not been run. Changes
+  remain uncommitted on `lane/w33-darkicons`.
