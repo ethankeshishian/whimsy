@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dark surfaces on a light page</title>
+<style>
+  html, body { margin: 0; background: white; color: black; font: bold 28px/36px system-ui; }
+  [data-case] { box-sizing: border-box; padding: 12px 20px; width: 300px; }
+  [data-case] span { display: inline-block; }
+  #banner { width: 100%; background: black; color: white; }
+  #body { margin-top: 12px; border: 8px solid black; }
+  #menu { position: fixed; right: 16px; top: 100px; background: #303030; color: #eeeeee; border: 8px solid #eeeeee; }
+  #navy { background: #152536; color: #ddeeff; }
+  #gradient { background: linear-gradient(to right, black, #303030); color: white; }
+  #interpolated { background: linear-gradient(in oklab to right, black, #303030); color: white; }
+  #border-gradient { border: 8px solid transparent; border-image: linear-gradient(to right, black, #303030) 1; }
+  #current { color: #222222; background: currentColor; }
+  #current span { color: white; }
+</style>
+<header id="banner" data-case="banner"><span>Black banner</span></header>
+<main>
+  <div id="body" data-case="body"><span>Body text</span></div>
+  <div id="navy" data-case="navy"><span>Navy surface</span></div>
+  <div id="gradient" data-case="gradient"><span>Dark gradient</span></div>
+  <div id="interpolated" data-case="interpolated"><span>Oklab gradient</span></div>
+  <div id="border-gradient" data-case="border-gradient"><span>Border gradient</span></div>
+  <div id="current" data-case="current"><span>Current colour</span></div>
+</main>
+<aside id="menu" data-case="menu"><span>Floating menu</span></aside>

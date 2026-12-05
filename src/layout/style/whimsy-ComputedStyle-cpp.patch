@@ -1,0 +1,48 @@
+diff --git a/layout/style/ComputedStyle.cpp b/layout/style/ComputedStyle.cpp
+--- a/layout/style/ComputedStyle.cpp
++++ b/layout/style/ComputedStyle.cpp
+@@ -12,6 +12,7 @@
+ #include "mozilla/Maybe.h"
+ #include "mozilla/ProfilerLabels.h"
+ #include "mozilla/ToString.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "nsCOMPtr.h"
+ #include "nsCSSVisitedDependentPropList.h"
+ #include "nsCoord.h"
+@@ -314,6 +315,25 @@
+              : NS_RGBA(0, 0, 0, 0);
+ }
+ 
++// Whimsy: classify by the property being painted, not its RGB value or the
++// frame's text colour. Resolve currentColor and visited styles as authored
++// before mapping a background, so it never passes through the foreground map.
++template <typename Color, typename StyleStruct>
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const Color& aColor, const nsIFrame* aFrame,
++                                 const StyleStruct*) {
++  return ExtractColor(aStyle, aColor, aFrame);
++}
++
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const StyleColor& aColor,
++                                 const nsIFrame* aFrame,
++                                 const nsStyleBackground*) {
++  return whimsy::MapDarkStyleColor(
++      aColor.CalcColor(aStyle, nullptr), aFrame,
++      whimsy::DarkColorRole::Background);
++}
++
+ #define STYLE_FIELD(struct_, field_) aField == &struct_::field_ ||
+ #define GENERATE_VISITED_COLOR_TEMPLATE(name_, fields_)                        \
+   template <>                                                                  \
+@@ -325,7 +345,9 @@
+                " which is not listed in nsCSSVisitedDependentPropList.h");     \
+     return GetVisitedDependentColorInternal(                                   \
+         *this, [aField, aFrame](const ComputedStyle& aStyle) {                 \
+-          return ExtractColor(aStyle, aStyle.Style##name_()->*aField, aFrame); \
++          return ExtractPaintColor(                                           \
++              aStyle, aStyle.Style##name_()->*aField, aFrame,                   \
++              aStyle.Style##name_());                                         \
+         });                                                                    \
+   }
+ FOR_EACH_VISITED_DEPENDENT_STYLE_STRUCT(GENERATE_VISITED_COLOR_TEMPLATE)

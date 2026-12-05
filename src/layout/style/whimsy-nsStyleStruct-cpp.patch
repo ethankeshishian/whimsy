@@ -1,0 +1,22 @@
+diff --git a/layout/style/nsStyleStruct.cpp b/layout/style/nsStyleStruct.cpp
+--- a/layout/style/nsStyleStruct.cpp
++++ b/layout/style/nsStyleStruct.cpp
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "nsStyleStruct.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ 
+ #include <algorithm>
+ 
+@@ -2205,7 +2206,9 @@
+ }
+ 
+ nscolor nsStyleBackground::BackgroundColor(const nsIFrame* aFrame) const {
+-  return mBackgroundColor.CalcColor(aFrame);
++  return mozilla::whimsy::MapDarkStyleColor(
++      mBackgroundColor.CalcColor(*aFrame->Style(), nullptr), aFrame,
++      mozilla::whimsy::DarkColorRole::Background);
+ }
+ 
+ nscolor nsStyleBackground::BackgroundColor(const ComputedStyle* aStyle) const {
