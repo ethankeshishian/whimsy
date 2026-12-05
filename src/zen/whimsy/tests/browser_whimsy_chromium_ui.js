@@ -399,7 +399,21 @@ add_task(async function test_failed_start_pick_shows_toast() {
         () => !gURLBar.focused && gURLBar.getAttribute("zen-floating-urlbar") != "true",
         "The address bar is closed before the panel opens"
       );
+      // DIAG (temporary)
+      const fl = () => `float=${gURLBar.getAttribute("zen-floating-urlbar")} focused=${gURLBar.focused} open=${gURLBar.hasAttribute("breakout-extend")} active=${document.activeElement?.localName}#${document.activeElement?.id} fm=${Services.focus.focusedElement?.localName}#${Services.focus.focusedElement?.id} activeWin=${Services.focus.activeWindow == window}`;
+      const onFocus = ev => info(`DIAG ${ev.type} ${ev.target.localName}#${ev.target.id} ${fl()} stack=${new Error().stack.split("\n").slice(1, 12).join(" | ")}`);
+      window.addEventListener("focus", onFocus, true);
+      window.addEventListener("blur", onFocus, true);
+      const mo = new MutationObserver(() => info(`DIAG mutation ${fl()}`));
+      mo.observe(gURLBar, { attributes: true, attributeFilter: ["zen-floating-urlbar", "breakout-extend"] });
+      info(`DIAG pre-open ${fl()} anchors=${["unified-extensions-button", "zen-site-data-icon-button"].map(id => { const e = document.getElementById(id); return id + ":" + (e ? e.getBoundingClientRect().width + "/" + e.checkVisibility() : "none"); }).join(",")}`);
       const panel = await WhimsyWebKit.openExtensionsPanel(window);
+      info(`DIAG post-open ${fl()} anchor=${panel.anchorNode?.id}`);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      info(`DIAG post-open+2 ${fl()}`);
+      window.removeEventListener("focus", onFocus, true);
+      window.removeEventListener("blur", onFocus, true);
+      mo.disconnect();
       Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The panel's anchor isn't a floating bar about to close");
       try {
         const chromium = panel.querySelector(
