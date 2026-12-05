@@ -1,0 +1,24 @@
+diff --git a/dom/documentpip/DocumentPictureInPicture.cpp b/dom/documentpip/DocumentPictureInPicture.cpp
+--- a/dom/documentpip/DocumentPictureInPicture.cpp
++++ b/dom/documentpip/DocumentPictureInPicture.cpp
+@@ -3,6 +3,8 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/dom/DocumentPictureInPicture.h"
++
++#include <utility>
+ 
+ #include "mozilla/AsyncEventDispatcher.h"
+ #include "mozilla/WidgetUtils.h"
+@@ -279,7 +281,10 @@
+   // 4, 7. Require transient activation
+   // XXX maybe exempt extensions, see bug 2047870.
+   WindowContext* wc = ownerWin->GetWindowContext();
+-  if (!wc || !wc->ConsumeTransientUserGestureActivation()) {
++  // Whimsy: one request during the browser-dispatched MediaSession
++  // callback. This does not activate the document for any other API.
++  const bool automatic = std::exchange(mAutomaticRequestAllowed, false);
++  if (!wc || (!automatic && !wc->ConsumeTransientUserGestureActivation())) {
+     aRv.ThrowNotAllowedError(
+         "Document Picture-in-Picture requires user activation");
+     return nullptr;

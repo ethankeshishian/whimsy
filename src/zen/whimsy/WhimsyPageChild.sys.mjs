@@ -358,8 +358,13 @@ export class WhimsyPageChild extends JSWindowActorChild {
         this.setFollowerSource(message.data.on);
         return null;
       // wave3: floating calls (WhimsyCallPip).
+      case "Whimsy:CallAutoPip":
+        return this.callAutoPip();
+      case "Whimsy:CallAutoPipClose":
+        this.closeCallAutoPip();
+        return undefined;
       case "Whimsy:CallPip":
-        return this.callPip();
+        return this.callPip(message.data ?? {});
       // W26: follow the call's main video in the open PiP window.
       case "Whimsy:CallFollow":
         return this.callFollow(message.data ?? {});
@@ -547,6 +552,7 @@ export class WhimsyPageChild extends JSWindowActorChild {
   }
 
   didDestroy() {
+    this.closeCallAutoPip();
     this.stopCallControls();
     this.editObserver?.disconnect();
     this.editObserver = this.editMutations = null;
@@ -558,14 +564,80 @@ export class WhimsyPageChild extends JSWindowActorChild {
     );
   }
 
+  // The browser sends this only for a background tab capturing camera or
+  // microphone. Dispatch through MediaSession, never through page overrides
+  // of setActionHandler or requestWindow. No site or UA special cases.
+  async callAutoPip() {
+    const win = this.contentWindow;
+    const epoch = this._callAutoEpoch ??= 0;
+    if (!win?.documentPictureInPicture ||
+        typeof win.navigator.mediaSession.requestAutoPictureInPicture != "function") {
+      return false;
+    }
+    // An existing, manually opened site window belongs to the user.
+    if (win.documentPictureInPicture.window) {
+      return true;
+    }
+    // TabSelect and the content visibility update can cross in flight.
+    // Wait for visibility, with cancellation when the tab is revisited or
+    // the actor dies, rather than treating that ordering as no handler.
+    if (!win.document.hidden && !(await new Promise(resolve => {
+      const doc = win.document;
+      const finish = hidden => {
+        doc.removeEventListener("visibilitychange", changed);
+        if (this._callAutoVisibilityCancel == cancel) {
+          this._callAutoVisibilityCancel = null;
+        }
+        resolve(hidden);
+      };
+      const changed = () => { if (doc.hidden) { finish(true); } };
+      const cancel = () => finish(false);
+      this._callAutoVisibilityCancel = cancel;
+      doc.addEventListener("visibilitychange", changed);
+      changed();
+    }))) {
+      return false;
+    }
+    if (this._callAutoEpoch != epoch) {
+      return false;
+    }
+    try {
+      const opened = await win.navigator.mediaSession.requestAutoPictureInPicture();
+      const pip = win.documentPictureInPicture.window;
+      if (opened && pip) {
+        if (this._callAutoEpoch != epoch || !this.contentWindow ||
+            !Services.prefs.getBoolPref("whimsy.feature.call-pip", true) ||
+            !Services.prefs.getBoolPref("media.videocontrols.picture-in-picture.enabled", true)) {
+          pip.close();
+          return false;
+        }
+        this._callAutoWindow = Cu.getWeakReference(pip);
+        return true;
+      }
+    } catch (e) {} // No handler, a throwing handler, or requestWindow failure.
+    return false;
+  }
+
+  closeCallAutoPip() {
+    this._callAutoEpoch = (this._callAutoEpoch ?? 0) + 1;
+    this._callAutoVisibilityCancel?.();
+    try {
+      const pip = this._callAutoWindow?.get();
+      if (pip && !pip.closed) {
+        pip.close();
+      }
+    } catch (e) {}
+    this._callAutoWindow = null;
+  }
+
   // wave3: floating calls. Puts the call's main video (W26: another
-  // participant's before your own preview, then the biggest playing one,
-  // which is the active speaker's tile; see rankCallVideos) in
+  // participant's before your own preview, then speaking cues and size;
+  // see rankCallVideos) in
   // picture-in-picture, the way Firefox's own tab-switch PiP
   // does for a playing video. Call videos don't qualify for that one: their
   // sound plays from separate audio elements, so the videos are muted or
   // have no audio track. Returns whether it opened.
-  async callPip() {
+  async callPip({ backgroundOnly = false } = {}) {
     const doc = this.document;
     if (!doc) {
       return false;
@@ -584,6 +656,9 @@ export class WhimsyPageChild extends JSWindowActorChild {
     // before either window exists, which opened two windows.
     if (videos.some(v => v.isCloningElementVisually) || this._callPipOpening) {
       return false; // Already in picture-in-picture.
+    }
+    if (backgroundOnly && !doc.hidden) {
+      return false;
     }
     const [best] = this.rankCallVideos(this.liveCallVideos());
     if (!best) {
@@ -653,9 +728,54 @@ export class WhimsyPageChild extends JSWindowActorChild {
     return flips % 2 == 1;
   }
 
+  // W33: no public WebRTC API enumerates a page's peer connections, and an
+  // SFU's mixed audio cannot generally be mapped to a participant's video.
+  // Read the app's own speaking cues instead, scoped to ONE video's tile.
+  // A speaking label or a painted highlight wins before size. Ignore keyboard
+  // focus rings, whole-grid wrappers, and unrelated animated avatars.
+  // Limits: English accessible labels, selection outlines that look like
+  // speech, apps drawing cues on canvas, and indicators without semantics
+  // or a visible ring. Saturated borders/shadows also cover apps that paint
+  // their ring without outline; ordinary neutral tile borders do not count.
+  callSpeaking(video) {
+    const win = this.contentWindow;
+    const accent = value => [...value.matchAll(/rgba?\(([^)]+)\)/g)].some(([, components]) => {
+      const numbers = components.match(/[\d.]+/g)?.map(Number) ?? [];
+      return numbers.length >= 3 && (numbers.length < 4 || numbers[3] > 0) &&
+        Math.max(...numbers.slice(0, 3)) - Math.min(...numbers.slice(0, 3)) >= 40;
+    });
+    for (let el = video; el && el != this.document?.body; el = el.parentElement) {
+      if (el != video && el.querySelectorAll("video").length != 1) {
+        break;
+      }
+      const indicators = [el, ...el.querySelectorAll("[aria-label], [role='status']")];
+      if (indicators.some(node => {
+        if (node.closest('[aria-hidden="true"]') ||
+            !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+          return false;
+        }
+        const label = node.getAttribute("aria-label") || (node.getAttribute("role") == "status" ? node.textContent : "");
+        return /\b(speaking|talking)\b/i.test(label) && !/\b(not|isn't|stopped)\b/i.test(label);
+      })) {
+        return 2;
+      }
+      const style = win.getComputedStyle(el);
+      const outline = parseFloat(style.outlineWidth) > 0 &&
+          !["none", "hidden"].includes(style.outlineStyle) &&
+          style.outlineColor != "transparent" &&
+          !/^rgba\([^)]*,\s*0(?:\.0+)?\)$|\/\s*0(?:\.0+)?\)$/.test(style.outlineColor);
+      const border = ["Top", "Right", "Bottom", "Left"].some(side =>
+        parseFloat(style[`border${side}Width`]) >= 2 &&
+        !["none", "hidden"].includes(style[`border${side}Style`]) && accent(style[`border${side}Color`]));
+      if (!el.matches(":focus-within") && (outline || border || accent(style.boxShadow))) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+
   // Other people first, then unknown videos, then your own preview; within
-  // each, a playing tile before a stopped one (`stalled`), then the larger
-  // (a call's active speaker gets the big tile).
+  // each, a playing tile, the app's speaking cue, and the larger tile.
   rankCallVideos(videos, stalled = null) {
     const TIER = { remote: 0, unknown: 1, local: 2 };
     return videos
@@ -663,9 +783,12 @@ export class WhimsyPageChild extends JSWindowActorChild {
         video,
         tier: TIER[this.callVideoKind(video)],
         stopped: Number(video == stalled),
+        speaking: this.callSpeaking(video),
         area: this.area(video),
+        current: Number(video.isCloningElementVisually),
       }))
-      .sort((a, b) => a.tier - b.tier || a.stopped - b.stopped || b.area - a.area)
+      .sort((a, b) => a.tier - b.tier || a.stopped - b.stopped || b.speaking - a.speaking ||
+        b.area - a.area || b.current - a.current)
       .map(entry => entry.video);
   }
 

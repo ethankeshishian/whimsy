@@ -15,8 +15,10 @@
 // on in Whimsy), but call videos never qualify: their sound plays from
 // separate audio elements, so the videos are muted or silent. Here, a tab
 // counts as a call while it uses your camera or microphone (WebRTC), on
-// any site, and leaving it asks WhimsyPageChild to put the call's main
-// video in Firefox's picture-in-picture player. Firefox's own TabSelect
+// any site. W33: leaving first dispatches the site's enterpictureinpicture
+// MediaSession action, allowing one Document PiP request in that callback.
+// Without a site window, WhimsyPageChild puts the call's main video in
+// Firefox's picture-in-picture player. Firefox's own TabSelect
 // handling closes it again when you come back (the window opens while the
 // call's tab is in the background, which is how it marks an automatic
 // PiP), and closing the window by hand keeps it closed until you return
@@ -208,6 +210,15 @@ function keyMatches(keyEl, event) {
 
 export const WhimsyCallPip = {
   _closedByHand: new WeakSet(),
+  _autoPip: new WeakMap(),
+
+  closeAutoPip(browser) {
+    const attempt = this._autoPip.get(browser);
+    this._autoPip.delete(browser);
+    try {
+      attempt?.actor.sendAsyncMessage("Whimsy:CallAutoPipClose");
+    } catch (e) {} // Navigation may already have destroyed the actor.
+  },
 
   get enabled() {
     return (
@@ -621,7 +632,7 @@ export const WhimsyCallPip = {
 
   // W26: keeps the open call PiP on the call's main video (WhimsyPageChild
   // callFollow): another participant over your own preview, then the
-  // active speaker's (biggest) tile once it has led for FOLLOW_HOLD_MS.
+  // speaking tile (then size) once it has led for FOLLOW_HOLD_MS.
   // The window stays open and shows the new video in place. It also learns
   // whether the floating video is your own preview, for the cover.
   async followCall(pipWin, browser) {
@@ -721,7 +732,7 @@ export const WhimsyCallPip = {
   // half second (`tries` times) while it has none playing (W16-3: a call
   // with every camera off has no video to show; it floats once one
   // starts), for as long as the call's tab stays in the background.
-  floatWhenReady(browser, { tries = RETRY_TRIES } = {}) {
+  async floatWhenReady(browser, { tries = RETRY_TRIES } = {}) {
     if (this._closedByHand.has(browser)) {
       return;
     }
@@ -736,8 +747,30 @@ export const WhimsyCallPip = {
     if (!actor) {
       return;
     }
+    // W33: give the app its own floating UI first, once per departure.
+    // Keep the exact actor and attempt across awaits: a quick return,
+    // navigation, or another departure must not open a stale video PiP.
+    let attempt = this._autoPip.get(browser);
+    if (!attempt || attempt.actor != actor) {
+      this.closeAutoPip(browser);
+      attempt = { actor, result: actor.sendQuery("Whimsy:CallAutoPip").catch(() => false) };
+      this._autoPip.set(browser, attempt);
+    }
+    const opened = await attempt.result;
+    if (this._autoPip.get(browser) != attempt || !this.enabled ||
+        !this.isInCallBrowser(browser) || !this.isBackground(browser) ||
+        this._closedByHand.has(browser) ||
+        browser.browsingContext?.currentWindowGlobal?.getActor("WhimsyPage") != actor) {
+      if (this._autoPip.get(browser) == attempt) {
+        this.closeAutoPip(browser);
+      }
+      return;
+    }
+    if (opened) {
+      return;
+    }
     actor
-      .sendQuery("Whimsy:CallPip")
+      .sendQuery("Whimsy:CallPip", { backgroundOnly: true })
       .then(opened => {
         if (!opened && tries > 1) {
           win.setTimeout(() => this.floatWhenReady(browser, { tries: tries - 1 }), RETRY_MS);
@@ -1011,6 +1044,7 @@ export const WhimsyCallPip = {
     if (!browser) {
       return;
     }
+    this.closeAutoPip(browser);
     if (stopWatching) {
       try {
         browser.browsingContext?.currentWindowGlobal?.getActor("WhimsyPage")
@@ -1644,6 +1678,7 @@ export const WhimsyCallPip = {
   },
 
   onTabSelect(win, previous, selected) {
+    this.closeAutoPip(selected?.linkedBrowser);
     if (this.isInCall(selected)) {
       this._closedByHand.delete(selected.linkedBrowser);
     }

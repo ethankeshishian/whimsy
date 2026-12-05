@@ -1,0 +1,28 @@
+diff --git a/dom/media/mediasession/MediaSession.h b/dom/media/mediasession/MediaSession.h
+--- a/dom/media/mediasession/MediaSession.h
++++ b/dom/media/mediasession/MediaSession.h
+@@ -23,6 +23,7 @@
+ namespace dom {
+ 
+ class Document;
++class Promise;
+ 
+ // https://w3c.github.io/mediasession/#position-state
+ struct PositionState {
+@@ -78,6 +79,8 @@
+   // Use this method to trigger media session action handler asynchronously.
+   void NotifyHandler(const MediaSessionActionDetails& aDetails);
+ 
++  already_AddRefed<Promise> RequestAutoPictureInPicture(ErrorResult& aRv);
++
+   void Shutdown();
+ 
+   // `MediaStatusManager` would determine which media session is an active media
+@@ -109,6 +112,7 @@
+   void NotifyPositionStateChanged();
+ 
+   void DispatchNotifyHandler(const MediaSessionActionDetails& aDetails);
++  MOZ_CAN_RUN_SCRIPT bool DispatchAutoPictureInPicture();
+ 
+   MediaSessionActionHandler* GetActionHandler(MediaSessionAction aAction) const;
+ 

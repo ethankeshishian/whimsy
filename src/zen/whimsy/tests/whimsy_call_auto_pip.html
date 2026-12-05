@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Automatic call PiP fixture</title>
+<style>
+  #tiles { display: flex; gap: 12px; }
+  section { width: 240px; height: 180px; }
+  video { width: 240px; height: 180px; }
+</style>
+<div id="tiles">
+  <section id="ada"><video id="video-ada" muted autoplay playsinline></video></section>
+  <section id="ben"><video id="video-ben" muted autoplay playsinline></video></section>
+</div>
+<script>
+  let capture;
+  window.calls = 0;
+  window.lastAction = null;
+  window.hadActivation = null;
+  window.secondBlocked = false;
+  window.startCall = async () => {
+    capture = await navigator.mediaDevices.getUserMedia({ video: true });
+    await Promise.all([...document.querySelectorAll("video")].map(async video => {
+      video.srcObject = capture;
+      await video.play();
+    }));
+  };
+  window.endCall = () => {
+    documentPictureInPicture.window?.close();
+    capture?.getTracks().forEach(track => track.stop());
+    for (const video of document.querySelectorAll("video")) {
+      video.srcObject = null;
+    }
+  };
+  window.installHandler = mode => {
+    window.calls = 0;
+    window.secondBlocked = false;
+    navigator.mediaSession.setActionHandler("enterpictureinpicture", mode ? details => {
+      window.calls++;
+      window.lastAction = details.action;
+      window.hadActivation = navigator.userActivation.isActive;
+      if (mode == "throw") {
+        throw new Error("Fixture handler failed");
+      }
+      if (mode == "noop") {
+        return;
+      }
+      return (async () => { try {
+        const pip = await documentPictureInPicture.requestWindow(
+          mode == "invalid" ? { width: 300 } : { width: 320, height: 240 });
+        pip.document.body.textContent = "The site's call window";
+        for (const label of ["Microphone", "Camera", "Leave call"]) {
+          const button = pip.document.createElement("button");
+          button.textContent = label;
+          pip.document.body.append(button);
+        }
+        // Neither a second request nor arbitrary async work inherits the
+        // scoped exemption. No synthetic user gesture is used anywhere.
+        try {
+          await documentPictureInPicture.requestWindow();
+        } catch (error) {
+          window.secondBlocked = error.name == "NotAllowedError";
+        }
+      } catch (error) {
+        window.requestError = error.name;
+      } })();
+    } : null);
+  };
+  window.speak = (name, cue = "outline") => {
+    for (const tile of document.querySelectorAll("section")) {
+      tile.style.outline = tile.id == name && cue == "outline" ? "3px solid rgb(0, 160, 80)" : "none";
+      tile.style.boxShadow = tile.id == name && cue == "shadow" ? "inset 0 0 0 3px rgb(20, 100, 220)" : "none";
+      if (tile.id == name && cue == "label") {
+        tile.setAttribute("aria-label", `${name} is speaking`);
+      } else {
+        tile.removeAttribute("aria-label");
+      }
+    }
+  };
+</script>

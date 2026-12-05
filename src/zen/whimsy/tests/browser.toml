@@ -497,6 +497,11 @@ support-files = ["whimsy_call.html"]
 # "Camera off"), and follows the active speaker in the same window.
 ["browser_whimsy_call_pip_follow.js"]
 support-files = ["whimsy_call.html"]
+
+# W33: the site's MediaSession handler gets Document PiP before video PiP.
+["browser_whimsy_call_pip_document.js"]
+support-files = ["whimsy_call_auto_pip.html"]
+
 # batch3glance: Glance size (Compact / Standard / Wide).
 ["browser_whimsy_glance_button_contrast.js"]
 
