@@ -386,54 +386,29 @@ add_task(async function test_failed_start_pick_shows_toast() {
     // Exercise the actual puzzle-menu Engine control in both schemes.
     await whimsyBothSchemes("w33-chromium-start-failed-toast", async () => {
       closeToasts();
+      // Opening the test tab leaves Zen's address bar focused and floating
+      // (the site-data and puzzle buttons hide while it floats), so the
+      // panel anchors on the floating bar. Pressing in the panel blurs the
+      // bar, which drops back into the sidebar mid-press; the panel follows
+      // its anchor and the release can land outside the segment, so no
+      // click reaches it. A real pick opens the panel from the puzzle
+      // button with the bar closed: start from that state.
+      gURLBar.view.close();
+      gBrowser.selectedBrowser.focus();
+      await TestUtils.waitForCondition(
+        () => !gURLBar.focused && gURLBar.getAttribute("zen-floating-urlbar") != "true",
+        "The address bar is closed before the panel opens"
+      );
       const panel = await WhimsyWebKit.openExtensionsPanel(window);
+      Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The panel's anchor isn't a floating bar about to close");
       try {
         const chromium = panel.querySelector(
           '#whimsy-extensions-panel-engine-seg [data-value="chromium"]'
         );
         Assert.ok(chromium?.checkVisibility(), "Chromium is offered and visible after a failed start");
         const expected = notices + 1;
-        // DIAG (temporary)
-        const realCanStart = WhimsyChromiumPrompts._canStart;
-        const realSet = WhimsyWebKit.setTabEngine;
-        WhimsyChromiumPrompts._canStart = function (t = null) {
-          info(`DIAG _canStart tab=${!!t} same=${t == tab} stack=${new Error().stack.split("\n").slice(1, 6).join(" | ")}`);
-          return realCanStart.call(this, t);
-        };
-        WhimsyWebKit.setTabEngine = function (t, e, o) {
-          info(`DIAG setTabEngine ${e} same=${t == tab} offered=${WhimsyWebKit.chromiumOfferedForTab(t)} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
-          return realSet.call(this, t, e, o);
-        };
-        const geo = () => {
-          const b = chromium.getBoundingClientRect();
-          const o = panel.getOuterScreenRect();
-          const a = panel.anchorNode;
-          const ar = a?.getBoundingClientRect();
-          return `btn=${b.x},${b.y},${b.width} panelScreen=${o.x},${o.y},${o.width},${o.height} anchor=${a?.id}@${ar?.x},${ar?.y},${ar?.width} win=${window.mozInnerScreenX},${window.mozInnerScreenY} anims=${document.getAnimations().filter(x => x.playState == "running").map(x => (x.effect?.target?.id || x.effect?.target?.localName) + ":" + (x.animationName || x.transitionProperty || "js")).join(",")}`;
-        };
-        const onClick = ev => info(`DIAG ${ev.type} target=${ev.target.localName}#${ev.target.id}.${ev.target.className} value=${ev.target.closest?.("[data-value]")?.dataset.value} x=${ev.clientX} y=${ev.clientY} screen=${ev.screenX},${ev.screenY} ${geo()}`);
-        window.addEventListener("mouseup", onClick, true);
-        window.addEventListener("click", onClick, true);
-        window.addEventListener("mousedown", onClick, true);
-        const r = chromium.getBoundingClientRect();
-        info(`DIAG before click connected=${chromium.isConnected} rect=${r.x},${r.y},${r.width},${r.height} panel=${panel.state} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
-        info(`DIAG after click connected=${chromium.isConnected} panel=${panel.state}`);
-        for (let i = 0; i < 6; i++) {
-          info(`DIAG frame ${i} ${geo()}`);
-          await new Promise(r => requestAnimationFrame(r));
-        }
-        try {
-          await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
-        } finally {
-          info(`DIAG end connected=${chromium.isConnected} panel=${panel.state} notices=${notices} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
-          WhimsyChromiumPrompts._canStart = realCanStart;
-          WhimsyWebKit.setTabEngine = realSet;
-          window.removeEventListener("click", onClick, true);
-          window.removeEventListener("mousedown", onClick, true);
-          window.removeEventListener("mouseup", onClick, true);
-          info(`DIAG final ${geo()}`);
-        }
+        await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
         await assertToast(expected);
         await TestUtils.waitForCondition(
           () => panel.querySelector('#whimsy-extensions-panel-engine-seg [data-value="firefox"]')?.getAttribute("aria-checked") == "true",
