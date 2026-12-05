@@ -6372,6 +6372,11 @@ whimsy-ai-off-setup = Set up AI
 whimsy-ai-off-kept-text = Nothing in Whimsy uses AI. Your providers, connectors, and memories are kept on this Mac.
 whimsy-ai-off-turn-on = Turn on AI
 whimsy-ai-off-forget = Forget everything…
+whimsy-downloads-tidy-names =
+    .label = Tidy download names
+whimsy-downloads-renamed = Renamed to “{ $name }”
+whimsy-downloads-was = was { $name } · { $size }
+
 whimsy-ai-limits-heading = Off limits to AI
 whimsy-ai-limits-desc = True for chat, commands, routines, Whimsy’s agent, and outside agents. These can’t be changed.
 whimsy-ai-limits-private = Private tabs and windows

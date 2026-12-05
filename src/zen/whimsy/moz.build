@@ -240,6 +240,7 @@ EXTRA_JS_MODULES.whimsy += [
     "WhimsyTeach.sys.mjs",
     "WhimsyTeachHints.sys.mjs",
     "WhimsyTechRules.sys.mjs",
+    "WhimsyTidyDownloads.sys.mjs",
     "WhimsyTidyTitles.sys.mjs",
     "WhimsyTidyTitlesData.sys.mjs",
     "WhimsyTrails.sys.mjs",

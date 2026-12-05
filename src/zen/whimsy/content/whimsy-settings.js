@@ -1577,6 +1577,49 @@ var gWhimsySettings = {
 
 gWhimsySettings.init();
 
+// W33: one switch in Firefox's existing Downloads group. Reuse its native
+// setting-control/moz-toggle, including search, accessibility, and live prefs.
+document.addEventListener("DOMContentLoaded", () => {
+  const addTidyNames = id => {
+    if (id != "downloads") {
+      return;
+    }
+    const group = SettingGroupManager.get(id);
+    if (group.items.some(item => item.id == "whimsyTidyDownloadNames")) {
+      return;
+    }
+    const pref = "whimsy.downloads.tidy-names";
+    Preferences.addAll([{ id: pref, type: "bool" }]);
+    const available = () => Services.prefs.getBoolPref("whimsy.ai.enabled", false) &&
+      Services.prefs.getBoolPref("whimsy.feature.tidy-downloads", true);
+    Preferences.addSetting({
+      id: "whimsyTidyDownloadNames",
+      pref,
+      get: value => available() && value,
+      disabled: () => !available(),
+      visible: () => Services.prefs.getBoolPref("whimsy.feature.tidy-downloads", true),
+      setup: emitChange => {
+        const prefs = ["whimsy.ai.enabled", "whimsy.feature.tidy-downloads"];
+        for (const name of prefs) {
+          Services.prefs.addObserver(name, emitChange);
+        }
+        return () => {
+          for (const name of prefs) {
+            Services.prefs.removeObserver(name, emitChange);
+          }
+        };
+      },
+    });
+    group.items.push({ id: "whimsyTidyDownloadNames", l10nId: "whimsy-downloads-tidy-names", control: "moz-toggle" });
+    document.querySelector('setting-group[groupid="downloads"]')?.requestUpdate();
+  };
+  const unsubscribe = SettingGroupManager.onRegister(addTidyNames);
+  window.addEventListener("unload", unsubscribe, { once: true });
+  if (SettingGroupManager.has("downloads")) {
+    addTidyNames("downloads");
+  }
+}, { once: true });
+
 // batch9: spaces — Settings → Tab Management → Spaces: entry points for
 // Zen's existing per-space manager and space-routing rules (Air Traffic
 // Control), plus restoring a space Whimsy's archive feature hid. A second

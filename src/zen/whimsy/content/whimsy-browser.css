@@ -6001,8 +6001,13 @@ menupopup > [whimsy-menu-pref-hidden] {
   }
 
   /* Keep the complete restart explanation visible at the toast's usual width. */
-  & > vbox > label[data-l10n-id="whimsy-chromium-start-failed-toast"] {
+  & > vbox > label[data-l10n-id="whimsy-chromium-start-failed-toast"],
+  & > vbox > label[data-l10n-id="whimsy-downloads-renamed"] {
     white-space: normal;
+  }
+
+  & > vbox > label[data-l10n-id="whimsy-downloads-renamed"] {
+    overflow-wrap: anywhere;
   }
 
   & > button,

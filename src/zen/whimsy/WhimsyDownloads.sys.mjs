@@ -35,6 +35,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   Downloads: "resource://gre/modules/Downloads.sys.mjs",
   DownloadsCommon: "moz-src:///browser/components/downloads/DownloadsCommon.sys.mjs",
+  WhimsyTidyDownloads: "resource:///modules/whimsy/WhimsyTidyDownloads.sys.mjs",
   Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
 });
 
@@ -70,6 +71,7 @@ export const WhimsyDownloads = {
   // ---- Dock badge + bounce (once per session) ----
 
   async init() {
+    await lazy.WhimsyTidyDownloads.init();
     if (this._inited || AppConstants.platform != "macosx") {
       return;
     }
