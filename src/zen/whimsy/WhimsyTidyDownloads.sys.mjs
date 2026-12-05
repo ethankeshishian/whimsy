@@ -351,8 +351,10 @@ export const WhimsyTidyDownloads = {
       frame.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
       frame.tabIndex = -1;
       frame.className = "whimsy-download-text-frame";
+      // The frame's module announces itself; the iframe element's own "load"
+      // event never arrives for this chrome frame.
       const loaded = new Promise((resolve, reject) => {
-        frame.addEventListener("load", resolve, { once: true });
+        frame.addEventListener("whimsy-download-text-ready", resolve, { once: true });
         frame.addEventListener("error", () => reject(new Error("PDF extraction frame failed to load")), { once: true });
       });
       let aborted;
