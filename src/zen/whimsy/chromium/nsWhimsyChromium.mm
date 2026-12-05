@@ -1901,6 +1901,13 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
   if (whimsy::chromium_runtime::UseMockKeychain()) {
     AppendSwitch(aCmd, @"use-mock-keychain");
   }
+  // Test windows often sit behind others or on a hidden space; Chromium
+  // would mark such pages hidden and never produce a frame, so the harness
+  // would read the host's fallback fill instead of the page. Real use keeps
+  // Chromium's occlusion throttling.
+  if (xpc::IsInAutomation()) {
+    AppendSwitch(aCmd, @"disable-backgrounding-occluded-windows");
+  }
   // Gate 11: every request the browser process makes.
   if (gNetLogPath) {
     AppendSwitch(aCmd, @"log-net-log", gNetLogPath);

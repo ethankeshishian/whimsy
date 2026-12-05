@@ -486,7 +486,13 @@ add_task(async function test_opaque_canvas_and_native_popup_backdrop() {
       } catch (e) {
         // Report what was on screen, not just "timed out".
       }
-      Assert.ok(matches(actual, rgb), `${message}: wanted ${JSON.stringify(rgb)}, last sample ${JSON.stringify(actual)}`);
+      let page = "";
+      if (!matches(actual, rgb)) {
+        const vi = JSON.parse(svc().viewInfo(id));
+        page = ` (window occlusion ${vi.windowOcclusion}, page ${await evalIn(tab,
+          "document.visibilityState + ' ' + document.readyState + ' ' + innerWidth + 'x' + innerHeight")})`;
+      }
+      Assert.ok(matches(actual, rgb), `${message}: wanted ${JSON.stringify(rgb)}, last sample ${JSON.stringify(actual)}${page}`);
     };
     Assert.equal(host.webContentsVibrancy, false, "Chromium's web contents view opts out of AppKit vibrancy");
     Assert.equal(host.blendedLayers, 0, "No layer under the host blends the page with what is below it");
