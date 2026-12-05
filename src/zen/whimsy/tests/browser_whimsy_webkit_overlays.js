@@ -72,6 +72,8 @@ add_task(async function test_a_closed_panel_is_not_an_overlay() {
     const { open, atClose, after, stillMarkedOpen } = await exclusionsAtClose(type);
     info(`${what}: open ${JSON.stringify(open)}, at close ${JSON.stringify(atClose)} (panelopen still set: ${stillMarkedOpen}), after ${JSON.stringify(after)}`);
     Assert.equal(open.length, baseline.length + 1, `The open ${what} is an overlay`);
+    Assert.equal(open.at(-1)[4], "hit",
+      `The native ${what} takes hits without exposing Gecko's backdrop`);
     Assert.deepEqual(atClose, baseline, `When the ${what} closes the page sync no longer counts it`);
     Assert.deepEqual(after, baseline, `After the ${what} closed it isn't counted`);
   }

@@ -598,6 +598,74 @@ supplied test-run.log.
 - Added `test_failed_start_pick_shows_toast` to the already registered `browser_whimsy_chromium_ui.js`. Its existing service seam fakes failure without starting CEF. It covers repeated real puzzle-menu clicks, persistent picks, direct opens, exact text, no buttons, unchanged tabs/engine/overrides/rules, silent automatic loads, damaged-engine refusal, and healthy states. Includes light/dark screenshots and copy-clipping assertions for the owner's run.
 - Static validation: all three changed JS/module files pass `node --check`; `browser.toml` parses with tomllib; `git diff --check` passes. No builds, tests, imports, app runs, commits, or background jobs were run, per the owner's instructions. Browser/consumer tests and light/dark screenshot inspection remain for the owner. Direct module consumers: chromium_ui, chromium_offer, chromium_entry, chromium_spike, chromium_netlog, and chromium_parity. Other direct stylesheet consumers can be found with `rg -l 'whimsy-browser\.css' src/zen/whimsy/tests`.
 - Changes remain uncommitted on `lane/w33-cefnotice`; only Whimsy-owned paths changed.
+## 2026-12-04 — W33 enginepaint (uncommitted; owner runs validation)
+
+- Chromium paint: CEF is windowed, with native widgets, not OSR/PET_POPUP. Its installed `cef_types.h` explicitly says zero defaults to opaque white for windowed browsers, so zero settings alone are not a proven cause of desktop bleed-through. Added explicit opaque-white global/browser settings and a white host backing layer; Blink retains document-background and color-scheme control. The host previously stretched every direct subview to the page card; it now resizes only the browser's owning view and leaves popup geometry to CEF, without retaining views past close.
+- Shared popup artifact: `collectOverlayExclusions` treated native XUL popup-window bounds as drawn ChildView exclusions, exposing Gecko's dark or themed backdrop underneath them. Panels now reserve hits only; in-window toasts, find cards, and modal boxes remain drawn exclusions. This is a source-confirmed artifact path and the best explanation for the black/blue squares; identifying the owner's exact rectangles still requires native view/mask diagnostics with the offending popup open.
+- WebKit Retina: there is no snapshot-to-page rendering path. The custom host had no explicit backing-change handling, and standalone mask layers defaulted to 1x. Hosts and masks now follow the window's backing scale on attachment, frame updates, and backing-property changes; hosts do not rasterize the engine tree or draw an AppKit focus ring. WebKit retains its own layers and live view, explicitly fitted to the host in points. Whole-page blur is still a hypothesis pending Retina visual confirmation; `viewInfo` exposes actual host/page/mask scales and backing geometry to distinguish a host/mask problem from WebKit tile rendering.
+- WebKit UA: replaced hardcoded `Version/17.6` with the installed Safari's CFBundleShortVersionString, located through Launch Services (including cryptex installs), normalized to major.minor. Uses WebKit's native UA prefix and Safari's compatibility suffix, with a validated Safari 27.0 fallback if the Safari bundle is unavailable. This Mac's installed Safari reports 27.0.1, so tabs request Version/27.0. No per-site behavior or injected page styling.
+- Added regressions in `browser_whimsy_chromium_ui.js` for CEF settings, native host scale, light/dark canvases, explicit page backgrounds, popup hit/paint separation, and main-window pixels under an open/closed popup. Extended `browser_whimsy_webkit.js` for native geometry/Retina scale, popup-underlay pixels, runtime Safari UA format/version, and HTTP header agreement with navigator.userAgent. Extended `browser_whimsy_webkit_overlays.js` for native-popup hit-only exclusions.
+- Static validation only: the four changed JS/module files pass `node --check`, and `git diff --check` passes. No browser, mach, build, import, precheck, test, commit, background job, or wait loop. All edits are in Whimsy-owned files; Zen originals and the root engine tree are untouched. Native compilation and runtime/visual results are unverified.
+- Owner's direct consumer set: browser_whimsy_chromium_ui.js, browser_whimsy_chromium_spike.js, browser_whimsy_chromium_entry.js, browser_whimsy_chromium_offer.js, browser_whimsy_chromium_parity.js, browser_whimsy_chromium_netlog.js, browser_whimsy_chromium_engine.js, browser_whimsy_webkit.js, browser_whimsy_webkit_overlays.js, browser_whimsy_webkit_gaps.js, browser_whimsy_webkit_cookies.js, browser_whimsy_webkit_drm.js, and browser_whimsy_site_settings.js. The IDL and Objective-C++ changes require a native rebuild by the owner. Run the paint/scale suites headed on Retina; a move between Retina and 1x displays, the owner's sign-in page, and Google Docs remain the visual/compatibility confirmation.
+## 2026-12-04 — W33 darkstay: preserve dark surfaces on generated pages
+
+- Added an explicit paint role to WhimsyDarkContrast's CSS mapper. It runs the existing hue/luminance inversion, then chooses the lower-luminance candidate for a background and the higher-luminance candidate for a foreground. Already-dark backgrounds and already-light text retain their exact authored colours, and alpha is unchanged.
+- Classified visited/currentColor backgrounds, direct background reads, the document canvas background, animated background values, and themed field backgrounds. Text, borders, outlines, and inline SVG shapes are foregrounds. CSS background gradients carry their background role through software and WebRender stop conversion; border gradients carry a foreground role in both paths.
+- Engine changes live only in 11 whimsy-*.patch files under src/layout, src/gfx/layers, and src/widget. Kept the existing PresShell double-Escape change and emoji exemption. SVG image documents, raster/logo handling, 2D canvas drawing, and canvas image filters retain their existing image rules.
+- Added browser_whimsy_dark_pages_keepdark.js and its registered HTML fixture. Drawn-pixel assertions cover a black banner, a floating dark-grey menu, light text on both, the white body becoming dark with light text, dark navy/currentColor surfaces, sRGB/Oklab gradients, foreground borders/border gradients, contrast, and exact restoration when adaptation is off. Updated the existing contrast test's obsolete expectation that dark navigation turns light.
+- Validation: all 11 patches pass strict git apply --check using the shared engine's HEAD plus Zen patches in temporary preimages; all nine new patches also pass directly in ~/Repos/whimsy/engine. The two extended patches already exist in that imported engine, so their complete replacement patches were checked against reconstructed preimages. Correct hunk counts, JavaScript syntax, browser.toml parsing, and diff whitespace checks pass. The engine was never modified.
+- No mach, imports, builds, tests, or commits were run, as instructed. C++ compilation and drawn-pixel behavior remain for the owner's harness. The CSS mapper shares Zen's inversion flag, so manually enabled Smart Invert also receives the role-aware CSS rule; image consumers keep their existing mapping.
+## 2026-12-04 — W33 pinned and live-folder sublabels (uncommitted)
+
+- Root causes: the first away navigation kept zen-show-sublabel; provider text
+  was stored in that presentation attribute, so clearing it lost the label,
+  restoring it re-exposed text away from the item page, and window sync could
+  pair persistent visibility with default reset-button text. CSS :hover and
+  pending modifier listeners also outlived an interrupted hover during unload.
+- Added overlay HOTFIXES for ZenPinnedTabManager, ZenLiveFoldersManager,
+  ZenLiveFoldersUI, ZenWindowSync, and vertical-tabs.css. Canonical provider
+  text and item URL are saved independently; navigation, sleep, wake, restore,
+  provider refresh, and window sync derive visibility from the current page.
+  Explicit hover state and abortable key listeners are cleared on browser
+  replacement. Inactive window placeholders consult the window holding the
+  live page. No new UI, engine edits, or direct Zen edits.
+- Added and registered browser_whimsy_pinned_sublabel.js. It covers ordinary
+  pins and fake GitHub items, first and repeated navigation (including
+  pushState, fragments, and about:blank), direct discard and folder unload,
+  computed opacity before and after wake, interrupted hover, explicit reset,
+  saved provider metadata, SessionStore/UI restore inputs, legacy records,
+  provider refresh, and second-window restore, wake, reset, and navigation.
+- Static validation: node syntax checks pass for the regression and all four
+  affected JS modules; Python AST, browser.toml parsing/registration, exact
+  presence of all 16 sublabel HOTFIX replacements, and git diff --check pass.
+  Overlay apply and the final overlay check report 0 problems and 0 not applied.
+  No mach, build, import,
+  browser tests, or commits, per the owner. Browser behavior and full-process
+  restart remain for owner validation; the regression exercises the saved
+  SessionStore and live-folder UI restoration paths without restarting Gecko.
+- Relevant existing consumers include browser_whimsy_folder_tab_latest.js,
+  browser_whimsy_favicon_home.js, browser_whimsy_reopen_pinned.js,
+  browser_whimsy_live_folders_restart.js, browser_whimsy_live_folders_restore.js,
+  browser_whimsy_live_folders_reading.js, browser_whimsy_live_folders_resync.js,
+  browser_whimsy_zen_parity.js, browser_whimsy_secfix_spaces_sync.js, and
+  browser_whimsy_form_protection.js. All runtime/consumer runs are owner-only.
+
+## 2026-12-04 — W33 pinned-sublabel restore timeout follow-up (uncommitted)
+
+- The 106 passing assertions in the owner's lane log place the timeout at
+  the test's SSTabRestoring wait after SessionStore.setTabState on the already
+  discarded live item. SessionStore's restoreTab branch for a disconnected
+  browser updates its lazy history synchronously, without sending restore
+  history; SSTabRestoring is emitted by restoreHistoryComplete only after
+  insertion. The test waited before selecting the tab, so wake never ran.
+- Replaced that impossible event wait with assertions that the browser stays
+  disconnected and pending, and exposes the saved away URL. Provider metadata
+  still restores before wake, and all second-window, visibility, reset, and
+  canonical-text checks remain. Added info milestones around restore, wake,
+  flush, second-window startup, and reset for owner-run diagnostics.
+- Changed only the Whimsy regression and this log. No product or overlay
+  changes, direct Zen or engine edits, builds, tests, or commits. Runtime
+  validation remains with the owner.
 
 ## 2026-12-04 — W33 Meet: prefer the site's automatic Document PiP
 

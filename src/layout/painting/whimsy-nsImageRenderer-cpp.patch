@@ -1,0 +1,43 @@
+diff --git a/layout/painting/nsImageRenderer.cpp b/layout/painting/nsImageRenderer.cpp
+--- a/layout/painting/nsImageRenderer.cpp
++++ b/layout/painting/nsImageRenderer.cpp
+@@ -511,7 +511,8 @@
+                                     const nsRect& aDest, const nsRect& aFill,
+                                     const nsPoint& aAnchor,
+                                     const nsSize& aRepeatSize,
+-                                    const CSSIntRect& aSrc, float aOpacity) {
++                                    const CSSIntRect& aSrc, float aOpacity,
++                                    bool aIsBorderImage) {
+   if (!IsReady()) {
+     MOZ_ASSERT_UNREACHABLE(
+         "Ensure PrepareImage() has returned true before "
+@@ -582,7 +583,9 @@
+     }
+     case StyleImage::Tag::Gradient: {
+       nsCSSGradientRenderer renderer = nsCSSGradientRenderer::Create(
+-          aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize);
++          aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize,
++          aIsBorderImage ? whimsy::DarkColorRole::Foreground
++                         : whimsy::DarkColorRole::Background);
+ 
+       renderer.Paint(*ctx, aDest, aFill, aRepeatSize, aSrc, aDirtyRect,
+                      aOpacity);
+@@ -1066,7 +1069,7 @@
+           : fillRect;
+ 
+   return Draw(aPresContext, aRenderingContext, aDirtyRect, destTile, fillRect,
+-              destTile.TopLeft(), repeatSize, aSrc);
++              destTile.TopLeft(), repeatSize, aSrc, 1.0, true);
+ }
+ 
+ ImgDrawResult nsImageRenderer::DrawShapeImage(nsPresContext* aPresContext,
+@@ -1107,7 +1110,8 @@
+ 
+   if (mImage->IsGradient()) {
+     nsCSSGradientRenderer renderer = nsCSSGradientRenderer::Create(
+-        aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize);
++        aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize,
++        whimsy::DarkColorRole::Image);
+     nsRect dest(nsPoint(0, 0), mSize);
+     renderer.Paint(aRenderingContext, dest, dest, mSize,
+                    CSSIntRect::FromAppUnitsRounded(dest), dest, 1.0);

@@ -93,11 +93,13 @@ add_task(async function text_stays_readable_on_saturated_backgrounds() {
       ok(h >= lo && h <= hi, `${name} keeps its hue on the dark page (${background}, hue ${Math.round(h)})`);
       Assert.greater(contrast(background, dark.page), 1.4, `${name} still stands out from the dark page`);
     }
-    // Light, ordinary text stays light; a dark nav turns light, its text dark.
+    // Ordinary text becomes light, and dark navigation keeps its light text.
     Assert.greater(luminance(dark.cases["body text"].text), luminance(dark.cases["body text"].background),
       "Body text is light on the dark page");
-    Assert.less(luminance(dark.cases["dark nav"].text), luminance(dark.cases["dark nav"].background),
-      "A dark bar's white text turns dark on its now-light bar");
+    Assert.greater(luminance(dark.cases["dark nav"].text), luminance(dark.cases["dark nav"].background),
+      "A dark bar keeps its light text on its dark background");
+    Assert.deepEqual(dark.cases["dark nav"], light.cases["dark nav"],
+      "The dark bar and its already-light text keep their authored colours");
     ok(hue(dark.cases["blue link"].text) >= 200 && hue(dark.cases["blue link"].text) <= 260, "The link stays blue");
   });
   await SpecialPowers.popPrefEnv();

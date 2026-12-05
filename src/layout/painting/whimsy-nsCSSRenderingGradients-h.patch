@@ -1,0 +1,64 @@
+diff --git a/layout/painting/nsCSSRenderingGradients.h b/layout/painting/nsCSSRenderingGradients.h
+--- a/layout/painting/nsCSSRenderingGradients.h
++++ b/layout/painting/nsCSSRenderingGradients.h
+@@ -9,6 +9,7 @@
+ #include "gfxRect.h"
+ #include "gfxUtils.h"
+ #include "mozilla/gfx/2D.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "mozilla/webrender/webrender_ffi.h"
+ #include "nsStyleStruct.h"
+ 
+@@ -42,11 +43,13 @@
+   ColorStopInterpolator(
+       const nsTArray<ColorStop>& aStops,
+       const StyleColorInterpolationMethod& aStyleColorInterpolationMethod,
+-      bool aExtend, const nsIFrame* aFrame)
++      bool aExtend, const nsIFrame* aFrame,
++      whimsy::DarkColorRole aRole = whimsy::DarkColorRole::Foreground)
+       : mStyleColorInterpolationMethod(aStyleColorInterpolationMethod),
+         mStops(aStops),
+         mExtend(aExtend),
+-        mFrame(aFrame) {}
++        mFrame(aFrame),
++        mColorRole(aRole) {}
+ 
+   void CreateStops() {
+     // This loop intentionally iterates extra stops at the beginning and end
+@@ -97,7 +100,8 @@
+             Servo_InterpolateColor(mStyleColorInterpolationMethod,
+                                    &start.mColor, &end.mColor, progress);
+         static_cast<T*>(this)->CreateStop(float(position),
+-                                          gfx::ToDeviceColor(color, mFrame));
++            gfx::ToDeviceColor(whimsy::MapDarkStyleColor(
++                color.ToColor(nullptr), mFrame, mColorRole)));
+       }
+     }
+   }
+@@ -110,6 +114,7 @@
+   // StyleHueInterpolationMethod::Longer (only valid for hsl/hwb/lch/oklch).
+   bool mExtend;
+   const nsIFrame* mFrame;
++  whimsy::DarkColorRole mColorRole = whimsy::DarkColorRole::Background;
+ 
+   // This could be made tunable, but at 1.0/128 the error is largely
+   // irrelevant, as WebRender re-encodes it to 128 pairs of stops.
+@@ -130,7 +135,9 @@
+                                       ComputedStyle* aComputedStyle,
+                                       const nsIFrame* aFrame,
+                                       const StyleGradient& aGradient,
+-                                      const nsSize& aIntrinsiceSize);
++                                      const nsSize& aIntrinsiceSize,
++                                      whimsy::DarkColorRole aRole =
++                                          whimsy::DarkColorRole::Background);
+ 
+   /**
+    * Draw the gradient to aContext
+@@ -197,6 +204,7 @@
+ 
+   nsPresContext* mPresContext;
+   const nsIFrame* mFrame;
++  whimsy::DarkColorRole mColorRole = whimsy::DarkColorRole::Background;
+   const StyleGradient* mGradient;
+   nsTArray<ColorStop> mStops;
+   gfxPoint mLineStart, mLineEnd;  // only for linear/radial gradients

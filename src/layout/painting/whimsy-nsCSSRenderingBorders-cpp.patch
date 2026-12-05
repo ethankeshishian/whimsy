@@ -1,0 +1,12 @@
+diff --git a/layout/painting/nsCSSRenderingBorders.cpp b/layout/painting/nsCSSRenderingBorders.cpp
+--- a/layout/painting/nsCSSRenderingBorders.cpp
++++ b/layout/painting/nsCSSRenderingBorders.cpp
+@@ -3631,7 +3631,7 @@
+       const StyleGradient& gradient = *mImageRenderer.GetGradientData();
+       nsCSSGradientRenderer renderer = nsCSSGradientRenderer::Create(
+           aForFrame->PresContext(), aForFrame->Style(), aForFrame, gradient,
+-          mImageSize);
++          mImageSize, whimsy::DarkColorRole::Foreground);
+ 
+       wr::ExtendMode extendMode;
+       nsTArray<wr::GradientStop> stops;

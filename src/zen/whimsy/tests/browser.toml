@@ -1552,6 +1552,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_blend.html", "w
 ["browser_whimsy_dark_pages_contrast.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 
+# W33: backgrounds only darken, and foregrounds only lighten.
+["browser_whimsy_dark_pages_keepdark.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_keepdark.html"]
+
 # W33: a light landing page: call-to-action text stays readable, dark one-colour raster logos are lightened, a modal scrim still dims the page.
 ["browser_whimsy_dark_pages_landing.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]
@@ -1786,3 +1790,6 @@ support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]
 
 # W32 perf (P10, plan §4.8): resting on a link on an https page opens a speculative connection to its host, never a load; passing over, private windows, and the speculative-connect prefs leave it alone.
 ["browser_whimsy_warm.js"]
+
+# W33: pinned and live-folder subtitles across navigation, sleep, restore, and window sync.
+["browser_whimsy_pinned_sublabel.js"]
