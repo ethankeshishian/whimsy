@@ -345,25 +345,30 @@ export const WhimsyTidyDownloads = {
         return "";
       }
       const frame = win.document.createElementNS(HTML, "iframe");
-      frame.hidden = true;
-      let rejectLoad;
+      // Use an offscreen layout frame so extraction startup does not depend
+      // on activation of a display:none chrome subframe.
+      frame.setAttribute("aria-hidden", "true");
+      frame.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+      frame.tabIndex = -1;
+      frame.className = "whimsy-download-text-frame";
       const loaded = new Promise((resolve, reject) => {
-        rejectLoad = reject;
         frame.addEventListener("load", resolve, { once: true });
-        frame.addEventListener("error", reject, { once: true });
+        frame.addEventListener("error", () => reject(new Error("PDF extraction frame failed to load")), { once: true });
       });
-      frame.src = "chrome://browser/content/whimsy/whimsy-download-text.html";
-      win.document.documentElement.append(frame);
-      const aborted = () => {
-        rejectLoad(signal.reason);
-        frame.remove();
-      };
-      signal.addEventListener("abort", aborted, { once: true });
+      let aborted;
+      const cancelled = new Promise((resolve, reject) => {
+        aborted = () => reject(signal.reason);
+        signal.addEventListener("abort", aborted, { once: true });
+      });
       try {
         signal.throwIfAborted();
-        await loaded;
-        signal.throwIfAborted();
-        return await frame.contentWindow.whimsyDownloadPDFText(bytes, signal);
+        frame.src = "chrome://browser/content/whimsy/whimsy-download-text.html";
+        win.document.documentElement.append(frame);
+        return await Promise.race([cancelled, (async () => {
+          await loaded;
+          signal.throwIfAborted();
+          return frame.contentWindow.whimsyDownloadPDFText(bytes, signal);
+        })()]);
       } finally {
         signal.removeEventListener("abort", aborted);
         frame.remove();
