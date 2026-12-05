@@ -314,6 +314,8 @@ add_task(async function test_failed_start_pick_shows_toast() {
     ["whimsy.feature.chromium-tabs", true],
     ["whimsy.webkit.sites", "{}"],
     ["whimsy.chromium.sites", "{}"],
+    // The puzzle button the person clicks (Zen hides it by default).
+    ["zen.theme.hide-unified-extensions-button", false],
   ] });
   const server = startLocalServer();
   const restore = [];
@@ -386,35 +388,23 @@ add_task(async function test_failed_start_pick_shows_toast() {
     // Exercise the actual puzzle-menu Engine control in both schemes.
     await whimsyBothSchemes("w33-chromium-start-failed-toast", async () => {
       closeToasts();
-      // Opening the test tab leaves Zen's address bar focused and floating
-      // (the site-data and puzzle buttons hide while it floats), so the
-      // panel anchors on the floating bar. Pressing in the panel blurs the
-      // bar, which drops back into the sidebar mid-press; the panel follows
-      // its anchor and the release can land outside the segment, so no
-      // click reaches it. A real pick opens the panel from the puzzle
-      // button with the bar closed: start from that state.
-      gURLBar.view.close();
-      gBrowser.selectedBrowser.focus();
+      // Open the panel as a person does, from the puzzle button, so it
+      // hangs there. Opened from code with the button hidden, it fell back
+      // to #urlbar, and a popup anchored there floats Zen's address bar
+      // open; the press in the panel collapsed the bar back into the
+      // sidebar, the panel followed its anchor mid-press, and the release
+      // could land off the segment, so no click (and no notice) happened.
+      const puzzle = document.getElementById("unified-extensions-button");
       await TestUtils.waitForCondition(
-        () => !gURLBar.focused && gURLBar.getAttribute("zen-floating-urlbar") != "true",
-        "The address bar is closed before the panel opens"
+        () => puzzle.checkVisibility() && puzzle.getBoundingClientRect().width > 0,
+        "The puzzle button shows"
       );
-      // DIAG (temporary)
-      const fl = () => `float=${gURLBar.getAttribute("zen-floating-urlbar")} focused=${gURLBar.focused} open=${gURLBar.hasAttribute("breakout-extend")} active=${document.activeElement?.localName}#${document.activeElement?.id} fm=${Services.focus.focusedElement?.localName}#${Services.focus.focusedElement?.id} activeWin=${Services.focus.activeWindow == window}`;
-      const onFocus = ev => info(`DIAG ${ev.type} ${ev.target.localName}#${ev.target.id} ${fl()} stack=${new Error().stack.split("\n").slice(1, 12).join(" | ")}`);
-      window.addEventListener("focus", onFocus, true);
-      window.addEventListener("blur", onFocus, true);
-      const mo = new MutationObserver(() => info(`DIAG mutation ${fl()}`));
-      mo.observe(gURLBar, { attributes: true, attributeFilter: ["zen-floating-urlbar", "breakout-extend"] });
-      info(`DIAG pre-open ${fl()} anchors=${["unified-extensions-button", "zen-site-data-icon-button"].map(id => { const e = document.getElementById(id); return id + ":" + (e ? e.getBoundingClientRect().width + "/" + e.checkVisibility() : "none"); }).join(",")}`);
-      const panel = await WhimsyWebKit.openExtensionsPanel(window);
-      info(`DIAG post-open ${fl()} anchor=${panel.anchorNode?.id}`);
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      info(`DIAG post-open+2 ${fl()}`);
-      window.removeEventListener("focus", onFocus, true);
-      window.removeEventListener("blur", onFocus, true);
-      mo.disconnect();
-      Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The panel's anchor isn't a floating bar about to close");
+      const panel = WhimsyWebKit.ensureExtensionsPanel(window);
+      const shown = BrowserTestUtils.waitForPopupEvent(panel, "shown");
+      EventUtils.synthesizeMouseAtCenter(puzzle, {}, window);
+      await shown;
+      Assert.equal(panel.anchorNode, puzzle, "The panel hangs on the puzzle button");
+      Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The address bar stays in place");
       try {
         const chromium = panel.querySelector(
           '#whimsy-extensions-panel-engine-seg [data-value="chromium"]'
