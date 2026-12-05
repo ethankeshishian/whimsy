@@ -404,7 +404,19 @@ add_task(async function test_failed_start_pick_shows_toast() {
           info(`DIAG setTabEngine ${e} same=${t == tab} offered=${WhimsyWebKit.chromiumOfferedForTab(t)} installed=${WhimsyChromiumSpike._installed}`);
           return realSet.call(this, t, e, o);
         };
-        const onClick = ev => info(`DIAG ${ev.type} target=${ev.target.localName}#${ev.target.id}.${ev.target.className} value=${ev.target.closest?.("[data-value]")?.dataset.value} x=${ev.clientX} y=${ev.clientY}`);
+        const geo = () => {
+          const b = chromium.getBoundingClientRect();
+          const o = panel.getOuterScreenRect();
+          const a = panel.anchorNode;
+          const ar = a?.getBoundingClientRect();
+          return `btn=${b.x},${b.y},${b.width} panelScreen=${o.x},${o.y},${o.width},${o.height} anchor=${a?.id}@${ar?.x},${ar?.y},${ar?.width} win=${window.mozInnerScreenX},${window.mozInnerScreenY} anims=${document.getAnimations().filter(x => x.playState == "running").map(x => (x.effect?.target?.id || x.effect?.target?.localName) + ":" + (x.animationName || x.transitionProperty || "js")).join(",")}`;
+        };
+        const onClick = ev => info(`DIAG ${ev.type} target=${ev.target.localName}#${ev.target.id}.${ev.target.className} value=${ev.target.closest?.("[data-value]")?.dataset.value} x=${ev.clientX} y=${ev.clientY} screen=${ev.screenX},${ev.screenY} ${geo()}`);
+        window.addEventListener("mouseup", onClick, true);
+        for (let i = 0; i < 4; i++) {
+          info(`DIAG frame ${i} ${geo()}`);
+          await new Promise(r => requestAnimationFrame(r));
+        }
         window.addEventListener("click", onClick, true);
         window.addEventListener("mousedown", onClick, true);
         const r = chromium.getBoundingClientRect();
@@ -419,6 +431,8 @@ add_task(async function test_failed_start_pick_shows_toast() {
           WhimsyWebKit.setTabEngine = realSet;
           window.removeEventListener("click", onClick, true);
           window.removeEventListener("mousedown", onClick, true);
+          window.removeEventListener("mouseup", onClick, true);
+          info(`DIAG final ${geo()}`);
         }
         await assertToast(expected);
         await TestUtils.waitForCondition(
