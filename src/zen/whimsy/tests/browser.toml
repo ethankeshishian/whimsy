@@ -640,6 +640,8 @@ support-files = ["whimsy_redact.html"]
 # wave5/lan: Local servers live folder (localhost dev servers, visible-only polling).
 ["browser_whimsy_live_folders_local_servers.js"]
 
+["browser_whimsy_local_projects.js"]
+
 ["browser_whimsy_live_folders_restart.js"]
 
 # wave5: live blocks in Notes (/embed, tab drop, crop, container, private, lazy load).
