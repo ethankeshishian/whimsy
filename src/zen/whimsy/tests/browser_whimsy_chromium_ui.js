@@ -401,7 +401,7 @@ add_task(async function test_failed_start_pick_shows_toast() {
           return realCanStart.call(this, t);
         };
         WhimsyWebKit.setTabEngine = function (t, e, o) {
-          info(`DIAG setTabEngine ${e} same=${t == tab} offered=${WhimsyWebKit.chromiumOfferedForTab(t)} installed=${WhimsyChromiumSpike._installed}`);
+          info(`DIAG setTabEngine ${e} same=${t == tab} offered=${WhimsyWebKit.chromiumOfferedForTab(t)} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
           return realSet.call(this, t, e, o);
         };
         const geo = () => {
@@ -416,7 +416,7 @@ add_task(async function test_failed_start_pick_shows_toast() {
         window.addEventListener("click", onClick, true);
         window.addEventListener("mousedown", onClick, true);
         const r = chromium.getBoundingClientRect();
-        info(`DIAG before click connected=${chromium.isConnected} rect=${r.x},${r.y},${r.width},${r.height} panel=${panel.state} installed=${WhimsyChromiumSpike._installed}`);
+        info(`DIAG before click connected=${chromium.isConnected} rect=${r.x},${r.y},${r.width},${r.height} panel=${panel.state} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
         info(`DIAG after click connected=${chromium.isConnected} panel=${panel.state}`);
         for (let i = 0; i < 6; i++) {
@@ -426,7 +426,7 @@ add_task(async function test_failed_start_pick_shows_toast() {
         try {
           await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
         } finally {
-          info(`DIAG end connected=${chromium.isConnected} panel=${panel.state} notices=${notices} installed=${WhimsyChromiumSpike._installed}`);
+          info(`DIAG end connected=${chromium.isConnected} panel=${panel.state} notices=${notices} installed=${WhimsyChromiumSpike._installed} ${geo()}`);
           WhimsyChromiumPrompts._canStart = realCanStart;
           WhimsyWebKit.setTabEngine = realSet;
           window.removeEventListener("click", onClick, true);
