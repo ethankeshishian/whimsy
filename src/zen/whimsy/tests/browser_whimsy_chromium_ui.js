@@ -314,8 +314,6 @@ add_task(async function test_failed_start_pick_shows_toast() {
     ["whimsy.feature.chromium-tabs", true],
     ["whimsy.webkit.sites", "{}"],
     ["whimsy.chromium.sites", "{}"],
-    // The puzzle button the person clicks (Zen hides it by default).
-    ["zen.theme.hide-unified-extensions-button", false],
   ] });
   const server = startLocalServer();
   const restore = [];
@@ -388,22 +386,18 @@ add_task(async function test_failed_start_pick_shows_toast() {
     // Exercise the actual puzzle-menu Engine control in both schemes.
     await whimsyBothSchemes("w33-chromium-start-failed-toast", async () => {
       closeToasts();
-      // Open the panel as a person does, from the puzzle button, so it
-      // hangs there. Opened from code with the button hidden, it fell back
-      // to #urlbar, and a popup anchored there floats Zen's address bar
-      // open; the press in the panel collapsed the bar back into the
-      // sidebar, the panel followed its anchor mid-press, and the release
-      // could land off the segment, so no click (and no notice) happened.
-      const puzzle = document.getElementById("unified-extensions-button");
+      // Start with the address bar closed, as a person picking from the
+      // panel has it (opening the test tab can leave it focused).
+      gURLBar.view.close();
+      gBrowser.selectedBrowser.focus();
       await TestUtils.waitForCondition(
-        () => puzzle.checkVisibility() && puzzle.getBoundingClientRect().width > 0,
-        "The puzzle button shows"
+        () => !gURLBar.focused && gURLBar.getAttribute("zen-floating-urlbar") != "true",
+        "The address bar is closed before the panel opens"
       );
-      const panel = WhimsyWebKit.ensureExtensionsPanel(window);
-      const shown = BrowserTestUtils.waitForPopupEvent(panel, "shown");
-      EventUtils.synthesizeMouseAtCenter(puzzle, {}, window);
-      await shown;
-      Assert.equal(panel.anchorNode, puzzle, "The panel hangs on the puzzle button");
+      const panel = await WhimsyWebKit.openExtensionsPanel(window);
+      // A panel hung on #urlbar floats the bar open; the press in the panel
+      // then drops it back and the panel jumps away mid-click.
+      Assert.notEqual(panel.anchorNode?.id, "urlbar", "The panel doesn't hang on the address bar");
       Assert.notEqual(gURLBar.getAttribute("zen-floating-urlbar"), "true", "The address bar stays in place");
       try {
         const chromium = panel.querySelector(
@@ -411,20 +405,7 @@ add_task(async function test_failed_start_pick_shows_toast() {
         );
         Assert.ok(chromium?.checkVisibility(), "Chromium is offered and visible after a failed start");
         const expected = notices + 1;
-        // DIAG (temporary)
-        const d = e => { const r = e?.getBoundingClientRect(); return r ? `${e.localName}#${e.id}[${e.dataset?.value ?? ""}]@${r.x},${r.y},${r.width}x${r.height}` : "none"; };
-        const onEv = ev => info(`DIAG ${ev.type} target=${d(ev.target)} orig=${d(ev.originalTarget)} panel=${panel.state} defPrev=${ev.defaultPrevented}`);
-        for (const t of ["mousedown", "mouseup", "click", "command", "popuphiding", "popupshowing"]) { window.addEventListener(t, onEv, true); }
-        const origSet = WhimsyWebKit.setTabEngine;
-        WhimsyWebKit.setTabEngine = function (...a) { info(`DIAG setTabEngine ${a[1]} sameTab=${a[0] == gBrowser.selectedTab}`); const r = origSet.apply(this, a); Promise.resolve(r).then(v => info(`DIAG setTabEngine -> ${v} notices=${notices}`)); return r; };
-        const cr = chromium.getBoundingClientRect();
-        const pt = window.windowUtils.elementFromPoint(cr.x + cr.width / 2, cr.y + cr.height / 2, true, false);
-        info(`DIAG pre-pick seg=${d(chromium)} atPoint=${d(pt)} panelRect=${d(panel)} panelState=${panel.state} disabled=${chromium.getAttribute("aria-disabled")} checked=${chromium.getAttribute("aria-checked")} cs=${getComputedStyle(chromium).pointerEvents}`);
         EventUtils.synthesizeMouseAtCenter(chromium, {}, window);
-        await new Promise(r => window.setTimeout(r, 1000));
-        info(`DIAG post-pick notices=${notices} panelState=${panel.state} seg=${d(chromium)}`);
-        for (const t of ["mousedown", "mouseup", "click", "command", "popuphiding", "popupshowing"]) { window.removeEventListener(t, onEv, true); }
-        WhimsyWebKit.setTabEngine = origSet;
         await TestUtils.waitForCondition(() => notices == expected, "The pick shows the notice");
         await assertToast(expected);
         await TestUtils.waitForCondition(
