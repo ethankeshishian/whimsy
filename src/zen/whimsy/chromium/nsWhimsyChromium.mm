@@ -689,6 +689,7 @@ struct TabEntry {
   bool mBelow = true;
   bool mVisible = true;
   bool mLoading = false;
+  uint32_t mCanvasChecks = 0;
   bool mCanGoBack = false;
   bool mCanGoForward = false;
   nsCString mRequestedStyle;
@@ -2457,30 +2458,29 @@ static bool PageCanvasIsStale(TabEntry* aEntry) {
 // and if the race was lost, have Chromium draw one more frame (a forced
 // redraw, with nothing the page can see) so the swap applies the colour.
 static void ScheduleCanvasCheck(uint32_t aId) {
-  for (uint32_t delayMs : {150u, 600u, 1500u}) {
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return;
+  }
+  // Only the latest load's checks run; a load reports its end more than once.
+  uint32_t generation = ++entry->mCanvasChecks;
+  for (uint32_t delayMs : {150u, 600u, 1500u, 4000u}) {
     NS_DelayedDispatchToCurrentThread(
-        NS_NewRunnableFunction("WhimsyChromium::CanvasCheck",
-                               [aId] {
-                                 TabEntry* entry = FindEntry(aId);
-                                 if (!entry || entry->mLoading ||
-                                     !PageCanvasIsStale(entry)) {
-                                   return;
-                                 }
-                                 cef_browser_host_t* host = HostOf(entry);
-                                 if (host) {
-                                   CefStr method(@"Page.captureScreenshot");
-                                   int diagId = host->execute_dev_tools_method(  // DIAG
-                                       host, 0, method.get(), nullptr);
-                                   NSMutableArray* diagC = [NSMutableArray array];  // DIAG
-                                   CollectPageCanvases(entry->mHost, diagC);  // DIAG
-                                   fprintf(stderr, "WHIMSY-DIAG stale tab %u id %d canvases %lu hiddenAnc %d occl %lu\n", aId, diagId, (unsigned long)diagC.count, (int)[entry->mHost isHiddenOrHasHiddenAncestor], (unsigned long)entry->mHost.window.occlusionState);  // DIAG
-                                   NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId] {  // DIAG
-                                     TabEntry* e = FindEntry(aId);  // DIAG
-                                     fprintf(stderr, "WHIMSY-DIAG after nudge tab %u stale %d\n", aId, e ? (int)PageCanvasIsStale(e) : -1);  // DIAG
-                                   }), 400);  // DIAG
-                                 }
-                                 Rel(host);
-                               }),
+        NS_NewRunnableFunction(
+            "WhimsyChromium::CanvasCheck",
+            [aId, generation] {
+              TabEntry* entry = FindEntry(aId);
+              if (!entry || entry->mCanvasChecks != generation ||
+                  entry->mLoading || !PageCanvasIsStale(entry)) {
+                return;
+              }
+              cef_browser_host_t* host = HostOf(entry);
+              if (host) {
+                CefStr method(@"Page.captureScreenshot");
+                host->execute_dev_tools_method(host, 0, method.get(), nullptr);
+              }
+              Rel(host);
+            }),
         delayMs);
   }
 }
