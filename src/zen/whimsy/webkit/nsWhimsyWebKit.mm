@@ -88,6 +88,35 @@ static bool HasPersistentDataStoreAPI() {
          [storeClass respondsToSelector:@selector(dataStoreForIdentifier:)];
 }
 
+// WKWebView omits Safari's Version token. Use the installed system Safari,
+// including its cryptex location, rather than freezing every tab at Safari 17.
+// Keep WebKit's own platform/AppleWebKit prefix; only supply its application
+// suffix. Safari's compatibility token remains 605.1.15, not CFBundleVersion
+// (which is a framework build number such as 22625).
+static NSString* SystemSafariVersion() {
+  NSURL* url = [[NSWorkspace sharedWorkspace]
+      URLForApplicationWithBundleIdentifier:@"com.apple.Safari"];
+  NSBundle* safari = url ? [NSBundle bundleWithURL:url] : nil;
+  NSString* version = [safari objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+  NSRegularExpression* format = [NSRegularExpression
+      regularExpressionWithPattern:@"^[0-9]+\\.[0-9]+(\\.[0-9]+)*$"
+                           options:0 error:nil];
+  if (![version isKindOfClass:[NSString class]] ||
+      ![format firstMatchInString:version options:0
+                           range:NSMakeRange(0, version.length)]) {
+    // Safari may have been removed. A valid Safari 27 UA is the fallback,
+    // never a macOS or framework build number masquerading as its version.
+    version = @"27.0";
+  }
+  return version;
+}
+
+static NSString* SafariApplicationName() {
+  NSArray* parts = [SystemSafariVersion() componentsSeparatedByString:@"."];
+  return [NSString stringWithFormat:@"Version/%@.%@ Safari/605.1.15",
+                                    parts[0], parts[1]];
+}
+
 static BOOL WhimsyAcceptsFirstMouseIMP(id self, SEL _cmd, NSEvent* aEvent) {
   return YES;
 }
@@ -132,12 +161,23 @@ static void EnsureViewHierarchyAcceptsFirstMouse(NSView* aView) {
     self.wantsLayer = YES;
     self.layer.masksToBounds = YES;
     self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.focusRingType = NSFocusRingTypeNone;
   }
   return self;
 }
 
 - (BOOL)isFlipped {
   return YES;
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  whimsy::UpdateEngineHostScale(self);
+}
+
+- (void)viewDidChangeBackingProperties {
+  [super viewDidChangeBackingProperties];
+  whimsy::UpdateEngineHostScale(self);
 }
 
 - (BOOL)acceptsFirstMouse:(NSEvent*)aEvent {
@@ -2256,7 +2296,7 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
   // Safari-style Version/x Safari/y user-agent suffix so sites recognize
   // WebKit as Safari rather than an embedded web view.
   @try {
-    [config setValue:@"Version/17.6 Safari/605.1.15"
+    [config setValue:SafariApplicationName()
               forKey:@"applicationNameForUserAgent"];
     id prefs = [config valueForKey:@"preferences"];
     if (prefs) {
@@ -2392,6 +2432,10 @@ nsWhimsyWebKit::SetFrame(uint32_t aId, double aX, double aY, double aWidth,
                                             toView:hostParent];
   }
   [entry->mHost setFrame:frameInParent];
+  // Keep a live, point-sized WKWebView. WebKit handles its own Retina tiles;
+  // never resize a snapshot or multiply the frame by the backing scale.
+  [entry->mWebView setFrame:entry->mHost.bounds];
+  whimsy::UpdateEngineHostScale(entry->mHost);
   [entry->mHost setCornerRadius:std::max(0.0, aRadius)];
   entry->mHoleRadius = std::max(0.0, aRadius);
   if (entry->mBelow) {
@@ -2970,6 +3014,32 @@ nsWhimsyWebKit::SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX,
                                   nsAString& aOut) {
   NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   return ::whimsy::SampleWindowColor(aWindow, aX, aY, aWidth, aHeight, aOut);
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyWebKit::ViewInfo(uint32_t aId, nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry || !entry->mHost || !entry->mWebView) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  whimsy::EngineViewInfo(entry->mHost, entry->mWebView, entry->mChildView, aOut);
+  NSData* data = [nsCocoaUtils::ToNSString(aOut)
+      dataUsingEncoding:NSUTF8StringEncoding];
+  NSMutableDictionary* info = [[NSJSONSerialization JSONObjectWithData:data
+      options:NSJSONReadingMutableContainers error:nil] mutableCopy];
+  // Read the configuration actually passed to WebKit, and independently
+  // report the installed Safari version for UA regression assertions.
+  info[@"applicationName"] = [[entry->mWebView valueForKey:@"configuration"]
+      valueForKey:@"applicationNameForUserAgent"] ?: @"";
+  info[@"systemSafariVersion"] = SystemSafariVersion();
+  data = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+  [info release];
+  NSString* json = [[[NSString alloc] initWithData:data
+      encoding:NSUTF8StringEncoding] autorelease];
+  nsCocoaUtils::GetStringForNSString(json, aOut);
+  return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 

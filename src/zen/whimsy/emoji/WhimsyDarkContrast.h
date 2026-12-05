@@ -7,7 +7,20 @@
 
 #include "nsColor.h"
 
+class nsIFrame;
+
 namespace mozilla::whimsy {
+
+// A colour's paint role, independent of its value. Image retains the existing
+// inversion for SVG image documents and other image consumers.
+enum class DarkColorRole { Background, Foreground, Image };
+
+// Use the existing hue/luminance transform, then select the darker candidate
+// for backgrounds or the lighter candidate for foregrounds on inverted pages.
+// Borders, outlines, SVG shapes, and text are foregrounds. Alpha is unchanged.
+// Null frames, non-inverted pages, and image documents keep their old mapping.
+nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
+                         DarkColorRole aRole);
 
 // W33 dark contrast. Zen Boosts' inversion (zenInvertColorChannel, which
 // adaptive dark pages use) flips HSL lightness and keeps hue and saturation.

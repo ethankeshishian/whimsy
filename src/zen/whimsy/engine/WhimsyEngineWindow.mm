@@ -147,6 +147,7 @@ static void UpdateHoleMask(NSView* aChildView,
   } else {
     CAShapeLayer* mask = [CAShapeLayer layer];
     mask.frame = layer.bounds;
+    mask.contentsScale = aChildView.window.backingScaleFactor ?: 1.0;
     mask.fillRule = kCAFillRuleEvenOdd;
     CGMutablePathRef path = CGPathCreateMutable();
     // Reach well past the view's edges so a window that grows before the
@@ -169,6 +170,7 @@ static void UpdateHoleMask(NSView* aChildView,
       for (const NSRect& excl : entry->mExclusions) {
         CALayer* keep = [CALayer layer];
         keep.frame = [aChildView convertRectToLayer:excl];
+        keep.contentsScale = mask.contentsScale;
         keep.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         [mask addSublayer:keep];
       }
@@ -181,6 +183,54 @@ static void UpdateHoleMask(NSView* aChildView,
 }
 
 }  // namespace
+
+void UpdateEngineHostScale(NSView* aHost) {
+  CGFloat scale = aHost.window.backingScaleFactor ?: 1.0;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  aHost.layer.contentsScale = scale;
+  aHost.layer.rasterizationScale = scale;
+  // Clipping must not flatten WebKit's or Chromium's live layer tree at 1x.
+  aHost.layer.shouldRasterize = NO;
+  // Standalone mask layers do not inherit AppKit's scale updates. A window
+  // can move between 1x and Retina without changing its point-sized frame.
+  for (const HoleOwner& owner : HoleOwners()) {
+    if (owner.mChildView.window != aHost.window) {
+      continue;
+    }
+    CALayer* mask = owner.mChildView.layer.mask;
+    mask.contentsScale = scale;
+    for (CALayer* keep in mask.sublayers) {
+      keep.contentsScale = scale;
+    }
+  }
+  [CATransaction commit];
+}
+
+void EngineViewInfo(NSView* aHost, NSView* aPage, NSView* aChild,
+                    nsAString& aOut) {
+  NSRect backing = [aPage convertRectToBacking:aPage.bounds];
+  CALayer* mask = aChild.layer.mask;
+  NSDictionary* info = @{
+    @"windowScale" : @(aHost.window.backingScaleFactor),
+    @"hostScale" : @(aHost.layer.contentsScale),
+    @"pageScale" : @(aPage.layer.contentsScale),
+    @"hostRasterized" : @(aHost.layer.shouldRasterize),
+    @"hostFocusRing" : @(aHost.focusRingType),
+    @"pageWidth" : @(aPage.bounds.size.width),
+    @"pageHeight" : @(aPage.bounds.size.height),
+    @"hostWidth" : @(aHost.bounds.size.width),
+    @"hostHeight" : @(aHost.bounds.size.height),
+    @"backingWidth" : @(backing.size.width),
+    @"backingHeight" : @(backing.size.height),
+    @"hasMask" : @(mask != nil),
+    @"maskScale" : @(mask.contentsScale),
+  };
+  NSData* data = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+  NSString* json = [[[NSString alloc] initWithData:data
+                                         encoding:NSUTF8StringEncoding] autorelease];
+  nsCocoaUtils::GetStringForNSString(json, aOut);
+}
 
 NSView* ChildViewForWindow(mozIDOMWindowProxy* aWindow) {
   if (!aWindow) {

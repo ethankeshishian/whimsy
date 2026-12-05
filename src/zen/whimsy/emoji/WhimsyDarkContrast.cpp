@@ -8,6 +8,13 @@
 #include <array>
 #include <cmath>
 
+#include "mozilla/dom/BrowsingContext.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/nsZenBoostsBackend.h"
+#include "mozilla/whimsy/WhimsyEmoji.h"
+#include "nsIFrame.h"
+#include "nsPresContext.h"
+
 namespace mozilla::whimsy {
 
 namespace {
@@ -52,6 +59,34 @@ float Luminance(int aR, int aG, int aB) {
 }
 
 }  // namespace
+
+nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
+                         DarkColorRole aRole) {
+  const nscolor mapped =
+      zen::nsZenBoostsBackend::ResolveStyleColor(aColor, aFrame);
+  if (mapped == aColor || !aFrame) {
+    return mapped;
+  }
+  // Keep the existing emoji exemption, including backgrounds inside an emoji.
+  if (IsInSvgEmoji(aFrame)) {
+    return aColor;
+  }
+  const dom::Document* doc = aFrame->PresContext()->Document();
+  const dom::BrowsingContext* bc = doc->GetBrowsingContext();
+  if (aRole == DarkColorRole::Image || doc->IsBeingUsedAsImage() || !bc ||
+      !bc->Top()->IsZenBoostsInverted()) {
+    return mapped;
+  }
+  const float originalLight =
+      Luminance(NS_GET_R(aColor), NS_GET_G(aColor), NS_GET_B(aColor));
+  const float mappedLight =
+      Luminance(NS_GET_R(mapped), NS_GET_G(mapped), NS_GET_B(mapped));
+  const bool keepOriginal = aRole == DarkColorRole::Background
+                                ? originalLight <= mappedLight
+                                : originalLight >= mappedLight;
+  // Choose the entire colour, preserving the existing hue and alpha handling.
+  return keepOriginal ? aColor : mapped;
+}
 
 void KeepLightnessFlipped(nscolor aOriginal, int& aR, int& aG, int& aB) {
   const auto& table = LinearTable();

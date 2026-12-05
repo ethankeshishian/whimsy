@@ -1,0 +1,24 @@
+diff --git a/gfx/layers/AnimationInfo.cpp b/gfx/layers/AnimationInfo.cpp
+--- a/gfx/layers/AnimationInfo.cpp
++++ b/gfx/layers/AnimationInfo.cpp
+@@ -19,6 +19,7 @@
+ #include "mozilla/layers/CompositorThread.h"
+ #include "mozilla/layers/WebRenderLayerManager.h"
+ #include "mozilla/nsZenBoostsBackend.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "nsIContent.h"
+ #include "nsLayoutUtils.h"
+ #include "nsRefreshDriver.h"
+@@ -377,10 +378,8 @@
+       // We don't support color animation on the compositor yet so that we can
+       // resolve currentColor at this moment.
+       nscolor resolved = aAnimationValue.GetColor(aFrame->StyleText()->mColor);
+-      aAnimatable = aAnimationValue.IsCurrentColor()
+-                        ? resolved
+-                        : zen::nsZenBoostsBackend::ResolveStyleColor(resolved,
+-                                                                     aFrame);
++      aAnimatable = whimsy::MapDarkStyleColor(
++          resolved, aFrame, whimsy::DarkColorRole::Background);
+       break;
+     }
+     case eCSSProperty_opacity:
