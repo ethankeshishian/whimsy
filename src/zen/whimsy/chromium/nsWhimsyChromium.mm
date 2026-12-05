@@ -2466,12 +2466,18 @@ static void ScheduleCanvasCheck(uint32_t aId) {
                                      !PageCanvasIsStale(entry)) {
                                    return;
                                  }
-                                 fprintf(stderr, "WHIMSY-DIAG canvas stale tab %u, nudging\n", aId);  // DIAG
                                  cef_browser_host_t* host = HostOf(entry);
                                  if (host) {
                                    CefStr method(@"Page.captureScreenshot");
-                                   host->execute_dev_tools_method(
+                                   int diagId = host->execute_dev_tools_method(  // DIAG
                                        host, 0, method.get(), nullptr);
+                                   NSMutableArray* diagC = [NSMutableArray array];  // DIAG
+                                   CollectPageCanvases(entry->mHost, diagC);  // DIAG
+                                   fprintf(stderr, "WHIMSY-DIAG stale tab %u id %d canvases %lu hiddenAnc %d occl %lu\n", aId, diagId, (unsigned long)diagC.count, (int)[entry->mHost isHiddenOrHasHiddenAncestor], (unsigned long)entry->mHost.window.occlusionState);  // DIAG
+                                   NS_DelayedDispatchToCurrentThread(NS_NewRunnableFunction("diag", [aId] {  // DIAG
+                                     TabEntry* e = FindEntry(aId);  // DIAG
+                                     fprintf(stderr, "WHIMSY-DIAG after nudge tab %u stale %d\n", aId, e ? (int)PageCanvasIsStale(e) : -1);  // DIAG
+                                   }), 400);  // DIAG
                                  }
                                  Rel(host);
                                }),
