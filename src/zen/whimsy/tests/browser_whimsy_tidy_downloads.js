@@ -25,6 +25,7 @@ add_setup(async () => {
     ["whimsy.downloads.tidy-names", true],
   ] });
   const previous = WhimsyAIProviders._testProvider;
+  info(`DIAG setup tabs=` + gBrowser.tabs.map(t => t.linkedBrowser.currentURI.spec).join(" | "));
   registerCleanupFunction(async () => {
     try {
       for (const download of downloads) {
@@ -35,9 +36,11 @@ add_setup(async () => {
       WhimsyAIProviders.setTestProvider(previous);
       closeToasts();
       await closeDownloadsLibrary();
+      info(`DIAG cleanup sourceTab connected=${sourceTab?.isConnected} tabs=` + gBrowser.tabs.map(t => t.linkedBrowser.currentURI.spec).join(" | "));
       if (sourceTab?.isConnected) {
         await BrowserTestUtils.removeTab(sourceTab);
       }
+      info(`DIAG cleanup done tabs=` + gBrowser.tabs.map(t => t.linkedBrowser.currentURI.spec).join(" | "));
     }
   });
   sourceTab = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.org/");
@@ -146,6 +149,7 @@ function addTidyTask(test) {
     } finally {
       closeToasts();
       await closeDownloadsLibrary();
+      info(`DIAG tabs after ${test.name}: ` + gBrowser.tabs.map(t => t.linkedBrowser.currentURI.spec + (t.hidden ? "[h]" : "")).join(" | "));
     }
   };
   Object.defineProperty(task, "name", { value: test.name });
@@ -169,6 +173,40 @@ addTidyTask(async function machine_names_and_sanitization() {
   ok(Tidy.sanitize("Long human title ".repeat(30), "file.pdf").length <= 64, "Names stay short");
   is(Tidy.sanitize("...", "file.pdf"), null, "An empty sanitized answer leaves the file alone");
   is(Tidy.sanitize("document", "file.pdf"), null, "Another machine name is no improvement");
+});
+
+add_task(async function zz_diag_pdf() {
+  const t0 = Date.now();
+  const log = m => info(`DIAG +${Date.now() - t0}ms ${m}`);
+  const tabs = () => gBrowser.tabs.map(t => t.linkedBrowser.currentURI.spec + (t.pinned ? "[p]" : "") + (t.hidden ? "[h]" : "")).join(" | ");
+  log("tabs " + gBrowser.tabs.length + ": " + tabs());
+  const listener = { observe(m) { if (/pdf|whimsy-download|Warning|Error/i.test(m.message || String(m))) { log("console: " + String(m.message || m).slice(0, 300)); } } };
+  Services.console.registerListener(listener);
+  const frame = document.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+  frame.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+  let loadedFlag = false;
+  frame.addEventListener("load", () => { loadedFlag = true; log("load event"); }, { once: true });
+  frame.addEventListener("error", e => log("error event " + e), { once: true });
+  frame.src = "chrome://browser/content/whimsy/whimsy-download-text.html";
+  document.documentElement.append(frame);
+  for (let i = 0; i < 20 && !loadedFlag; i++) {
+    await new Promise(r => setTimeout(r, 200));
+  }
+  log(`loaded=${loadedFlag} readyState=${frame.contentDocument?.readyState} url=${frame.contentDocument?.documentURI} stage=${frame.contentWindow?.whimsyStage} fn=${typeof frame.contentWindow?.whimsyDownloadPDFText}`);
+  if (typeof frame.contentWindow?.whimsyDownloadPDFText == "function") {
+    const ctrl = new AbortController();
+    let settled = false;
+    frame.contentWindow.whimsyDownloadPDFText(pdfBytes(), ctrl.signal).then(t => { settled = true; log("RESULT " + JSON.stringify(t)); }, e => { settled = true; log("REJECT " + e + " " + e?.stack); });
+    for (let i = 0; i < 30 && !settled; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      if (i % 5 == 0) { log("stage=" + frame.contentWindow.whimsyStage); }
+    }
+    log("final stage=" + frame.contentWindow.whimsyStage + " settled=" + settled);
+    ctrl.abort();
+  }
+  frame.remove();
+  Services.console.unregisterListener(listener);
+  ok(true, "diag done");
 });
 
 addTidyTask(async function pdf_extraction_and_abort_release_the_frame() {
