@@ -40,6 +40,23 @@ async function returnToCall() {
     "Returning to the call closes its automatic window");
 }
 
+async function cleanupStep(description, action) {
+  info(`Call PiP cleanup: ${description}`);
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(action),
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${description} timed out`)), 10000);
+      }),
+    ]);
+  } catch (error) {
+    ok(false, `Call PiP cleanup: ${description}: ${error}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({ set: [
     ["dom.documentpip.enabled", true],
@@ -57,23 +74,46 @@ add_setup(async function () {
   const principal = Services.scriptSecurityManager.createContentPrincipalFromOrigin("https://example.com");
   SitePermissions.setForPrincipal(principal, "camera", SitePermissions.ALLOW);
   registerCleanupFunction(() => SitePermissions.removeFromPrincipal(principal, "camera"));
-  call = await BrowserTestUtils.openNewForegroundTab(gBrowser, PAGE);
-  other = BrowserTestUtils.addTab(gBrowser, "about:blank");
+  // Own windows and tabs before loading/capture, including a manual Document
+  // PiP window left by a failed assertion and a player still opening.
+  const openedWindows = new Set();
+  const onWindowOpened = win => openedWindows.add(win);
+  Services.obs.addObserver(onWindowOpened, "domwindowopened");
   registerCleanupFunction(async () => {
-    if (call.isConnected) {
-      await BrowserTestUtils.switchTab(gBrowser, call);
-      await inPage("endCall");
+    try {
+      if (call?.isConnected) {
+        // The last task already selected call. switchTab would wait forever
+        // for TabSwitched/TabSwitchDone; a same-tab assignment emits neither.
+        // Content cleanup also works when a failing task left it backgrounded.
+        await cleanupStep("stop capture and close the site's window", () => inPage("endCall"));
+      }
+      // Remove the opener even if content cleanup failed. TabClose cancels
+      // automatic requests and actor destruction releases its owned window.
+      for (const tab of [call, other]) {
+        if (tab?.isConnected) {
+          await cleanupStep("remove a fixture tab", () => {
+            BrowserTestUtils.removeTab(tab, { skipPermitUnload: true, animate: false });
+            return TestUtils.waitForCondition(() => !tab.isConnected, "The fixture tab closed");
+          });
+        }
+      }
+      for (const win of openedWindows) {
+        await cleanupStep("close a fixture window", () => {
+          if (!win.closed) {
+            return BrowserTestUtils.closeWindow(win);
+          }
+        });
+      }
+    } finally {
+      Services.obs.removeObserver(onWindowOpened, "domwindowopened");
     }
-    for (const pip of videoWindows()) {
-      await BrowserTestUtils.closeWindow(pip);
-    }
-    if (other.isConnected) {
-      BrowserTestUtils.removeTab(other);
-    }
-    if (call.isConnected) {
-      BrowserTestUtils.removeTab(call);
-    }
+    info("Call PiP cleanup finished");
   });
+  call = BrowserTestUtils.addTab(gBrowser, PAGE);
+  const loaded = BrowserTestUtils.browserLoaded(call.linkedBrowser, false, PAGE);
+  await BrowserTestUtils.switchTab(gBrowser, call);
+  await loaded;
+  other = BrowserTestUtils.addTab(gBrowser, "about:blank");
   await inPage("startCall");
   await TestUtils.waitForCondition(() => WhimsyCallPip.isInCall(call), "Fake capture makes this a call");
 });
