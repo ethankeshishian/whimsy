@@ -39,6 +39,10 @@
 - name: whimsy.ai.enabled
   value: false
 
+# Enabled by default, gated by whimsy.ai.enabled in Settings and at finish.
+- name: whimsy.downloads.tidy-names
+  value: true
+
 # The old switch ("Turn off all AI features"). Kept for one release as
 # !whimsy.ai.enabled, so a rolled-back build reads the same answer.
 - name: whimsy.ai.blocked

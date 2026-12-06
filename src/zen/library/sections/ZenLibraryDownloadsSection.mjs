@@ -348,6 +348,10 @@ export class ZenLibraryDownloadsSection extends ZenLibrarySearchSection {
   }
 
   #statusText(download) {
+    const tidyStatus = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyTidyDownloads.sys.mjs").WhimsyTidyDownloads.panelStatus(download);
+    if (tidyStatus) {
+      return tidyStatus;
+    }
     const strings = lazy.DownloadsCommon.strings;
     if (!download.stopped) {
       return lazy.transferText(download, { speed: true });
