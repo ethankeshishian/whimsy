@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "nsZenBoostsBackend.h"
+#include "mozilla/whimsy/WhimsyDarkCanvas.h"  // Whimsy hotfix
 
 #include "nsIXULRuntime.h"
 #include "nsPresContext.h"
@@ -536,6 +537,10 @@ auto nsZenBoostsBackend::GetInstance() -> nsZenBoostsBackend* {
   bool invertColors = false;
   GetZenBoostsDataForFrame(aFrame, &accentNS, &complementaryRotation,
                            &invertColors);
+  // Whimsy hotfix: treat multicolour SVG as one piece of artwork.
+  if (invertColors && mozilla::whimsy::IsSvgArtwork(aFrame)) {
+    return aColor;
+  }
   if (accentNS) {
     // Resolve (and cache) the base + complementary accent for this accent and
     // complementary rotation. Apply a filter-like tint:
