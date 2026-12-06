@@ -615,6 +615,108 @@ supplied test-run.log.
 - Added browser_whimsy_dark_pages_keepdark.js and its registered HTML fixture. Drawn-pixel assertions cover a black banner, a floating dark-grey menu, light text on both, the white body becoming dark with light text, dark navy/currentColor surfaces, sRGB/Oklab gradients, foreground borders/border gradients, contrast, and exact restoration when adaptation is off. Updated the existing contrast test's obsolete expectation that dark navigation turns light.
 - Validation: all 11 patches pass strict git apply --check using the shared engine's HEAD plus Zen patches in temporary preimages; all nine new patches also pass directly in ~/Repos/whimsy/engine. The two extended patches already exist in that imported engine, so their complete replacement patches were checked against reconstructed preimages. Correct hunk counts, JavaScript syntax, browser.toml parsing, and diff whitespace checks pass. The engine was never modified.
 - No mach, imports, builds, tests, or commits were run, as instructed. C++ compilation and drawn-pixel behavior remain for the owner's harness. The CSS mapper shares Zen's inversion flag, so manually enabled Smart Invert also receives the role-aware CSS rule; image consumers keep their existing mapping.
+## 2026-12-04 — W33 pinned and live-folder sublabels (uncommitted)
+
+- Root causes: the first away navigation kept zen-show-sublabel; provider text
+  was stored in that presentation attribute, so clearing it lost the label,
+  restoring it re-exposed text away from the item page, and window sync could
+  pair persistent visibility with default reset-button text. CSS :hover and
+  pending modifier listeners also outlived an interrupted hover during unload.
+- Added overlay HOTFIXES for ZenPinnedTabManager, ZenLiveFoldersManager,
+  ZenLiveFoldersUI, ZenWindowSync, and vertical-tabs.css. Canonical provider
+  text and item URL are saved independently; navigation, sleep, wake, restore,
+  provider refresh, and window sync derive visibility from the current page.
+  Explicit hover state and abortable key listeners are cleared on browser
+  replacement. Inactive window placeholders consult the window holding the
+  live page. No new UI, engine edits, or direct Zen edits.
+- Added and registered browser_whimsy_pinned_sublabel.js. It covers ordinary
+  pins and fake GitHub items, first and repeated navigation (including
+  pushState, fragments, and about:blank), direct discard and folder unload,
+  computed opacity before and after wake, interrupted hover, explicit reset,
+  saved provider metadata, SessionStore/UI restore inputs, legacy records,
+  provider refresh, and second-window restore, wake, reset, and navigation.
+- Static validation: node syntax checks pass for the regression and all four
+  affected JS modules; Python AST, browser.toml parsing/registration, exact
+  presence of all 16 sublabel HOTFIX replacements, and git diff --check pass.
+  Overlay apply and the final overlay check report 0 problems and 0 not applied.
+  No mach, build, import,
+  browser tests, or commits, per the owner. Browser behavior and full-process
+  restart remain for owner validation; the regression exercises the saved
+  SessionStore and live-folder UI restoration paths without restarting Gecko.
+- Relevant existing consumers include browser_whimsy_folder_tab_latest.js,
+  browser_whimsy_favicon_home.js, browser_whimsy_reopen_pinned.js,
+  browser_whimsy_live_folders_restart.js, browser_whimsy_live_folders_restore.js,
+  browser_whimsy_live_folders_reading.js, browser_whimsy_live_folders_resync.js,
+  browser_whimsy_zen_parity.js, browser_whimsy_secfix_spaces_sync.js, and
+  browser_whimsy_form_protection.js. All runtime/consumer runs are owner-only.
+
+## 2026-12-04 — W33 pinned-sublabel restore timeout follow-up (uncommitted)
+
+- The 106 passing assertions in the owner's lane log place the timeout at
+  the test's SSTabRestoring wait after SessionStore.setTabState on the already
+  discarded live item. SessionStore's restoreTab branch for a disconnected
+  browser updates its lazy history synchronously, without sending restore
+  history; SSTabRestoring is emitted by restoreHistoryComplete only after
+  insertion. The test waited before selecting the tab, so wake never ran.
+- Replaced that impossible event wait with assertions that the browser stays
+  disconnected and pending, and exposes the saved away URL. Provider metadata
+  still restores before wake, and all second-window, visibility, reset, and
+  canonical-text checks remain. Added info milestones around restore, wake,
+  flush, second-window startup, and reset for owner-run diagnostics.
+- Changed only the Whimsy regression and this log. No product or overlay
+  changes, direct Zen or engine edits, builds, tests, or commits. Runtime
+  validation remains with the owner.
+
+## 2026-12-04 — W33 darkicons: preserve coloured reaction artwork
+
+- Inspected the owner's LinkedIn screenshot. The light-to-dark damage is
+  explained by the SVG paint path: `SVGUtils::GetFallbackOrPaintColor` maps
+  fills and strokes through `StyleColor` and `nsZenBoostsBackend`. SVG images
+  and CSS SVG backgrounds inherit the host's Boosts inversion through
+  `SVGImageContext` and `AutoRestoreSVGState`. The raster path instead only
+  lightens eligible ink: `nsImageFrame` and `nsCSSRendering` call the shared
+  `DarkGlyphSurface`/`DarkGlyphImage` classifier. The screenshot alone cannot
+  identify LinkedIn's exact DOM representation; both SVG paths are covered.
+- Added a general whole-artwork guard in `WhimsyDarkCanvas.{cpp,h}`, called
+  from the shared resolver via two `overlay.py` HOTFIXES. Multiple saturated
+  hues, or saturated colour with distinct light details, preserve every SVG
+  paint, including currentColor and rendered use clones. Reads authored
+  computed paints without re-entering mapping; no stale style cache. The
+  walk skips non-display definitions and is bounded at 256 frames/32 levels;
+  complex artwork, gradients, patterns, and context paints are conservatively
+  preserved. The resolver returns the authored colour before darkstay's
+  directional CSS mapping, without changing or duplicating that mapping.
+- Hardened the cached raster classifier: a small light detail vetoes the
+  former 90%-dark shortcut, whole-ink lightening requires a narrow colour
+  range and one hue, and neutral ink inside the colour mark is protected.
+  Separate dark neutral lettering beside a colour mark still qualifies, as
+  required by the Gmail mixed fixture. The existing mixed/logo tests remain
+  unchanged. Conservative bounds may also leave overlapping dark wordmarks
+  unlightened; runtime compatibility and paint cost remain unverified.
+- Added and registered `browser_whimsy_dark_pages_badges.js` and its HTML
+  fixture. Six reaction shapes exercise inline SVG, SVG images, SVG CSS
+  backgrounds, transparent PNG images generated in-test, PNG backgrounds,
+  and use sprites. Pixel assertions cover exact circle/glyph colours, dark
+  mouth details, transparent corners, both loading modes, mode restoration,
+  tiny light details, dark multihue raster interiors, monochrome controls,
+  unused definitions, and dynamic paint changes. Optional upload screenshots
+  record original/generated/restored states for the owner's run.
+- Static validation: JS/fixture script syntax, Python AST, TOML/support-file
+  parsing, and diff whitespace pass. The initial full overlay check found
+  only the two new missing hooks (zero problems); applied only those hooks
+  using `overlay.apply_hotfixes`, generating the local Zen backend change
+  through the overlay. Moved the include to an independent anchor after the
+  full check exposed an interaction with the existing luminance include.
+  Final full overlay check: zero problems, zero not applied. No engine patch files
+  were added or modified. Direct `git apply --check` of the generated hook
+  diff in `~/Repos/whimsy/engine` rejects the Zen source symlink; it passes
+  against a dereferenced copy of that exact source in a temporary directory
+  inside this worktree. No engine files or other checkouts were modified.
+- No mach, builds, tests, imports, commits, or app runs, per the owner.
+  Owner validation: badges, mixed, logo, emoji, canvas, dark_canvas_budget,
+  landing, contrast, and the remaining dark-pages browser consumers. Browser
+  pixel assertions and screenshot inspection have not been run. Changes
+  remain uncommitted on `lane/w33-darkicons`.
 
 ## 2026-12-04 — W33 localdev: start, restart, and debug local projects
 

@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Coloured reaction artwork with light details</title>
+<style>
+  html, body { margin: 0; background: white; color: #202124; }
+  .row { display: flex; gap: 8px; padding: 6px; }
+  [data-badge], [data-control] { display: block; width: 56px; height: 56px;
+    background-repeat: no-repeat; background-size: 56px 56px; }
+</style>
+<body>
+<script>
+  // Original artwork, intentionally with no emoji names, labels, or URLs.
+  // Light fills, light strokes, currentColor, and a dark detail inside the
+  // face exercise whole-artwork preservation, rather than individual hues.
+  const badges = window.badges = [
+    { name: "thumb", colour: "#287dce", light: "#b8dcff", point: [28, 30],
+      paths: ["M16 24h6l3-9h5v11h9v14H20l-4-8z"] },
+    { name: "clap", colour: "#69a650", light: "#e4f2d8", point: [20, 29],
+      paths: ["M14 27l4-4 13 13-4 4z", "M22 19l4-4 16 16-4 4z"] },
+    { name: "support", colour: "#965aa2", light: "#f5dded", point: [28, 22],
+      paths: ["M28 30L18 22C12 13 24 12 28 18C32 12 44 13 38 22z"],
+      strokes: ["M15 34l12 8 14-8M15 34l12 3 7-5"] },
+    { name: "heart", colour: "#d34d33", light: "#ffe3d6", point: [28, 26],
+      paths: ["M28 41L14 26C4 12 22 9 28 19C34 9 52 12 42 26z"] },
+    { name: "bulb", colour: "#b88112", light: "#ffe9ad", point: [28, 24],
+      paths: ["M22 35C22 30 17 29 17 23C17 9 39 9 39 23C39 29 34 30 34 35z", "M23 38h10v5H23z"],
+      strokes: ["M28 5v3M10 12l3 3M43 15l3-3"] },
+    { name: "face", colour: "#19858f", light: "#bdeef2", point: [28, 38],
+      paths: ["M15 29h26C39 45 17 45 15 29z"],
+      dark: ["M19 31h18C35 39 21 39 19 31z"],
+      strokes: ["M16 23q4-5 8-2M32 21q4-3 8 2"] },
+  ];
+  function paints(badge) {
+    return `<circle cx="28" cy="28" r="24" fill="${badge.colour}"/>` +
+      badge.paths.map(d => `<path fill="currentColor" d="${d}"/>`).join("") +
+      (badge.dark || []).map(d => `<path fill="#202124" d="${d}"/>`).join("") +
+      (badge.strokes || []).map(d => `<path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" d="${d}"/>`).join("");
+  }
+  function badgeSVG(badge) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56" style="color:${badge.light}">${paints(badge)}</svg>`;
+  }
+  const urls = badges.map(badge => "data:image/svg+xml," + encodeURIComponent(badgeSVG(badge)));
+  const ready = [];
+  const sprites = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  sprites.style.cssText = "position:absolute;width:0;height:0";
+  sprites.innerHTML = badges.map(badge => `<symbol id="shape-${badge.name}" viewBox="0 0 56 56">${paints(badge)}</symbol>`).join("");
+  document.body.append(sprites);
+  for (const form of ["inline", "svg-img", "svg-bg", "png-img", "png-bg", "sprite"]) {
+    const row = document.createElement("div");
+    row.className = "row";
+    badges.forEach((badge, i) => {
+      let el;
+      if (form == "inline" || form == "sprite") {
+        el = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        el.setAttribute("viewBox", "0 0 56 56");
+        el.style.color = badge.light;
+        el.innerHTML = form == "inline" ? paints(badge) : `<use href="#shape-${badge.name}"/>`;
+      } else {
+        el = document.createElement(form.endsWith("img") ? "img" : "span");
+        if (form == "svg-img") {
+          el.src = urls[i];
+          ready.push(el.decode());
+        } else if (form == "svg-bg") {
+          el.style.backgroundImage = `url("${urls[i]}")`;
+          const loader = new Image();
+          loader.src = urls[i];
+          ready.push(loader.decode());
+        }
+      }
+      el.dataset.badge = badge.name;
+      el.dataset.form = form;
+      row.append(el);
+    });
+    document.body.append(row);
+  }
+  // Same-colour dark icons must still lighten. Hidden, unused artwork in
+  // <defs> must not turn the monochrome inline icon into artwork.
+  const controls = document.createElement("div");
+  controls.className = "row";
+  controls.innerHTML = `<svg data-control="mono" viewBox="0 0 56 56"><defs><circle fill="red"/><circle fill="white"/></defs><path fill="#041e49" d="M8 8h40v40H8z"/></svg>
+    <svg data-control="changing" viewBox="0 0 56 56"><circle cx="28" cy="28" r="24" fill="#041e49"/><path id="changing-glyph" fill="#041e49" d="M20 20h16v16H20z"/></svg>`;
+  for (const name of ["small-light", "multihue", "colour-interior"]) {
+    for (const form of ["img", "bg"]) {
+      const el = document.createElement(form == "img" ? "img" : "span");
+      el.dataset.raster = `${name}/${form}`;
+      el.style.cssText = "display:block;width:56px;height:56px;background-size:56px 56px";
+      controls.append(el);
+    }
+  }
+  document.body.append(controls);
+  window.imagesReady = Promise.all(ready);
+</script>
