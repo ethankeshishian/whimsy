@@ -1,0 +1,109 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* The stopped surface reuses Chromium's in-page card, its typography,
+   spacing, motion, and moz-buttons (whimsy-browser.css). */
+.browserStack:has(> .whimsy-local-project-card) > browser {
+  visibility: hidden;
+}
+.whimsy-local-project-card .whimsy-chromium-card-box {
+  align-items: stretch;
+  width: min(100%, 460px);
+  max-width: 460px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.whimsy-local-project-card .whimsy-chromium-card-buttons {
+  align-items: center;
+  justify-content: start;
+}
+.whimsy-local-project-card .whimsy-chromium-card-note {
+  margin: 0;
+  flex: 1 1 180px;
+}
+.whimsy-local-project-command {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--whimsy-cc-text) 18%, transparent);
+  border-radius: var(--border-radius-medium, 8px);
+  background: color-mix(in srgb, var(--whimsy-cc-text) 5%, var(--whimsy-cc-surface));
+  font: 12px/1.5 monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.whimsy-local-project-button[type="primary"] {
+  --button-background-color-primary: var(--whimsy-accent-fill);
+  --button-background-color-primary-hover: var(--whimsy-accent-fill);
+  --button-background-color-primary-active: var(--whimsy-accent-fill);
+  --button-text-color-primary: var(--whimsy-on-accent);
+}
+.tabbrowser-tab[whimsy-local-project-status] .tab-icon-image {
+  visibility: hidden;
+}
+.tabbrowser-tab[whimsy-local-project-status] .tab-icon-stack::after {
+  content: "";
+  grid-area: 1 / 1;
+  align-self: center;
+  justify-self: center;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-color-deemphasized, GrayText);
+}
+.tabbrowser-tab[whimsy-local-project-status="running"] .tab-icon-stack::after {
+  background: light-dark(#19833b, #68d391);
+}
+.browserStack[whimsy-project-log] {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.browserStack[whimsy-project-log] > browser {
+  grid-area: 1 / 1;
+  min-height: 0;
+}
+.whimsy-local-project-log {
+  grid-area: 2 / 1 !important;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: min(28vh, 220px);
+  min-height: 100px;
+  overflow: hidden;
+  color-scheme: dark;
+  background: rgb(28, 27, 34);
+  color: rgb(251, 251, 254);
+  font: message-box;
+  border-top: 1px solid rgb(82, 82, 94);
+}
+.whimsy-local-project-log-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.whimsy-local-project-log-title {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.whimsy-local-project-log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.whimsy-local-project-lines {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 12px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 monospace;
+}
+.whimsy-local-project-error {
+  color: #ff9a9a;
+}

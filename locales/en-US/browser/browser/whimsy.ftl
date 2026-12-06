@@ -9429,3 +9429,13 @@ whimsy-chromium-download-retry = Try Again
 
 # CEF cannot retry a failed start in the same browser process.
 whimsy-chromium-start-failed-toast = Chromium couldn’t start. It will be ready after Whimsy restarts.
+
+# W33: Local servers project controls. Keep the approved copy verbatim.
+whimsy-local-project-stopped = { $name } isn’t running
+whimsy-local-project-command-source = { $path } · last started with
+whimsy-local-project-start = Start
+whimsy-local-project-safety = Runs only commands you typed or approved
+whimsy-local-project-log = Log · { $name }
+whimsy-local-project-restart = Restart
+whimsy-local-project-stop = Stop
+whimsy-local-project-copy-errors = Copy errors

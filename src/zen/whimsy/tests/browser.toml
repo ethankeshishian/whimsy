@@ -645,6 +645,8 @@ support-files = ["whimsy_redact.html"]
 # wave5/lan: Local servers live folder (localhost dev servers, visible-only polling).
 ["browser_whimsy_live_folders_local_servers.js"]
 
+["browser_whimsy_local_projects.js"]
+
 ["browser_whimsy_live_folders_restart.js"]
 
 # wave5: live blocks in Notes (/embed, tab drop, crop, container, private, lazy load).
@@ -1564,6 +1566,10 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]
 ["browser_whimsy_dark_pages_mixed.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_mixed.html"]
 
+# W33: coloured artwork keeps both its badge colour and its own light details.
+["browser_whimsy_dark_pages_badges.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_badges.html"]
+
 ["browser_whimsy_dark_pages_dynamic.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages.html", "whimsy_test_image.png"]
 
@@ -1790,3 +1796,6 @@ support-files = ["whimsy_page_hub.html", "whimsy_page_hub_scam.html"]
 
 # W32 perf (P10, plan §4.8): resting on a link on an https page opens a speculative connection to its host, never a load; passing over, private windows, and the speculative-connect prefs leave it alone.
 ["browser_whimsy_warm.js"]
+
+# W33: pinned and live-folder subtitles across navigation, sleep, restore, and window sync.
+["browser_whimsy_pinned_sublabel.js"]

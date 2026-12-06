@@ -1198,12 +1198,24 @@ export const WhimsyWebKit = {
     if (panel.state == "open") {
       return panel;
     }
+    // Hang it where Zen hangs its own site panel. In the sidebar's address
+    // bar Zen collapses the site-data icon until hover but keeps its box
+    // "to still be able to open popups" (panel.js then marks the bar
+    // has-popup-open, which shows it), so it only needs a box. Never fall
+    // back to #urlbar: panel.js marks the anchor open, an open #urlbar is
+    // Zen's floating bar, the next press in the panel drops the bar back
+    // into the sidebar, and the panel jumps with it mid-click, so the
+    // click lands off the control it was aimed at.
+    const siteData = doc.getElementById("zen-site-data-icon-button");
+    const hasBox = el => {
+      const rect = el?.isConnected ? el.getBoundingClientRect() : null;
+      return !!rect && rect.width > 0 && rect.height > 0;
+    };
     const anchor =
-      lazy.WhimsyPanels.visibleAnchor(win, [
-        "unified-extensions-button",
-        "zen-site-data-icon-button",
-        "urlbar",
-      ]) || doc.documentElement;
+      lazy.WhimsyPanels.visibleAnchor(win, ["unified-extensions-button"]) ||
+      (hasBox(siteData) ? siteData : null) ||
+      lazy.WhimsyPanels.visibleAnchor(win, ["navigator-toolbox"]) ||
+      doc.documentElement;
     const shown = new Promise(resolve =>
       panel.addEventListener("popupshown", resolve, { once: true })
     );

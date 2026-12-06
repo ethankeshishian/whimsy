@@ -5,8 +5,10 @@
 #include "mozilla/whimsy/WhimsyDarkCanvas.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "ImageContainer.h"
+#include "mozilla/StyleColorInlines.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/CanvasRenderingContext2D.h"
@@ -17,6 +19,7 @@
 #include "mozilla/whimsy/WhimsyEmoji.h"
 #include "imgIContainer.h"
 #include "imgIRequest.h"
+#include "nsFrameStateBits.h"
 #include "nsIFrame.h"
 #include "nsIFrameInlines.h"
 #include "nsPresContext.h"
@@ -43,6 +46,116 @@ nsIFrame* DarkMappingFrame(const dom::HTMLCanvasElement* aCanvas) {
 nscolor MapDarkColor(nscolor aColor, const nsIFrame* aFrame) {
   return aFrame ? zen::nsZenBoostsBackend::ResolveStyleColor(aColor, aFrame)
                 : aColor;
+}
+
+// Work in authored, unpremultiplied sRGB. A light blue hand is a light
+// detail, too; restricting this to white/grey would miss coloured glyphs.
+struct ArtworkPalette {
+  bool mColour = false, mLight = false, mMultipleHues = false;
+  bool mLightDetails = false;
+  nscolor mFirstColour = 0, mFirstLight = 0;
+  int mHue = 0;
+
+  static bool Different(nscolor a, nscolor b) {
+    return std::abs(int(NS_GET_R(a)) - int(NS_GET_R(b))) > 32 ||
+           std::abs(int(NS_GET_G(a)) - int(NS_GET_G(b))) > 32 ||
+           std::abs(int(NS_GET_B(a)) - int(NS_GET_B(b))) > 32;
+  }
+
+  static bool IsColour(nscolor aColor) {
+    const int hi =
+        std::max({NS_GET_R(aColor), NS_GET_G(aColor), NS_GET_B(aColor)});
+    const int lo =
+        std::min({NS_GET_R(aColor), NS_GET_G(aColor), NS_GET_B(aColor)});
+    return hi - lo >= 16 && (hi - lo) * 4 > hi;
+  }
+
+  void Add(nscolor aColor) {
+    if (NS_GET_A(aColor) < 128) {
+      return;
+    }
+    const int r = NS_GET_R(aColor), g = NS_GET_G(aColor), b = NS_GET_B(aColor);
+    const int hi = std::max({r, g, b}), lo = std::min({r, g, b});
+    if (lo >= 96 && 54 * r + 183 * g + 19 * b >= 160 * 256) {
+      mLightDetails |= mColour && Different(mFirstColour, aColor);
+      if (!mLight) {
+        mFirstLight = aColor;
+      }
+      mLight = true;
+    }
+    if (IsColour(aColor)) {
+      mLightDetails |= mLight && Different(mFirstLight, aColor);
+      const int spread = hi - lo;
+      int hue = hi == r ? 60 * (g - b) / spread
+                       : hi == g ? 120 + 60 * (b - r) / spread
+                                 : 240 + 60 * (r - g) / spread;
+      hue = (hue + 360) % 360;
+      if (mColour) {
+        const int distance = std::abs(hue - mHue);
+        mMultipleHues |= std::min(distance, 360 - distance) > 30;
+      } else {
+        mHue = hue;
+        mFirstColour = aColor;
+      }
+      mColour = true;
+    }
+  }
+
+  bool HasLightDetails() const { return mLightDetails; }
+};
+
+static bool SvgArtwork(const nsIFrame* aFrame, ArtworkPalette& aPalette,
+                       uint32_t& aRemaining, uint32_t aDepth) {
+  // Bound paint-time work. Complex illustrations and paint servers are
+  // conservatively artwork, rather than risking a partially recoloured image.
+  if (!aRemaining || aDepth > 32) {
+    return true;
+  }
+  --aRemaining;
+  if (aFrame->HasAnyStateBits(NS_FRAME_IS_NONDISPLAY)) {
+    return false;
+  }
+  if (aFrame->StyleVisibility()->IsVisible() &&
+      (aFrame->IsSVGGeometryFrame() || aFrame->IsInSVGTextSubtree())) {
+    const auto* svg = aFrame->StyleSVG();
+    for (const auto* paint : {svg->HasFill() ? &svg->mFill : nullptr,
+                              svg->HasStroke() ? &svg->mStroke : nullptr}) {
+      if (!paint) {
+        continue;
+      }
+      if (!paint->kind.IsColor()) {
+        return true;  // gradient, pattern, or context paint
+      }
+      // Resolve currentColor without a frame: never re-enter mapped paints.
+      aPalette.Add(paint->kind.AsColor().CalcColor(
+          aFrame->StyleText()->mColor));
+    }
+    if (aPalette.mMultipleHues || aPalette.HasLightDetails()) {
+      return true;
+    }
+  }
+  for (const nsIFrame* child : aFrame->PrincipalChildList()) {
+    if (SvgArtwork(child, aPalette, aRemaining, aDepth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsSvgArtwork(const nsIFrame* aFrame) {
+  if (!aFrame || (!aFrame->IsSVGFrame() && !aFrame->IsInSVGTextSubtree())) {
+    return false;
+  }
+  const nsIFrame* root = aFrame;
+  while (!root->IsSVGOuterSVGFrame()) {
+    root = root->GetParent();
+    if (!root || (!root->IsSVGFrame() && !root->IsInSVGTextSubtree())) {
+      return false;
+    }
+  }
+  ArtworkPalette palette;
+  uint32_t remaining = 256;
+  return SvgArtwork(root, palette, remaining, 0);
 }
 
 nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
@@ -141,6 +254,9 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
     return DarkGlyph::None;
   }
   uint64_t clear = 0, solid = 0, dark = 0, anyDark = 0, paleNeutral = 0;
+  ArtworkPalette palette;
+  int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
+  gfx::IntRect colourBounds, darkBounds;
   for (int32_t y = 0; y < size.height; y++) {
     const uint8_t* px = map.GetData() + y * map.GetStride();
     for (int32_t x = 0; x < size.width; x++, px += 4) {
@@ -149,11 +265,25 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
         clear++;
       } else if (a >= 128) {
         solid++;
+        const int r8 = px[2] * 255 / a, g8 = px[1] * 255 / a,
+                  b8 = px[0] * 255 / a;
+        const nscolor colour = NS_RGB(r8, g8, b8);
+        palette.Add(colour);
+        minR = std::min(minR, r8);
+        minG = std::min(minG, g8);
+        minB = std::min(minB, b8);
+        maxR = std::max(maxR, r8);
+        maxG = std::max(maxG, g8);
+        maxB = std::max(maxB, b8);
+        if (ArtworkPalette::IsColour(colour)) {
+          colourBounds = colourBounds.Union(gfx::IntRect(x, y, 1, 1));
+        }
         if (IsDark(px)) {
           anyDark++;
         }
         if (IsDarkNeutral(px)) {
           dark++;
+          darkBounds = darkBounds.Union(gfx::IntRect(x, y, 1, 1));
           continue;
         }
         const uint32_t b = px[0], g = px[1], r = px[2];
@@ -168,11 +298,20 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   // image must read as flat ink: a real share of dark neutral pixels, and
   // almost no light or mid greys. Cut-out photos and black-and-white badges
   // have plenty of those, and flipping only their darks would wreck them.
-  if (clear * 5 < total || solid * 50 < total) {
+  if (clear * 5 < total || solid * 50 < total || palette.HasLightDetails()) {
     return DarkGlyph::None;
   }
-  if (anyDark * 10 >= solid * 9) {
+  // The old 90%-dark rule also took dark multicolour artwork. Only a
+  // genuinely single ink colour may lighten all hues. Alpha edges have the
+  // same unpremultiplied colour, within decode rounding.
+  if (anyDark * 10 >= solid * 9 && !palette.mMultipleHues && maxR - minR <= 32 &&
+      maxG - minG <= 32 && maxB - minB <= 32) {
     return DarkGlyph::All;
+  }
+  // A separate grey word beside a colour mark still lightens (Mail), while
+  // dark interiors inside the colour artwork keep every original pixel.
+  if (!colourBounds.IsEmpty() && colourBounds.Intersects(darkBounds)) {
+    return DarkGlyph::None;
   }
   return dark * 10 >= solid && paleNeutral * 10 <= solid ? DarkGlyph::Neutral
                                                           : DarkGlyph::None;

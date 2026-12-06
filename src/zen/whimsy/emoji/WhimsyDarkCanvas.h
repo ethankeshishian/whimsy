@@ -46,6 +46,13 @@ nsIFrame* DarkMappingFrame(const dom::HTMLCanvasElement* aCanvas);
 // unchanged for a null frame.
 nscolor MapDarkColor(nscolor aColor, const nsIFrame* aFrame);
 
+// Whole SVG artwork keeps its authored paints: multiple saturated hues, or
+// saturated colour with its own light details. Used by the Boosts resolver
+// after it has established inversion, including an SVG image's override.
+// Reads unmapped computed paints, including rendered <use> clones. No cached
+// classification can outlive a style, animation, or sprite change.
+bool IsSvgArtwork(const nsIFrame* aFrame);
+
 // W31 box shadows on a recoloured page. A blurred shadow is a shadow, not a
 // colour the page shows: inverting a dark one turns it into a light halo
 // around its box. It stays a dark shadow of the same shape: the darker of
@@ -65,10 +72,12 @@ nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
 nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
                        const nsIFrame* aFrame);
 
-// W33 raster logos on a recoloured page. Lighten only dark, near-neutral
-// pixels, preserving saturated colour and alpha, including in mixed lockups.
+// W33 raster logos on a recoloured page. Lighten one-colour dark ink of any
+// hue, or separate near-neutral lettering beside a colour mark. Preserve alpha.
 // Requires a complete, static raster of at most 1M pixels, >=20% clear pixels
-// and >=2% solid pixels. Opaque images, animations, emoji and SVG are excluded.
+// and >=2% solid pixels. Artwork with its own light details is excluded;
+// mixed lockups qualify only when the dark ink sits outside the colour mark.
+// Opaque images, animations, emoji, and SVG are excluded.
 // aImage is the oriented image used for painting aRequest. Classification
 // (including rejection) and the recoloured copy are cached on its first-frame
 // surface; null means paint the original. Never changes the source pixels.

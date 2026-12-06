@@ -97,6 +97,419 @@ HOTFIXES = [
                "    const strings = lazy.DownloadsCommon.strings;",
     },
     {
+        "id": "pinned-sublabel-lifecycle",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Reconcile sublabels and cancel transient hover state on sleep, restore, and close.",
+        "old": "      gBrowser.addTabsProgressListener(this);",
+        "new": '''      gBrowser.addTabsProgressListener(this);
+      // Whimsy hotfix: browser replacement can interrupt a reset-button hover.
+      for (const type of [
+        "TabBrowserDiscarded",
+        "TabBrowserInserted",
+        "SSTabRestoring",
+        "SSTabRestored",
+        "TabClose",
+      ]) {
+        gBrowser.tabContainer.addEventListener(type, event => {
+          this.onResetPinButtonMouseOut(event.target);
+        });
+      }''',
+    },
+    {
+        "id": "pinned-sublabel-hover-and-render",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "One URL-based rendering rule restores the real item subtitle only at home; abort hover key listeners when a browser is replaced.",
+        "old": '''  _onAccelKeyChange(e) {
+    let tab = this._tabWithResetPinButtonHovered;
+    if (!tab) {
+      return;
+    }
+    let accelHeld =
+      e.getModifierState("Accel") || (e.metaKey && e.type == "keydown");
+    this._setResetPinSublabel(tab, accelHeld);
+    // Up <-> down events until the mouse leaves the button.
+    // When hovered with accelHeld, we should listen to the next keyup event
+    let nextEvent = accelHeld ? "keyup" : "keydown";
+    let handler = nextE => this._onAccelKeyChange(nextE);
+    window.addEventListener(nextEvent, handler, { once: true });
+  }
+
+  _setResetPinSublabel(tab, accelHeld) {
+    let label = tab.querySelector(".zen-tab-sublabel");
+    const getLabel = b => (b ? "zen-default-pinned-cmd" : "zen-default-pinned");
+    // We might not want to change the sublabel if it was already customized by,
+    // for example, live folders, so only change it if it's currently the default one.
+    if (
+      document.l10n.getAttributes(label).args.tabSubtitle !=
+      getLabel(!accelHeld)
+    ) {
+      return;
+    }
+    document.l10n.setArgs(label, {
+      tabSubtitle: getLabel(accelHeld),
+    });
+  }
+
+  onResetPinButtonMouseOver(tab, event) {
+    this._tabWithResetPinButtonHovered = tab;
+    this._onAccelKeyChange(event);
+  }
+
+  onResetPinButtonMouseOut(tab) {
+    this._setResetPinSublabel(tab, false);
+    delete this._tabWithResetPinButtonHovered;
+  }
+''',
+        "new": '''  _onAccelKeyChange(e) {
+    const tab = this._tabWithResetPinButtonHovered;
+    if (!tab) {
+      return;
+    }
+    const accelHeld =
+      e.getModifierState("Accel") || (e.metaKey && e.type == "keydown");
+    this._setResetPinSublabel(tab, accelHeld);
+    window.addEventListener(
+      accelHeld ? "keyup" : "keydown",
+      nextEvent => this._onAccelKeyChange(nextEvent),
+      { once: true, signal: this._resetPinHoverController.signal }
+    );
+  }
+
+  _setResetPinSublabel(tab, accelHeld) {
+    const label = tab.querySelector(".zen-tab-sublabel");
+    if (label && !tab.hasAttribute("zen-show-sublabel")) {
+      document.l10n.setArgs(label, {
+        tabSubtitle: accelHeld ? "zen-default-pinned-cmd" : "zen-default-pinned",
+      });
+    }
+  }
+
+  // Whimsy hotfix: durable provider metadata is separate from presentation.
+  // Lazy browsers expose their saved URL, so the same rule works before wake.
+  _updatePinnedTabSublabel(
+    tab,
+    location = window.gZenWindowSync?.getTabSublabelLocation(tab) ??
+      tab.linkedBrowser?.currentURI?.spec
+  ) {
+    const subtitle = tab.getAttribute("zen-live-folder-sublabel");
+    const home =
+      tab.getAttribute("zen-live-folder-url") ||
+      tab._zenPinnedInitialState?.entry?.url;
+    let atHome = false;
+    try {
+      atHome =
+        !!home &&
+        !!location &&
+        Services.io.newURI(location).equalsExceptRef(Services.io.newURI(home));
+    } catch {}
+    const show =
+      tab.pinned && tab.hasAttribute("zen-live-folder-item-id") &&
+      subtitle && atHome;
+    if (show) {
+      tab.setAttribute("zen-show-sublabel", subtitle);
+    } else {
+      tab.removeAttribute("zen-show-sublabel");
+    }
+    const label = tab.querySelector(".zen-tab-sublabel");
+    if (label) {
+      document.l10n.setArgs(label, {
+        tabSubtitle: show ? subtitle : "zen-default-pinned",
+      });
+    }
+  }
+
+  onResetPinButtonMouseOver(tab, event) {
+    if (this._tabWithResetPinButtonHovered) {
+      this.onResetPinButtonMouseOut(this._tabWithResetPinButtonHovered);
+    }
+    this._updatePinnedTabSublabel(tab);
+    this._tabWithResetPinButtonHovered = tab;
+    this._resetPinHoverController = new AbortController();
+    tab.setAttribute("zen-reset-pin-hovered", "true");
+    this._onAccelKeyChange(event);
+  }
+
+  onResetPinButtonMouseOut(tab) {
+    tab.removeAttribute("zen-reset-pin-hovered");
+    if (this._tabWithResetPinButtonHovered === tab) {
+      this._resetPinHoverController?.abort();
+      delete this._resetPinHoverController;
+      delete this._tabWithResetPinButtonHovered;
+    }
+    this._updatePinnedTabSublabel(tab);
+  }
+''',
+    },
+    {
+        "id": "pinned-sublabel-location-sync",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Navigation must clear the subtitle in inactive windows even without a later label or icon event.",
+        "old": '''    // eslint-disable-next-line no-shadow
+    let location = aLocationURI ? aLocationURI.spec : "";''',
+        "new": '''    // eslint-disable-next-line no-shadow
+    let location = aLocationURI ? aLocationURI.spec : "";
+    const sublabelTab = gBrowser.getTabForBrowser(aBrowser);
+    // Window-sync placeholders navigate to about:blank after a docshell swap.
+    // A real navigation to about:blank still needs to hide the item subtitle.
+    if (
+      sublabelTab?.pinned &&
+      (location !== "about:blank" ||
+        !window.gZenWindowSync || sublabelTab._zenContentsVisible)
+    ) {
+      this._updatePinnedTabSublabel(sublabelTab, location);
+      window.gZenWindowSync?.syncTabSubtitle(sublabelTab, location);
+    }''',
+    },
+    {
+        "id": "pinned-sublabel-reset",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Returning home must restore metadata even when only had-zen-pinned-changed was set for a split.",
+        "old": '''    if (!tab.hasAttribute("zen-pinned-changed")) {
+      return;
+    }
+    tab.removeAttribute("zen-pinned-changed");''',
+        "new": '''    this._updatePinnedTabSublabel(tab, location);
+    tab.removeAttribute("zen-pinned-changed");''',
+    },
+    {
+        "id": "pinned-sublabel-first-navigation",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Clear the live subtitle on the first navigation, including split tabs, rather than only on subsequent navigations.",
+        "old": '''    if (tab.hasAttribute("zen-pinned-changed")) {
+      const showSublabel = tab.hasAttribute("zen-show-sublabel");
+      if (showSublabel) {
+        tab.removeAttribute("zen-show-sublabel");
+
+        const label = tab.querySelector(".zen-tab-sublabel");
+        document.l10n.setArgs(label, {
+          tabSubtitle: "zen-default-pinned",
+        });
+      }
+      return;
+    }
+''',
+        "new": '''    this._updatePinnedTabSublabel(tab, location);
+    if (tab.hasAttribute("zen-pinned-changed")) {
+      return;
+    }
+''',
+    },
+    {
+        "id": "pinned-sublabel-hover-css",
+        "file": "src/zen/tabs/zen-tabs/vertical-tabs.css",
+        "why": "A sticky CSS hover after discard must not expose the default reset subtitle without a new mouseover.",
+        "old": "      &[zen-pinned-changed=\"true\"]:not([zen-essential]) .tab-reset-pin-button:hover {",
+        "new": "      &[zen-pinned-changed=\"true\"][zen-reset-pin-hovered]:not([zen-essential]) .tab-reset-pin-button:hover {",
+    },
+    {
+        "id": "pinned-sublabel-metadata-create",
+        "file": "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs",
+        "why": "Keep provider text and item URL independently of whether the subtitle is currently shown.",
+        "old": '''            tab.setAttribute("zen-show-sublabel", item.subtitle);
+            const tabLabel = tab.querySelector(".zen-tab-sublabel");
+            this.window.document.l10n.setArgs(tabLabel, {
+              tabSubtitle: item.subtitle,
+            });''',
+        "new": '''            tab.setAttribute("zen-live-folder-sublabel", item.subtitle);
+            tab.setAttribute("zen-live-folder-url", item.url);
+            this.window.gZenPinnedTabManager._updatePinnedTabSublabel(tab);''',
+    },
+    {
+        "id": "pinned-sublabel-metadata-save",
+        "file": "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs",
+        "why": "Save provider metadata while away, never transient hover text or the visibility attribute.",
+        "old": "          label: tab.getAttribute(\"zen-show-sublabel\"),",
+        "new": '''          label: tab.getAttribute("zen-live-folder-sublabel"),
+          url: tab.getAttribute("zen-live-folder-url"),''',
+    },
+    {
+        "id": "pinned-sublabel-metadata-dismiss",
+        "file": "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs",
+        "why": "Ungrouping removes provider metadata and transient reset hover state as well as visible text.",
+        "old": '''        target.removeAttribute("zen-live-folder-item-id");
+
+        const showSublabel = target.hasAttribute("zen-show-sublabel");
+        if (showSublabel) {
+          target.removeAttribute("zen-show-sublabel");
+
+          const label = target.querySelector(".zen-tab-sublabel");
+          this.window.document.l10n.setArgs(label, {
+            tabSubtitle: "zen-default-pinned",
+          });
+        }''',
+        "new": '''        target.removeAttribute("zen-live-folder-item-id");
+        target.removeAttribute("zen-live-folder-sublabel");
+        target.removeAttribute("zen-live-folder-url");
+        target.documentGlobal.gZenPinnedTabManager.onResetPinButtonMouseOut(target);
+        target.documentGlobal.gZenWindowSync?.syncTabSubtitle(target);''',
+    },
+    {
+        "id": "pinned-sublabel-metadata-restore",
+        "file": "src/zen/live-folders/ZenLiveFoldersUI.sys.mjs",
+        "why": "Read the canonical item URL saved alongside its subtitle.",
+        "old": "    for (const { itemId, label } of liveFolder.tabsState) {",
+        "new": "    for (const { itemId, label, url } of liveFolder.tabsState) {",
+    },
+    {
+        "id": "pinned-sublabel-restore-render",
+        "file": "src/zen/live-folders/ZenLiveFoldersUI.sys.mjs",
+        "why": "Restore durable metadata, then derive visibility from the saved current page, including old profile records.",
+        "old": '''      if (tab && label) {
+        const tabLabel = tab.querySelector(".zen-tab-sublabel");
+        tab.setAttribute("zen-show-sublabel", label);
+
+        this.document.l10n.setArgs(tabLabel, {
+          tabSubtitle: label,
+        });
+      }''',
+        "new": '''      if (tab) {
+        // Older saves stored the provider label in the visibility attribute.
+        // Missing metadata fails closed until the provider supplies it again.
+        if (label) {
+          tab.setAttribute("zen-live-folder-sublabel", label);
+        } else {
+          tab.removeAttribute("zen-live-folder-sublabel");
+        }
+        const home = url || tab._zenPinnedInitialState?.entry?.url;
+        if (home) {
+          tab.setAttribute("zen-live-folder-url", home);
+        } else {
+          tab.removeAttribute("zen-live-folder-url");
+        }
+        this.window.gZenPinnedTabManager.onResetPinButtonMouseOut(tab);
+      }''',
+    },
+    {
+        "id": "pinned-sublabel-window-sync",
+        "file": "src/zen/sessionstore/ZenWindowSync.sys.mjs",
+        "why": "Copy canonical subtitle metadata and logical visibility; reconcile all window copies immediately on navigation.",
+        "old": '''    if (aOriginalItem.hasAttribute("zen-live-folder-item-id")) {
+      this.#maybeSyncAttributeChange(
+        aOriginalItem,
+        aTargetItem,
+        "zen-live-folder-item-id"
+      );
+      this.#maybeSyncAttributeChange(
+        aOriginalItem,
+        aTargetItem,
+        "zen-show-sublabel"
+      );
+      this.#syncTabSubtitle(aWindow, aOriginalItem, aTargetItem);
+    } else if (aTargetItem.hasAttribute("zen-live-folder-item-id")) {
+      aTargetItem.removeAttribute("zen-live-folder-item-id");
+      if (aTargetItem.hasAttribute("zen-show-sublabel")) {
+        this.#syncTabSubtitle(aWindow, aOriginalItem, aTargetItem);
+        aTargetItem.removeAttribute("zen-show-sublabel");
+      }
+    }
+  }
+
+  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem) {
+    const subLabel = aOriginalItem.getAttribute("zen-show-sublabel");
+    const targetLabel = aTargetItem.querySelector(".zen-tab-sublabel");
+    if (targetLabel) {
+      aWindow.document.l10n.setArgs(targetLabel, {
+        tabSubtitle: subLabel || "zen-default-pinned",
+      });
+    }
+  }
+''',
+        "new": '''    if (gBrowser.isTab(aOriginalItem)) {
+      this.#syncTabSubtitle(aWindow, aOriginalItem, aTargetItem);
+    }
+  }
+
+  // Whimsy hotfix: synchronize durable metadata and derived visibility, never
+  // the localized reset-button hover text. Inactive copies can be about:blank.
+  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem) {
+    for (const attribute of [
+      "zen-live-folder-item-id",
+      "zen-live-folder-sublabel",
+      "zen-live-folder-url",
+      "zen-show-sublabel",
+    ]) {
+      this.#maybeSyncAttributeChange(aOriginalItem, aTargetItem, attribute);
+    }
+    const location = aOriginalItem.hasAttribute("zen-show-sublabel")
+      ? aOriginalItem.getAttribute("zen-live-folder-url")
+      : "";
+    aWindow.gZenPinnedTabManager._updatePinnedTabSublabel(aTargetItem, location);
+  }
+
+  getTabSublabelLocation(tab) {
+    const source =
+      !tab._zenContentsVisible &&
+      this.#getActiveTabFromOtherWindows(tab.documentGlobal, tab.id);
+    return (source || tab).linkedBrowser?.currentURI?.spec;
+  }
+
+  syncTabSubtitle(tab, location = this.getTabSublabelLocation(tab)) {
+    tab.documentGlobal.gZenPinnedTabManager._updatePinnedTabSublabel(tab, location);
+    this.#runOnAllWindows(tab.documentGlobal, win => {
+      const target = this.getItemFromWindow(win, tab.id);
+      if (target) {
+        this.#syncTabSubtitle(win, tab, target);
+      }
+    });
+  }
+''',
+    },
+    {
+        "id": "pinned-sublabel-fetch-item-map",
+        "file": "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs",
+        "why": "Index provider metadata for existing tabs as well as new tabs.",
+        "old": '''    const itemIds = new Set(
+      items.map(item => this.#makeCompositeId(liveFolder.id, item.id))
+    );''',
+        "new": '''    const itemsById = new Map(
+      items.map(item => [this.#makeCompositeId(liveFolder.id, item.id), item])
+    );
+    const itemIds = new Set(itemsById.keys());''',
+    },
+    {
+        "id": "pinned-sublabel-refetch-metadata",
+        "file": "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs",
+        "why": "Provider refreshes must repair legacy metadata without showing subtitles on navigated-away tabs.",
+        "old": "      existingItemIds.add(itemId);",
+        "new": '''      existingItemIds.add(itemId);
+      // Refresh canonical metadata even while away or asleep. This also
+      // repairs old saves whose visibility attribute lost the provider text.
+      const item = itemsById.get(itemId);
+      if (item.subtitle) {
+        tab.setAttribute("zen-live-folder-sublabel", item.subtitle);
+      } else {
+        tab.removeAttribute("zen-live-folder-sublabel");
+      }
+      tab.setAttribute("zen-live-folder-url", item.url);
+      this.window.gZenWindowSync.syncTabSubtitle(tab);''',
+    },
+    {
+        "id": "pinned-sublabel-location-argument",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Use the top-level progress URL consistently while a browser is being swapped or restored.",
+        "old": '''      this.resetPinChangedUrl(tab);
+      return;
+    }
+    this.pinHasChangedUrl(tab);
+  }
+
+  resetPinChangedUrl(tab) {''',
+        "new": '''      this.resetPinChangedUrl(tab, location);
+      return;
+    }
+    this.pinHasChangedUrl(tab, location);
+  }
+
+  resetPinChangedUrl(tab, location) {''',
+    },
+    {
+        "id": "pinned-sublabel-changed-location",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "The first and subsequent away navigations share the same authoritative progress URL.",
+        "old": "  pinHasChangedUrl(tab) {",
+        "new": "  pinHasChangedUrl(tab, location) {",
+    },
+    {
         "id": "page-edits-per-profile",
         "file": "src/zen/boosts/actors/ZenBoostsParent.sys.mjs",
         "why": "W30 Remix: a page's Boost sheet is composed for its profile (Change This Page edits kept per profile).",
@@ -514,6 +927,31 @@ HOTFIXES = [
                "  int bShifted = sum - bInv;\n"
                "  // Whimsy hotfix: flip luminance too, so bright saturated colours turn dark.\n"
                "  mozilla::whimsy::KeepLightnessFlipped(aColor, rShifted, gShifted, bShifted);\n",
+    },
+    # Classify whole SVG artwork before any paint is mapped. This shared
+    # resolver sees both inline SVG and image documents with a Boosts override,
+    # including fills, strokes, gradient stops, and <use> clones. Keeping this
+    # below GetZenBoostsDataForFrame also composes with directional CSS mapping.
+    {
+        "id": "dark-svg-artwork-include",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "A coloured SVG badge and its light glyph must keep all their authored paints.",
+        "old": '#include "nsZenBoostsBackend.h"\n',
+        "new": '#include "nsZenBoostsBackend.h"\n'
+               '#include "mozilla/whimsy/WhimsyDarkCanvas.h"  // Whimsy hotfix\n',
+    },
+    {
+        "id": "dark-svg-artwork",
+        "file": "src/zen/boosts/nsZenBoostsBackend.cpp",
+        "why": "A coloured SVG badge and its light glyph must keep all their authored paints.",
+        "old": "  if (accentNS) {\n"
+               "    // Resolve (and cache) the base + complementary accent for this accent and\n",
+        "new": "  // Whimsy hotfix: treat multicolour SVG as one piece of artwork.\n"
+               "  if (invertColors && mozilla::whimsy::IsSvgArtwork(aFrame)) {\n"
+               "    return aColor;\n"
+               "  }\n"
+               "  if (accentNS) {\n"
+               "    // Resolve (and cache) the base + complementary accent for this accent and\n",
     },
     {
         "id": "extension-window-initial-space",
@@ -2315,6 +2753,8 @@ FEATURES = [
     # go as tabs, polled only while the folder is visible.
     {"id": "live-folders-local-servers", "title": "Local servers live folder: running localhost dev servers as tabs that appear and disappear",
      "detect": [("src/zen/live-folders", r"(?i)local-?servers|localhost")]},
+    {"id": "local-projects", "title": "Start, restart, and debug local projects from Local servers",
+     "detect": [("src/zen/live-folders", r"(?i)local-?project|restart-?server")]},
     # wave5: live blocks in Notes (Arc Easels' Live Captures).
     {"id": "note-blocks", "title": "Live blocks in Notes: /embed or drop a tab to keep a cropped, live region of a page in a note (Arc Live Captures)",
      "detect": [("src/zen", r"(?i)live-?capture|zen[\w-]*note[\w-]*block")]},
