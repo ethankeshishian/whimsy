@@ -435,6 +435,9 @@
 - name: whimsy.feature.live-folders-local-servers
   value: true
 
+- name: whimsy.feature.local-projects
+  value: true
+
 - name: whimsy.feature.note-blocks
   value: true
 

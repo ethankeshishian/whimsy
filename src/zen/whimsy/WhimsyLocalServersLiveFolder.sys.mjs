@@ -3,8 +3,9 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // Local servers live folder: the dev servers running on this machine, as a
-// folder of tabs that appear when a server starts and disappear when it
-// stops. It probes a list of common dev-server ports on localhost (Vite,
+// folder of tabs. Recognized local projects stay listed after stopping;
+// transient servers and Bonjour services retain their discovery behavior.
+// It probes a list of common dev-server ports on localhost (Vite,
 // Next, Rails, Django, Storybook, ...), takes each server's name from its
 // page <title> and its icon from the page's favicon. A browser can't read a
 // project's package.json, so the page title is the name.
@@ -36,6 +37,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   WhimsyScheduler: "resource:///modules/whimsy/WhimsyScheduler.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  WhimsyPrivate: "resource:///modules/whimsy/WhimsyPrivate.sys.mjs",
+  WhimsyLocalProjects: "resource:///modules/whimsy/WhimsyLocalProjects.sys.mjs",
+  WhimsyLocalProjectsUI: "resource:///modules/whimsy/WhimsyLocalProjectsUI.sys.mjs",
 });
 
 // Each folder's poll is its own job on the scheduler's shared timer.
@@ -305,6 +310,7 @@ export class WhimsyLocalServersLiveFolderProvider extends nsZenLiveFolderProvide
   stop() {
     this.#unlisten();
     this.#stopPolling();
+    lazy.WhimsyLocalProjectsUI.unbindFolder(this);
   }
 
   async refresh() {
@@ -449,15 +455,17 @@ export class WhimsyLocalServersLiveFolderProvider extends nsZenLiveFolderProvide
 
     // Only touch the folder when the set of servers changed: polling every
     // few seconds must not churn tabs or rewrite the session file.
-    const signature = items.map(item => `${item.id}\n${item.title}`).join("\n\n");
+    const signature = items.map(item => `${item.id}\n${item.title}\n${item.url}`).join("\n\n");
+    lazy.WhimsyLocalProjectsUI.bindFolder(this, items);
+    lazy.WhimsyLocalProjectsUI.serverReady(this, items);
     if (signature === this.#signature) {
       return items;
     }
     this.#signature = signature;
 
-    // A server the user closed stays closed only while it's running: once
-    // it stops, the next time it starts it shows up again.
-    const live = new Set(items.map(item => `${this.id}:${item.id}`));
+    // A dismissed project returns on its next run, just as transient
+    // servers do. Remembered stopped rows do not keep its dismissal alive.
+    const live = new Set(items.filter(item => item.running !== false).map(item => `${this.id}:${item.id}`));
     const dismissed = this.manager.dismissedItems;
     if (dismissed) {
       for (const id of [...dismissed]) {
@@ -477,15 +485,27 @@ export class WhimsyLocalServersLiveFolderProvider extends nsZenLiveFolderProvide
   }
 
   async fetchItems() {
-    const results = await Promise.all(this.ports.map(port => this.probe(port)));
+    const win = this.manager.window;
+    const folder = this.manager.getFolderForLiveFolder(this);
+    const privateFolder = lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
+      lazy.WhimsyPrivate.isScratchId(win, folder?.getAttribute?.("zen-workspace-id"));
+    const useProjects = !privateFolder && lazy.WhimsyLocalProjects.enabled;
+    if (useProjects) {
+      await lazy.WhimsyLocalProjects.load();
+    }
+    const ports = useProjects ? [...new Set([
+      ...this.ports, ...lazy.WhimsyLocalProjects.items().map(item => item.port),
+    ])] : this.ports;
+    const results = await Promise.all(ports.map(port => this.probe(port)));
     const local = results.filter(Boolean).sort((a, b) => a.port - b.port);
+    const projects = useProjects ? await lazy.WhimsyLocalProjects.observe(local) : local;
     const lan = await Promise.all(
       bonjourItems(this.#lan, local.map(item => item.port)).map(async ({ origin, ...item }) => ({
         ...item,
         icon: await this.#iconFor(origin, "", `${origin}/`, LAN_ICON),
       }))
     );
-    return [...local, ...lan];
+    return [...projects, ...lan];
   }
 
   // Resolves to an item for a server answering on `port`, or null.

@@ -18,7 +18,20 @@ const CONFIG = {
   enablePrehide: true,
   enableCosmeticRules: true,
   enableHeuristicDetection: false,
-  logs: { errors: false },
+  // Every key, not just errors: Autoconsent replaces the whole logs object,
+  // and a missing detectionsteps makes its rule runner default to logging
+  // each step, about a thousand console.log lines per page. Those fill
+  // Gecko's 1,000-event console store for the page's window and push out
+  // the page's own errors (Local projects' Copy errors reads that store).
+  logs: {
+    lifecycle: false,
+    rulesteps: false,
+    detectionsteps: false,
+    evals: false,
+    errors: false,
+    messages: false,
+    waits: false,
+  },
 };
 
 let rulesPromise;
