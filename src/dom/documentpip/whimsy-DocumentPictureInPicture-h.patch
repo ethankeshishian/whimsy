@@ -1,0 +1,13 @@
+diff --git a/dom/documentpip/DocumentPictureInPicture.h b/dom/documentpip/DocumentPictureInPicture.h
+--- a/dom/documentpip/DocumentPictureInPicture.h
++++ b/dom/documentpip/DocumentPictureInPicture.h
+@@ -41,6 +41,9 @@
+                              const CSSIntRect& aScreen);
+ 
+  private:
++  friend class MediaSession;
++  bool mAutomaticRequestAllowed = false;
++
+   ~DocumentPictureInPicture();
+ 
+   MOZ_CAN_RUN_SCRIPT void OnPiPResized();

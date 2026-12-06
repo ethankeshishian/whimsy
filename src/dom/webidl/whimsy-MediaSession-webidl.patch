@@ -1,0 +1,23 @@
+diff --git a/dom/webidl/MediaSession.webidl b/dom/webidl/MediaSession.webidl
+--- a/dom/webidl/MediaSession.webidl
++++ b/dom/webidl/MediaSession.webidl
+@@ -22,6 +22,7 @@
+   "skipad",
+   "seekto",
+   "stop",
++  "enterpictureinpicture",
+ };
+ 
+ callback MediaSessionActionHandler = undefined(MediaSessionActionDetails details);
+@@ -40,6 +41,11 @@
+   // Fire the action handler. It's test-only for now.
+   [ChromeOnly]
+   undefined notifyHandler(MediaSessionActionDetails details);
++
++  // Whimsy: browser-initiated automatic call PiP, with a one-request,
++  // callback-scoped Document PiP exemption, never general user activation.
++  [ChromeOnly, Throws]
++  Promise<boolean> requestAutoPictureInPicture();
+ };
+ 
+ [Exposed=Window]

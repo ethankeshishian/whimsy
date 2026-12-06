@@ -1,0 +1,102 @@
+diff --git a/dom/media/mediasession/MediaSession.cpp b/dom/media/mediasession/MediaSession.cpp
+--- a/dom/media/mediasession/MediaSession.cpp
++++ b/dom/media/mediasession/MediaSession.cpp
+@@ -4,12 +4,17 @@
+ 
+ #include "mozilla/dom/MediaSession.h"
+ 
++#include "mozilla/AutoRestore.h"
+ #include "mozilla/EnumeratedArrayCycleCollection.h"
++#include "mozilla/StaticPrefs_dom.h"
+ #include "mozilla/dom/BrowsingContext.h"
+ #include "mozilla/dom/ContentMediaController.h"
+ #include "mozilla/dom/Document.h"
++#include "mozilla/dom/DocumentPictureInPicture.h"
+ #include "mozilla/dom/MediaControlUtils.h"
++#include "mozilla/dom/Promise.h"
+ #include "mozilla/dom/WindowContext.h"
++#include "nsGlobalWindowInner.h"
+ #include "nsPIDOMWindowInlines.h"
+ 
+ // avoid redefined macro in unified build
+@@ -223,6 +228,58 @@
+   NotifyPositionStateChanged();
+ }
+ 
++already_AddRefed<Promise> MediaSession::RequestAutoPictureInPicture(
++    ErrorResult& aRv) {
++  RefPtr<Promise> promise = Promise::Create(mParent->AsGlobal(), aRv);
++  if (!promise) {
++    return nullptr;
++  }
++  // As for media keys, run page script in a separate main-thread task.
++  class AutoPiPRunnable final : public mozilla::Runnable {
++   public:
++    AutoPiPRunnable(MediaSession* aSession, Promise* aPromise)
++        : mozilla::Runnable("MediaSession::AutoPictureInPicture"),
++          mSession(aSession),
++          mPromise(aPromise) {}
++    MOZ_CAN_RUN_SCRIPT_BOUNDARY NS_IMETHOD Run() override {
++      const bool opened = mSession->DispatchAutoPictureInPicture();
++      mPromise->MaybeResolve(opened);
++      return NS_OK;
++    }
++
++   private:
++    RefPtr<MediaSession> mSession;
++    RefPtr<Promise> mPromise;
++  };
++  NS_DispatchToMainThread(new AutoPiPRunnable(this, promise));
++  return promise.forget();
++}
++
++bool MediaSession::DispatchAutoPictureInPicture() {
++  RefPtr<MediaSessionActionHandler> handler =
++      GetActionHandler(MediaSessionAction::Enterpictureinpicture);
++  RefPtr<nsGlobalWindowInner> inner = nsGlobalWindowInner::Cast(mParent);
++  if (!StaticPrefs::dom_documentpip_enabled() || !handler || !inner ||
++      !inner->IsFullyActive() || !inner->IsSecureContext() || !mDoc ||
++      !mDoc->Hidden() ||
++      !inner->GetBrowsingContext() || !inner->GetBrowsingContext()->IsTop()) {
++    return false;
++  }
++  RefPtr<DocumentPictureInPicture> pip = inner->DocumentPictureInPicture();
++  if (pip->GetWindow()) {
++    return true;
++  }
++  // Only requestWindow may consume this. Popups, clipboard, and other
++  // activation-gated APIs get no extra permission. It expires on return,
++  // including exceptions; no permission is stored for a later task.
++  AutoRestore<bool> restore(pip->mAutomaticRequestAllowed);
++  pip->mAutomaticRequestAllowed = true;
++  MediaSessionActionDetails details;
++  details.mAction = MediaSessionAction::Enterpictureinpicture;
++  handler->Call(details);
++  return pip->GetWindow() != nullptr;
++}
++
+ void MediaSession::NotifyHandler(const MediaSessionActionDetails& aDetails) {
+   DispatchNotifyHandler(aDetails);
+ }
+@@ -377,6 +434,11 @@
+ }
+ 
+ void MediaSession::NotifyEnableSupportedAction(MediaSessionAction aAction) {
++  // This browser action is dispatched to the tab, not an OS media key.
++  // MediaControlUtils only maps the existing hardware media-key actions.
++  if (aAction == MediaSessionAction::Enterpictureinpicture) {
++    return;
++  }
+   if (mSessionDocState != SessionDocStatus::eActive) {
+     return;
+   }
+@@ -388,6 +450,9 @@
+ }
+ 
+ void MediaSession::NotifyDisableSupportedAction(MediaSessionAction aAction) {
++  if (aAction == MediaSessionAction::Enterpictureinpicture) {
++    return;
++  }
+   if (mSessionDocState != SessionDocStatus::eActive) {
+     return;
+   }
