@@ -197,6 +197,8 @@ add_task(async function saved_catalog_and_real_navigation() {
 
 add_task(async function private_window_and_per_tab_mode() {
   const win = await BrowserTestUtils.openNewBrowserWindow({ private: true });
+  // The private window starts on about:blank, then loads about:privatebrowsing.
+  await BrowserTestUtils.firstBrowserLoaded(win, false);
   try {
     is((await openRows([YOUTUBE], win)).length, 1, "Private results use the same hint");
     await enterSite(win);
