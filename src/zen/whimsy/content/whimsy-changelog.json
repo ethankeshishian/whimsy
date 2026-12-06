@@ -1,6 +1,28 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1791",
+      "date": "2026-12-06",
+      "title": "Local servers, tidy downloads, and steadier Chromium tabs",
+      "new": [
+        "Local servers can start, restart, and stop your local projects, and show each one\u2019s log with a button to copy its errors. They run only commands you typed or approved.",
+        "Tidy download names: a download with a machine-made name gets a readable one, with the original name and size on the line below. Downloads from tabs that are off limits to AI keep their names. Turn it off in Settings \u2192 Downloads.",
+        "In the command bar, press Tab on a site\u2019s bang row to search that site."
+      ],
+      "improved": [
+        "Leaving a call tab opens the call site\u2019s own floating window, and it follows whoever is speaking.",
+        "WebKit tabs identify as the current Safari, so sites like Google Docs treat them as supported, and pages in them are drawn at the right scale."
+      ],
+      "fixed": [
+        "Chromium tabs no longer show up white or see-through after a page loads, and menus and pop-ups over them are drawn correctly.",
+        "If Chromium can\u2019t start when you pick it, a message says it will be ready after Whimsy restarts.",
+        "On dark pages, backgrounds only get darker and text only gets lighter, so parts that were already dark stay dark.",
+        "Multicolour badges and icons, like LinkedIn\u2019s reactions, keep their colours on dark pages.",
+        "A pinned tab no longer shows an old \u201cBack to pinned url\u201d line after you return to its page, or after it sleeps or wakes.",
+        "Cookie banner handling no longer floods a page\u2019s console, so the page\u2019s own errors stay visible."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1735",
       "date": "2026-12-03",
       "title": "Sleeping tabs wake up to date",
