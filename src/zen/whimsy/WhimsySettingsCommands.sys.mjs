@@ -379,6 +379,8 @@ export const SETTINGS = [
   { name: "close-window-with-last-tab", setting: "whimsyCloseWindowWithLastTab",
     pref: "browser.tabs.closeWindowWithLastTab", feature: ["window-close"] },
   { name: "dock-badge", setting: "whimsyDockBadge", pref: "whimsy.downloads.dock-badge", feature: ["dock-badge"] },
+  { name: "tidy-download-names", setting: "whimsyTidyDownloadNames", pref: "whimsy.downloads.tidy-names",
+    feature: ["tidy-downloads"], when: aiAllowed },
   { name: "quick-look", setting: "whimsyQuickLook", pref: "whimsy.feature.quick-look", feature: ["quick-look"] },
   { name: "space-extensions", setting: "whimsySpaceExtensions", pref: "whimsy.feature.space-extensions",
     feature: ["space-extensions"] },
