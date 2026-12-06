@@ -753,3 +753,72 @@ supplied test-run.log.
 - Renamed the test helper `finish(download)` to `completeDownload(download)`: the old global declaration shadowed the harness's own `finish()` and produced the final undefined-download exception/whole-file timeout. Every task now closes Library/toasts in `finally`; Library helpers restore the prior section, and manual tab/provider cleanup also covers setup failures. Added a real extractor regression with a five-second bound and cancellation-during-frame-load cleanup assertions. The existing private/locked/hidden/unknown/closed/ambiguous-source policy and all product off-limits checks remain unchanged.
 - Validation: JS syntax and `git diff --check` pass; `overlay.py check` reports 0 problems and 0 not applied. A direct Node smoke check runs the actual product extractor with the shared engine's bundled PDF.js (only local URL resolution/DOM globals supplied), returning both the real fixture's PDF title and first-page text; pre-aborted and malformed PDFs reject promptly. This does not verify Gecko frame loading or rendered UI. Precheck reports only missing engine strings in this engine-less worktree (`npm run import:strings` required by the owning lane runner), and requests `BUILD: faster`. A read-only xpcshell probe exited 139 with a sandbox/Launch Services notification failure; no mach/import/build/browser harness or verify was run. No files outside this worktree were changed except temporary smoke-check files under `/tmp`.
 - Corrections remain uncommitted on `lane/w33-tidydl`: path-specific `git add` was denied because the shared repository's `.git/worktrees/w33-tidydl/index.lock` is outside this workspace's writable roots. No branch switch or permissions workaround was attempted.
+## 2026-12-04 — W33 tabhint: Tab enters a site's bang search
+
+- Added the approved first-site-row hint: the existing `kbd.whimsy-cmdbar-key`
+  (`content/whimsy-cmdbar-ai.css:118`) reads `Tab`, followed by `to search
+  YouTube` (catalog site name). The hint aligns at the row's trailing edge;
+  its text stays intact while the existing title/URL region can shrink. No
+  new control, setting, or other command-bar copy. Uses the existing
+  `whimsy.feature.offline-bangs` switch.
+- Plain Tab on that selected first visible navigation/tab row enters the
+  native `#urlbar-search-mode-indicator`, whose existing accent/on-accent
+  styling is in `content/whimsy-browser.css:8673`. The chip reads `YouTube`,
+  the field clears (including a native autofilled prefix), and its placeholder
+  reads `Search YouTube`. The existing bang provider encodes subsequent
+  queries into the saved site's URL directly. Other rows, unselected rows,
+  Shift+Tab, other modified Tabs, non-bang sites, and existing search modes
+  retain their native behavior. The shared view serves the command bar and
+  address bar; native per-tab mode storage also isolates windows.
+- Matching walks the actual saved bang catalog, with exact hosts, optional
+  www, and exact ports. Catalog order chooses among aliases/search services
+  sharing a host. Added display-name metadata for bundled destinations;
+  custom destinations use their host. Empty, invalid, and disabled catalogs
+  offer no hint. Query changes clear stale hints before results arrive.
+- Gecko changes are exclusively the existing Whimsy-owned UrlbarInputBase
+  and UrlbarView patches. No Zen originals or engine files were edited.
+- Added and registered `browser_whimsy_bang_tab_hint.js`: exact keycap/hint/
+  chip/placeholder copy, top-row-only rendering, native Tab fallbacks,
+  autofill clearing, live row reuse, catalog overrides/removal/corruption,
+  encoded site queries, real local-server navigation, private windows,
+  per-tab state, and light/dark contrast, clipping, and screenshot cases.
+- Static validation: JS/module syntax checks and tomllib manifest parsing
+  passed. Both combined overlay patches apply to temporary copies of the
+  post-Zen source and reproduce the reviewed modules. `git diff --check`
+  passed. No mach, builds, browser tests, imports, app runs, commits,
+  background jobs, or wait loops. Changes remain on lane/w33-tabhint.
+- Owner validation remains: run the new file, existing `browser_whimsy_bangs.js`,
+  `browser_whimsy_command_bar_dedup.js`, `browser_whimsy_command_bar_extras.js`,
+  `browser_whimsy_command_ranking.js`, `browser_whimsy_private_command_bar.js`,
+  `browser_whimsy_tab_search_spaces.js`, `browser_whimsy_cmdbar_motion.js`,
+  and `browser_whimsy_screens.js`. Other direct stylesheet/source consumers
+  found by name: chat_motion, lazy_sheets, media_notes_idle, and font_inspector.
+  Inspect the new file's `w33-bang-tab-hint-{light,dark}.png` and
+  `w33-bang-tab-mode-{light,dark}.png` exports with WHIMSY_SHOTS. Runtime
+  behavior and default-width light/dark appearance are not yet verified.
+
+## 2026-12-05 — W33 tabhint: preserve site-mode bang results
+
+- Compared `d92f7283^1..d92f7283`: no urlbar/provider, pref, or shared
+  test-head changes. The merged pinned-sublabel and engine-paint changes do
+  not introduce the missing-row filter; the earlier green result cannot be
+  attributed to a source difference in those paths.
+- Read the lines before both failures in the owner's `20261205-154544`
+  `test-p1.log`: navigation rows, Tab handling, native chip and placeholder
+  all pass. Only queries inside the new bang search mode lose their rows.
+  `Query.add()` treats any mode without `engineName` as local and drops its
+  non-autofill heuristic (also on empty input). WhimsyBangs is the highest
+  priority provider, so nothing remains. Ordinary `!bang` queries have no
+  search mode and bypass that filter, explaining the existing bangs pass.
+- Fixed the product through `overlay.py` HOTFIXES applied to Zen's provider
+  patch: only WhimsyBangs results in a bang mode bypass this filter. Other
+  local modes and providers keep their existing behavior. No engine or Zen
+  original was hand-edited. The exception also keeps the initial home-page
+  row after Tab, avoiding an empty view and a deferred close/revert.
+- Strengthened the existing browser regression to require that initial
+  heuristic row in normal/private windows and the typed-query heuristic.
+  No builds, mach, imports, or tests run, per owner instruction. Validation
+  is limited to syntax, patch applicability, and whitespace review.
+- Commit blocked by workspace permissions: explicit-path `git add` cannot
+  create the linked worktree's index lock under the main repository's
+  `.git/worktrees/w33-tabhint/`. The four changed files remain unstaged.

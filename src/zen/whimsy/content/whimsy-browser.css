@@ -9724,3 +9724,22 @@ browser[whimsy-webkit="true"] {
 :root:-moz-window-inactive .zen-media-notes::before {
   animation-play-state: paused;
 }
+
+/* W33: the existing command-bar kbd and native mode indicator. Keep the
+   hint intact while the row's existing title/URL overflow rules flex. */
+.whimsy-bang-tab-hint {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  margin-inline-start: auto;
+  padding-inline-start: 12px;
+  color: inherit;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.urlbarView-row-inner:has(> .whimsy-bang-tab-hint) > .urlbarView-no-wrap {
+  flex-shrink: 1;
+  min-width: 0;
+}
