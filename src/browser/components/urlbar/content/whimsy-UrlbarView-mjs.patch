@@ -1,8 +1,31 @@
 diff --git a/browser/components/urlbar/content/UrlbarView.mjs b/browser/components/urlbar/content/UrlbarView.mjs
-index 0fbe830..ba3acdc 100644
 --- a/browser/components/urlbar/content/UrlbarView.mjs
 +++ b/browser/components/urlbar/content/UrlbarView.mjs
-@@ -3259,7 +3259,11 @@
+@@ -16,6 +16,7 @@
+
+ if (lazy) {
+   ChromeUtils.defineESModuleGetters(lazy, {
++    WhimsyBangs: "resource:///modules/whimsy/WhimsyBangs.sys.mjs",
+     UrlbarSearchOneOffs:
+       "moz-src:///browser/components/urlbar/UrlbarSearchOneOffs.sys.mjs",
+   });
+@@ -958,6 +959,7 @@
+    *   The context of the query.
+    */
+   onQueryStarted(queryContext) {
++    lazy?.WhimsyBangs.clearHint(this); // Whimsy: never offer a stale site.
+     this.#queryWasCancelled = false;
+     this.#queryUpdatedResults = false;
+     this.#openPanelInstance = null;
+@@ -3161,6 +3163,7 @@
+     }
+
+     this.input.toggleAttribute("noresults", !this.visibleResults.length);
++    lazy?.WhimsyBangs.updateHint(this); // Whimsy: first visible row only.
+   }
+
+   /**
+@@ -3259,7 +3262,11 @@
     */
    #rowLabel(row) {
      if (!UrlbarPrefs.get("groupLabels.enabled")) {
@@ -15,7 +38,7 @@ index 0fbe830..ba3acdc 100644
      }
  
      if (row.result.rowLabel) {
-@@ -3572,25 +3576,30 @@
+@@ -3572,25 +3579,30 @@
     *   last selectable element.
     */
    #getNextSelectableElement(element) {
@@ -63,7 +86,7 @@ index 0fbe830..ba3acdc 100644
    }
  
    /**
-@@ -3604,28 +3613,30 @@
+@@ -3604,28 +3616,30 @@
     *   the first selectable element.
     */
    #getPreviousSelectableElement(element) {

@@ -6372,6 +6372,11 @@ whimsy-ai-off-setup = Set up AI
 whimsy-ai-off-kept-text = Nothing in Whimsy uses AI. Your providers, connectors, and memories are kept on this Mac.
 whimsy-ai-off-turn-on = Turn on AI
 whimsy-ai-off-forget = Forget everything…
+whimsy-downloads-tidy-names =
+    .label = Tidy download names
+whimsy-downloads-renamed = Renamed to “{ $name }”
+whimsy-downloads-was = was { $name } · { $size }
+
 whimsy-ai-limits-heading = Off limits to AI
 whimsy-ai-limits-desc = True for chat, commands, routines, Whimsy’s agent, and outside agents. These can’t be changed.
 whimsy-ai-limits-private = Private tabs and windows
@@ -9424,3 +9429,18 @@ whimsy-chromium-download-retry = Try Again
 
 # CEF cannot retry a failed start in the same browser process.
 whimsy-chromium-start-failed-toast = Chromium couldn’t start. It will be ready after Whimsy restarts.
+
+# W33: only the first site result offers its local bang search.
+whimsy-bang-tab-key = Tab
+whimsy-bang-tab-hint = to search { $site }
+whimsy-bang-search-placeholder =
+    .placeholder = Search { $site }
+# W33: Local servers project controls. Keep the approved copy verbatim.
+whimsy-local-project-stopped = { $name } isn’t running
+whimsy-local-project-command-source = { $path } · last started with
+whimsy-local-project-start = Start
+whimsy-local-project-safety = Runs only commands you typed or approved
+whimsy-local-project-log = Log · { $name }
+whimsy-local-project-restart = Restart
+whimsy-local-project-stop = Stop
+whimsy-local-project-copy-errors = Copy errors

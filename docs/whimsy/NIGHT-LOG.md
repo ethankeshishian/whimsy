@@ -717,6 +717,111 @@ supplied test-run.log.
   landing, contrast, and the remaining dark-pages browser consumers. Browser
   pixel assertions and screenshot inspection have not been run. Changes
   remain uncommitted on `lane/w33-darkicons`.
+
+## 2026-12-04 — W33 localdev: start, restart, and debug local projects
+
+- Extended the existing Local servers provider with remembered project rows, green/grey status dots, and the owner's exact stopped-card and log-drawer copy. Reused the in-page Chromium card (`WhimsyChromiumPrompts.sys.mjs:145`, `content/whimsy-browser.css:9622`), its typography, motion, and standard `moz-button` controls. First-run command approval uses `WhimsyPanels.sys.mjs:500`, the existing in-window confirmation prompt. No extra commands, settings UI, or buttons were added.
+- Added `WhimsyLocalProjects.sys.mjs`: macOS listener discovery through lsof, cwd discovery, native KERN_PROCARGS2 argv boundaries, and same-cwd/process-group launcher ancestry. Persisted commands and approvals stay in the browser profile. Observing/restoring a project never starts it. No Whimsy terminal implementation exists in this checkout, so discovered commands take the explicit approval path; approval is scoped to the exact cwd and command and persists across restarts.
+- Starts use Subprocess, the project's cwd, and the user's login shell environment. A Bash supervisor creates and verifies a separate process group before the command is released; Stop kills that group, and Restart waits for exit and drained pipes before starting a replacement. Shutdown stops only Whimsy-owned groups. HTTP readiness reuses the visible folder poll, with a temporary shared-scheduler job for an explicitly started project's selected page when its folder is collapsed. Remembered custom ports remain probed.
+- Added `WhimsyLocalProjectsUI.sys.mjs`, read-only console-error actors, and `content/whimsy-local-projects.css`. The drawer streams bounded UTF-8 stdout/stderr, marks error lines red, and copies this page's console errors plus log errors with project, cwd, command, and URL context. Navigation and private browsing prevent access to unrelated page errors or controls. New modules, CSS, strings, and the internal feature switch are registered in moz.build, jar.inc.mn, whimsy.ftl, features.yaml, and overlay.py; no Zen originals or engine files were edited.
+- Added six tasks in registered `browser_whimsy_local_projects.js`: retained rows and copy; approval, cancellation, command/cwd scope, and pending changes; serialized Start/Restart/Stop and durable approval; port changes, UTF-8, and bounded logs; real UI clicks, console/clipboard isolation, private pages, navigation, light/dark screenshots, copy clipping, and AA contrast; and a real supervisor/grandchild group-stop fixture whose files stay in the test profile. Direct consumers for the owner's run: the new file, `browser_whimsy_live_folders_local_servers.js`, `browser_whimsy_live_folders_restart.js`, and `browser_whimsy_live_folders_restore.js`.
+- Static validation only: Node syntax checks, tomllib manifest parsing/registration, Python AST parsing for overlay.py, and diff whitespace checking. Per the owner's instructions, no mach, builds, imports, tests, app runs, or commits were performed. Native discovery, group-stop behavior, browser tests, and light/dark screenshot inspection remain unverified until the owner runs them. All changes are left in `lane/w33-localdev` for the owner to commit.
+
+## 2026-12-04 — W33 tidydl: tidy download names (uncommitted; owner validation pending)
+
+- Reused the Undo toast's component and action style (`src/zen/whimsy/WhimsyUndo.sys.mjs:243`, `WhimsyZenToasts.sys.mjs:423`, and `content/whimsy-browser.css:5960`), the existing Downloads filename/second-line fields, and Settings' native `setting-control`/`moz-toggle` registration pattern (`content/whimsy-settings.js:3292`). Only the approved switch, `Renamed to “{name}”` with Undo, and `was {old name} · {size}` were added. Long rename messages wrap within the existing toast width. No generated Help entry or extra control was added.
+- Added `WhimsyTidyDownloads.sys.mjs`, hooked from `WhimsyDownloads.init()`: a public Downloads API view processes successful completions once, skipping historical completed downloads and human-readable names. The existing AI provider/router receives bounded local PDF title/first-page text, plain text, or cheap TIFF/JPEG EXIF title/description fields, plus the originating page title and site. Whimsy's existing card/key redactor applies. No file upload, network document fetch, OCR, image rendering, location metadata, or new provider is used. PDF reads are capped at 8 MiB, image metadata reads at 256 KiB, text at 6,000 characters, and names at 60 code points plus a UTF-8 byte cap; unsupported files without a useful page title stay untouched.
+- Renames preserve the extension, sanitize macOS filenames, use no-overwrite moves with ` 2`, ` 3`, and subsequent suffixes, update the Download target, notify the panel, and explicitly save the existing store (its serialization hash excludes the path). The old-name record survives serialization. Undo restores the original path, refusing to overwrite a later file there. Completion releases source-tab/window references. AI-off, feature-off, switch-off, private/hidden/locked source-tab context, missing source attribution, removal, and in-flight policy changes gate the work.
+- New packaged files: `src/zen/whimsy/WhimsyTidyDownloads.sys.mjs`, `content/whimsy-download-text.html`, and `content/whimsy-download-text.mjs`; registration in `moz.build` and `jar.inc.mn`. Existing Whimsy Settings, browser CSS, prefs, strings, and `whimsy/overlay.py` changed. The Library's second-line hook was applied through overlay HOTFIXES, generating `src/zen/library/sections/ZenLibraryDownloadsSection.mjs`; it was not hand-edited. The overlay also generated the new feature default in `prefs/whimsy/features.yaml`.
+- Added and registered `browser_whimsy_tidy_downloads.js`, using the existing fake provider and fake Download objects/files inside `useTempDownloadDir()`. Coverage includes detection, human names, actual PDF extraction, shared text redaction, rename/persistence/panel line/exact toast and switch copy/Undo, disabled gates, private-window downloads, locked and hidden source tabs, browsing-context/referrer-browser identity, URL fallback, unknown/closed/ambiguous sources, in-flight policy changes, repeated collision suffixes, occupied Undo paths, and cheap metadata. Includes default-width panel, toast, and Settings screenshots in light and dark, clipping checks, and a filled Undo-button contrast assertion. Manifest defaults disable automatic naming in other tests to protect their provider stubs; this file explicitly enables it and checks the product default.
+- Static validation only: five JS/module files pass `node --check`; `browser.toml` parses with `tomllib` and registers the new file; `overlay.py` parses with Python's AST parser; `git diff --check` passes. `python3 whimsy/overlay.py apply` reported 0 problems and 0 not applied. No mach, build, import, browser/consumer test, verify, app launch, or commit was run, per the owner. PDF.js extraction in the hidden privileged frame, native panel refresh, Settings interaction, and screenshots remain unverified until the owner's run. No wait loops or background jobs remain. A read-only `ps` query was sandbox-denied; no workaround was attempted.
+- Privacy correction: “Off limits to AI” is the existing `WhimsyAIContext.isOffLimits(tab)` policy for private tabs, locked spaces, and hidden spaces. Automatic naming uses that policy and no site-list preference. Unknown source tabs fail closed. Undo leaves the current name intact when the original path has been reused; no additional UI was added for that case.
+- Direct consumer files found by searching the touched module, Settings script, stylesheet, Library module, and string resource names: `browser_whimsy_settings_strings.js`, `browser_whimsy_ai_settings.js`, `browser_whimsy_ai_providers.js`, `browser_whimsy_media_notes_idle.js`, `browser_whimsy_vpn_controls.js`, `browser_whimsy_lazy_sheets.js`, `browser_whimsy_command_registry.js`, `browser_whimsy_command_context.js`, `browser_whimsy_downloads.js`, `browser_whimsy_element_inspector.js`, `browser_whimsy_keyboard_conflicts.js`, `browser_whimsy_chat_motion.js`, `browser_whimsy_designfix_copy.js`, `browser_whimsy_menus_review.js`, `browser_whimsy_screens_3.js`, `browser_whimsy_private_space_name.js`, `browser_whimsy_screens_2.js`, `browser_whimsy_cmdbar_updates.js`, `browser_whimsy_split_row_menu.js`, `browser_whimsy_legacy.js`, `browser_whimsy_split_pane_menu.js`, `browser_whimsy_field_editor.js`, `browser_whimsy_menu_prefs_nesting.js`, `browser_whimsy_font_inspector.js`, `browser_whimsy_ai_page_edits.js`, `browser_whimsy_settings_search.js`, and `browser_whimsy_restore_tab_label.js`. Also run `browser_whimsy_zen_toasts.js` for the shared toast component. None was run by the worker. Changes remain in `lane/w33-tidydl` for the owner to commit.
+
+## 2026-12-04 — W33 tidydl: source-tab privacy correction (uncommitted)
+
+- Removed the invented domain-exclusion preference and its observer, parser, and pref-based tests. `WhimsyTidyDownloads` refuses `download.source.isPrivate` and private loading principals, resolves the source browsing context or referrer browser first, and otherwise requires a unique source/referrer URL match across browser windows. Missing, closed, discarded, or ambiguous source tabs are off limits; an unrelated same-URL tab cannot replace an identified source or establish permission from foreground-window status alone.
+- Uses the shared `WhimsyAIContext.isOffLimits(tab)` policy at attribution, completion, after local extraction, after the provider answer, and immediately before the disk move. Locked and hidden sources send no AI requests and keep their filenames. Closing or locking the source during an AI request prevents renaming.
+- Updated the existing regression file for private windows, private-source flags, locked spaces, hidden spaces, source identity precedence, URL fallback, unknown/closed/ambiguous sources, locking before completion or during extraction, and policy changes while awaiting AI. Existing naming tests now provide an identifiable source tab.
+- Only syntax and whitespace checks were run for this correction; no mach, builds, imports, tests, app launches, or commits. All prior tidy-downloads work remains uncommitted on `lane/w33-tidydl`. No Zen originals or engine files were edited for this correction.
+
+## 2026-12-05 — W33 tidydl: lane failure corrections
+
+- Read `20261205-032117/test-p1.log`, including context before every failure. The first PDF completion consumes the full 15-second local-read timeout, then the provider receives empty file text through the catch/fallback. Reworked the product startup path: the offscreen extraction frame no longer uses `display:none`; its module exposes the entry point before importing PDF.js; PDF.js uses its bundled loopback parser instead of waiting for a privileged frame's worker startup/transfer handshake. Added packaged CMap and standard-font URLs for PDFs that need them. The parent races both frame loading and extraction against cancellation and always removes the frame. Browser confirmation of the original stalled stage and the replacement frame path remains pending.
+- The existing `tidy-download-library-status` overlay hotfix already supplies the old-name/size text to Zen's real `#statusText` renderer. Tests now open Zen's Library on Downloads, select the real `.whimsyDownload` row, assert the new title and exact `was … · size` text, check Undo there, and capture the Library at its normal width in both schemes. No Zen source or overlay hotfix was changed.
+- Settings uses group id `downloads` inside `paneDownloads`; the failing test navigated to obsolete `#general-downloads`. It now opens `about:preferences#downloads` and waits for the mounted group before using it.
+- Renamed the test helper `finish(download)` to `completeDownload(download)`: the old global declaration shadowed the harness's own `finish()` and produced the final undefined-download exception/whole-file timeout. Every task now closes Library/toasts in `finally`; Library helpers restore the prior section, and manual tab/provider cleanup also covers setup failures. Added a real extractor regression with a five-second bound and cancellation-during-frame-load cleanup assertions. The existing private/locked/hidden/unknown/closed/ambiguous-source policy and all product off-limits checks remain unchanged.
+- Validation: JS syntax and `git diff --check` pass; `overlay.py check` reports 0 problems and 0 not applied. A direct Node smoke check runs the actual product extractor with the shared engine's bundled PDF.js (only local URL resolution/DOM globals supplied), returning both the real fixture's PDF title and first-page text; pre-aborted and malformed PDFs reject promptly. This does not verify Gecko frame loading or rendered UI. Precheck reports only missing engine strings in this engine-less worktree (`npm run import:strings` required by the owning lane runner), and requests `BUILD: faster`. A read-only xpcshell probe exited 139 with a sandbox/Launch Services notification failure; no mach/import/build/browser harness or verify was run. No files outside this worktree were changed except temporary smoke-check files under `/tmp`.
+- Corrections remain uncommitted on `lane/w33-tidydl`: path-specific `git add` was denied because the shared repository's `.git/worktrees/w33-tidydl/index.lock` is outside this workspace's writable roots. No branch switch or permissions workaround was attempted.
+## 2026-12-04 — W33 tabhint: Tab enters a site's bang search
+
+- Added the approved first-site-row hint: the existing `kbd.whimsy-cmdbar-key`
+  (`content/whimsy-cmdbar-ai.css:118`) reads `Tab`, followed by `to search
+  YouTube` (catalog site name). The hint aligns at the row's trailing edge;
+  its text stays intact while the existing title/URL region can shrink. No
+  new control, setting, or other command-bar copy. Uses the existing
+  `whimsy.feature.offline-bangs` switch.
+- Plain Tab on that selected first visible navigation/tab row enters the
+  native `#urlbar-search-mode-indicator`, whose existing accent/on-accent
+  styling is in `content/whimsy-browser.css:8673`. The chip reads `YouTube`,
+  the field clears (including a native autofilled prefix), and its placeholder
+  reads `Search YouTube`. The existing bang provider encodes subsequent
+  queries into the saved site's URL directly. Other rows, unselected rows,
+  Shift+Tab, other modified Tabs, non-bang sites, and existing search modes
+  retain their native behavior. The shared view serves the command bar and
+  address bar; native per-tab mode storage also isolates windows.
+- Matching walks the actual saved bang catalog, with exact hosts, optional
+  www, and exact ports. Catalog order chooses among aliases/search services
+  sharing a host. Added display-name metadata for bundled destinations;
+  custom destinations use their host. Empty, invalid, and disabled catalogs
+  offer no hint. Query changes clear stale hints before results arrive.
+- Gecko changes are exclusively the existing Whimsy-owned UrlbarInputBase
+  and UrlbarView patches. No Zen originals or engine files were edited.
+- Added and registered `browser_whimsy_bang_tab_hint.js`: exact keycap/hint/
+  chip/placeholder copy, top-row-only rendering, native Tab fallbacks,
+  autofill clearing, live row reuse, catalog overrides/removal/corruption,
+  encoded site queries, real local-server navigation, private windows,
+  per-tab state, and light/dark contrast, clipping, and screenshot cases.
+- Static validation: JS/module syntax checks and tomllib manifest parsing
+  passed. Both combined overlay patches apply to temporary copies of the
+  post-Zen source and reproduce the reviewed modules. `git diff --check`
+  passed. No mach, builds, browser tests, imports, app runs, commits,
+  background jobs, or wait loops. Changes remain on lane/w33-tabhint.
+- Owner validation remains: run the new file, existing `browser_whimsy_bangs.js`,
+  `browser_whimsy_command_bar_dedup.js`, `browser_whimsy_command_bar_extras.js`,
+  `browser_whimsy_command_ranking.js`, `browser_whimsy_private_command_bar.js`,
+  `browser_whimsy_tab_search_spaces.js`, `browser_whimsy_cmdbar_motion.js`,
+  and `browser_whimsy_screens.js`. Other direct stylesheet/source consumers
+  found by name: chat_motion, lazy_sheets, media_notes_idle, and font_inspector.
+  Inspect the new file's `w33-bang-tab-hint-{light,dark}.png` and
+  `w33-bang-tab-mode-{light,dark}.png` exports with WHIMSY_SHOTS. Runtime
+  behavior and default-width light/dark appearance are not yet verified.
+
+## 2026-12-05 — W33 tabhint: preserve site-mode bang results
+
+- Compared `d92f7283^1..d92f7283`: no urlbar/provider, pref, or shared
+  test-head changes. The merged pinned-sublabel and engine-paint changes do
+  not introduce the missing-row filter; the earlier green result cannot be
+  attributed to a source difference in those paths.
+- Read the lines before both failures in the owner's `20261205-154544`
+  `test-p1.log`: navigation rows, Tab handling, native chip and placeholder
+  all pass. Only queries inside the new bang search mode lose their rows.
+  `Query.add()` treats any mode without `engineName` as local and drops its
+  non-autofill heuristic (also on empty input). WhimsyBangs is the highest
+  priority provider, so nothing remains. Ordinary `!bang` queries have no
+  search mode and bypass that filter, explaining the existing bangs pass.
+- Fixed the product through `overlay.py` HOTFIXES applied to Zen's provider
+  patch: only WhimsyBangs results in a bang mode bypass this filter. Other
+  local modes and providers keep their existing behavior. No engine or Zen
+  original was hand-edited. The exception also keeps the initial home-page
+  row after Tab, avoiding an empty view and a deferred close/revert.
+- Strengthened the existing browser regression to require that initial
+  heuristic row in normal/private windows and the typed-query heuristic.
+  No builds, mach, imports, or tests run, per owner instruction. Validation
+  is limited to syntax, patch applicability, and whitespace review.
+- Commit blocked by workspace permissions: explicit-path `git add` cannot
+  create the linked worktree's index lock under the main repository's
+  `.git/worktrees/w33-tabhint/`. The four changed files remain unstaged.
 ## 2026-12-04 — W33 Meet: prefer the site's automatic Document PiP
 
 - Investigated Gecko 159's MediaSession, Document PiP, and video PiP: Document PiP exists, but enterpictureinpicture is absent and requestWindow requires activation. Added five engine overlay patches accepting the action and providing a ChromeOnly, asynchronous MediaSession dispatch with a one-use, callback-scoped Document PiP exemption. No general transient activation or OS media-key mapping is added.

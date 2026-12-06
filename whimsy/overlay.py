@@ -87,6 +87,47 @@ HOOKS = [
 
 HOTFIXES = [
     {
+        "id": "bang-search-mode-heuristic",
+        "file": "src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch",
+        "why": "Bang site mode has no search engine name, but its local keyword heuristic must survive the local-mode filter, including the empty query after Tab.",
+        "old": '''@@ -914,6 +914,7 @@ export class Query {
+     if (
+       result.heuristic &&
+       this.context.searchMode &&
++      !(this.context.searchMode.source === lazy.UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS && result.payload?.zenAction) &&
+       (!this.context.trimmedSearchString ||
+         (!this.context.searchMode.engineName && !result.autofill))
+     ) {
+@@ -1060,6 +1061,7 @@ function updateSourcesIfEmpty(context) {''',
+        "new": '''@@ -914,6 +914,8 @@ export class Query {
+     if (
+       result.heuristic &&
+       this.context.searchMode &&
++      !(this.context.searchMode.source === lazy.UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS && result.payload?.zenAction) &&
++      !(this.context.searchMode.whimsyBang && provider.name === "WhimsyBangs") &&
+       (!this.context.trimmedSearchString ||
+         (!this.context.searchMode.engineName && !result.autofill))
+     ) {
+@@ -1060,6 +1062,7 @@ function updateSourcesIfEmpty(context) {''',
+    },
+    {
+        "id": "bang-search-mode-patch-offset",
+        "file": "src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch",
+        "why": "Keep the later hunk's output offset aligned with the bang heuristic exception.",
+        "old": "@@ -1119,6 +1121,14 @@ function updateSourcesIfEmpty(context) {",
+        "new": "@@ -1119,6 +1122,14 @@ function updateSourcesIfEmpty(context) {",
+    },
+    {
+        "id": "tidy-download-library-status",
+        "file": "src/zen/library/sections/ZenLibraryDownloadsSection.mjs",
+        "why": "Tidy download names reuse the existing second line for the original filename and size.",
+        "old": "  #statusText(download) {\n    const strings = lazy.DownloadsCommon.strings;",
+        "new": "  #statusText(download) {\n"
+               "    const tidyStatus = ChromeUtils.importESModule(\"resource:///modules/whimsy/WhimsyTidyDownloads.sys.mjs\").WhimsyTidyDownloads.panelStatus(download);\n"
+               "    if (tidyStatus) {\n      return tidyStatus;\n    }\n"
+               "    const strings = lazy.DownloadsCommon.strings;",
+    },
+    {
         "id": "pinned-sublabel-lifecycle",
         "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
         "why": "Reconcile sublabels and cancel transient hover state on sleep, restore, and close.",
@@ -2357,6 +2398,9 @@ FALLBACK_FILE = "locales/en-US/browser/browser/preferences/whimsy-fallbacks.ftl"
 
 # Whimsy features, and signs that Zen now ships its own version.
 FEATURES = [
+    {"id": "tidy-downloads", "title": "Tidy machine-made download names with the configured AI provider",
+     "help_hidden": True,  # Owner approved only the Downloads switch, row, and toast.
+     "detect": [("prefs", r"zen\.downloads\.(?:tidy|smart|ai)[-.]names")]},
     {"id": "google-search", "title": "Mail and Drive search modes across connected Google accounts",
      "detect": [("src/zen", r"(?i)gmailSearchMode|driveSearchMode")]},
     {"id": "image-drop", "title": "Dropped images open next to the page in a foreground tab",
@@ -2740,6 +2784,8 @@ FEATURES = [
     # go as tabs, polled only while the folder is visible.
     {"id": "live-folders-local-servers", "title": "Local servers live folder: running localhost dev servers as tabs that appear and disappear",
      "detect": [("src/zen/live-folders", r"(?i)local-?servers|localhost")]},
+    {"id": "local-projects", "title": "Start, restart, and debug local projects from Local servers",
+     "detect": [("src/zen/live-folders", r"(?i)local-?project|restart-?server")]},
     # wave5: live blocks in Notes (Arc Easels' Live Captures).
     {"id": "note-blocks", "title": "Live blocks in Notes: /embed or drop a tab to keep a cropped, live region of a page in a note (Arc Live Captures)",
      "detect": [("src/zen", r"(?i)live-?capture|zen[\w-]*note[\w-]*block")]},
@@ -3271,6 +3317,8 @@ def help_entries(report):
     panes = _settings_panes()
     entries = []
     for feature in FEATURES:
+        if feature.get("help_hidden"):
+            continue
         sentence = (feature.get("help") or feature.get("title") or "").strip()
         if not sentence:
             report["problems"].append(f"FEATURES {feature['id']}: no help sentence (title or help)")
