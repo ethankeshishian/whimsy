@@ -1,0 +1,22 @@
+diff --git a/widget/Theme.cpp b/widget/Theme.cpp
+--- a/widget/Theme.cpp
++++ b/widget/Theme.cpp
+@@ -26,6 +26,7 @@
+ #include "mozilla/gfx/Rect.h"
+ #include "mozilla/gfx/Types.h"
+ #include "mozilla/nsZenBoostsBackend.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "mozilla/webrender/WebRenderAPI.h"
+ #include "nsCSSColorUtils.h"
+ #include "nsCSSRendering.h"
+@@ -680,8 +681,8 @@
+ 
+   // The default field background comes from a theme/system color rather than a
+   // resolved style color, so apply Zen boosts here to match boosted content.
+-  backgroundColor = sRGBColor::FromABGR(zen::nsZenBoostsBackend::ResolveStyleColor(
+-      backgroundColor.ToABGR(), aFrame));
++  backgroundColor = sRGBColor::FromABGR(whimsy::MapDarkStyleColor(
++      backgroundColor.ToABGR(), aFrame, whimsy::DarkColorRole::Background));
+ 
+   const CSSCoord radius = 4.0f;
+ 

@@ -2222,6 +2222,9 @@ export const WhimsyEngineTabs = {
       }
     }
 
+    // XUL panels draw in their own native popup windows, not in ChildView.
+    // Keep their hit regions, but never unmask Gecko's backdrop beneath them:
+    // that leaves a solid rectangle around a popup's rounded/transparent edges.
     // A panel counts while it is on screen: open, or fading out. Not by its
     // "panelopen" attribute: on popuphidden this sync runs (from a capture
     // listener) before the panel's own handler takes that attribute off, and
@@ -2239,11 +2242,11 @@ export const WhimsyEngineTabs = {
             top: outer.top - win.mozInnerScreenY,
             width: outer.width,
             height: outer.height,
-          });
+          }, true);
           continue;
         }
       } catch {}
-      addRect(panel.getBoundingClientRect());
+      addRect(panel.getBoundingClientRect(), true);
     }
 
     return rects;
