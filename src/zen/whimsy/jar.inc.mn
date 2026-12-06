@@ -8,6 +8,8 @@
         content/browser/whimsy/whimsy-surface.css                               (../../zen/whimsy/content/whimsy-surface.css)
         content/browser/whimsy/whimsy-preferences.css                           (../../zen/whimsy/content/whimsy-preferences.css)
         content/browser/whimsy/whimsy-settings.js                               (../../zen/whimsy/content/whimsy-settings.js)
+        content/browser/whimsy/whimsy-download-text.html                        (../../zen/whimsy/content/whimsy-download-text.html)
+        content/browser/whimsy/whimsy-download-text.mjs                         (../../zen/whimsy/content/whimsy-download-text.mjs)
         content/browser/whimsy/whimsy-window.js                                 (../../zen/whimsy/content/whimsy-window.js)
         content/browser/whimsy/app-icons/berry-jam.png                          (../../zen/whimsy/content/app-icons/berry-jam.png)
         content/browser/whimsy/app-icons/cotton-candy.png                       (../../zen/whimsy/content/app-icons/cotton-candy.png)

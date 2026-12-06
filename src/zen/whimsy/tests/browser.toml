@@ -26,6 +26,9 @@ prefs = [
   "whimsy.feature.ai-hints=false",
   "whimsy.ai.memory=false",
   "whimsy.feature.ai-related=false",
+  # Automatic naming uses the shared provider, so other tests' fake downloads
+  # must not consume their AI stubs. Its own file explicitly enables it.
+  "whimsy.downloads.tidy-names=false",
   # Adaptive conversion is exercised explicitly by its own file; other
   # feature fixtures keep their authored colors and do not consume its toast.
   "whimsy.feature.dark-pages=false",
@@ -373,6 +376,8 @@ skip-if = ["headless"] # real window-level floating needs a real window; verify.
 ["browser_whimsy_hw_decode.js"]
 
 ["browser_whimsy_downloads.js"]
+
+["browser_whimsy_tidy_downloads.js"]
 support-files = ["whimsy_slow_download.sjs"]
 
 ["browser_whimsy_sidebar_nav.js"]
