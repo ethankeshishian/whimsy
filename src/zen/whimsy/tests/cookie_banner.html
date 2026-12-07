@@ -12,6 +12,7 @@
   </div>
   <script>
     function choose(choice) {
+      document.body.dataset.prehidden = String(getComputedStyle(document.getElementById("cookie-notice")).opacity === "0");
       document.body.dataset.choice = choice;
       document.getElementById("cookie-notice").remove();
     }

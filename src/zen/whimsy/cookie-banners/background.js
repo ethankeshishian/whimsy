@@ -4,13 +4,15 @@
 
 // Reject cookie banners: Whimsy's background for DuckDuckGo's Autoconsent
 // content script (autoconsent/, MPL-2.0, vendored by
-// whimsy/update-autoconsent.sh). Each frame asks for its rules ("init"); this
-// answers with the compact rules that apply to that frame and the opt-out
-// config, and runs the few rule steps that need the page's own world
+// whimsy/autoconsent.py). Each frame asks for a compact detection plan;
+// a matching frame loads the full script, whose "init" receives the same
+// filtered rules and opt-out config as before. This also runs rule steps
+// that need the page's own world
 // ("eval", always one of Autoconsent's named snippets). Settings → Privacy &
 // Security → "Reject cookie banners" turns the whole add-on off.
 
 import { evalSnippets, filterCompactRules } from "./autoconsent/autoconsent.mjs";
+import { bootstrapPlan, groupSelectors } from "./bootstrap-rules.mjs";
 
 const CONFIG = {
   enabled: true,
@@ -46,11 +48,38 @@ async function onMessage(msg, sender) {
     return;
   }
   const { frameId } = sender;
-  const reply = message => browser.tabs.sendMessage(tabId, message, { frameId }).catch(() => {});
+  const reply = message => browser.tabs.sendMessage(tabId, message,
+    sender.documentId ? { documentId: sender.documentId } : { frameId }).catch(() => {});
+  const frameRules = async () => filterCompactRules(await compactRules(), {
+    url: sender.url || `${sender.origin}/`, mainFrame: frameId === 0,
+  });
   switch (msg.type) {
+    case "whimsyCookieBootstrap": {
+      const plan = bootstrapPlan(await frameRules(), sender.url, frameId === 0);
+      if (plan) {
+        plan.selectors = groupSelectors(plan.selectors);
+      }
+      return plan;
+    }
+    case "whimsyCookieLoad": {
+      // Target the requesting document, not a frameId that a navigation may
+      // already have reused (especially a new tab's initial about:blank).
+      if (!sender.documentId || !/^https?:\/\//.test(sender.url) ||
+          !(await frameRules()).r.length) {
+        throw new Error("Cookie banner document is no longer eligible");
+      }
+      const results = await browser.scripting.executeScript({
+        target: { tabId, documentIds: [sender.documentId] },
+        injectImmediately: true,
+        files: ["fallback.js", "autoconsent/content.js"],
+      });
+      if (!results.length || results.some(result => result.error)) {
+        throw new Error("Cookie banner script injection failed");
+      }
+      return true;
+    }
     case "init": {
-      const url = sender.url || `${sender.origin}/`;
-      const compact = filterCompactRules(await compactRules(), { url, mainFrame: frameId === 0 });
+      const compact = await frameRules();
       reply({ type: "initResp", config: CONFIG, rules: { autoconsent: [], compact } });
       break;
     }
@@ -93,7 +122,11 @@ async function onMessage(msg, sender) {
 }
 
 browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.type === "whimsyCookieBootstrap" || msg.type === "whimsyCookieLoad") {
+    return onMessage(msg, sender);
+  }
   onMessage(msg, sender).catch(e => console.error("Whimsy cookie banners:", e));
+  return undefined;
 });
 
 // Autoconsent's content script opens an "instance-<id>" port on load (its
