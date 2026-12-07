@@ -57,9 +57,28 @@ export function groupSelectors(selectors) {
       css.push(selector);
     }
   }
-  // One CSS query per scan, rather than >1,000 calls on the page. Validate
-  // individually so one unsupported selector cannot invalidate the list.
-  return [css.join(","), ...xpath].filter(Boolean);
+  // Validate the combined query too. Gecko accepts some incomplete selectors
+  // at EOF (e.g. an unclosed attribute bracket), but joining one to another
+  // selector can throw and disable every CSS signal. Split failing groups;
+  // singleton queries preserve the vendor's EOF-recovery behavior. Ordinary
+  // selectors still share a query rather than >1,000 calls per page scan.
+  function groups(selectors) {
+    if (!selectors.length) {
+      return [];
+    }
+    const joined = selectors.join(",");
+    try {
+      probe.querySelector(joined);
+      return [joined];
+    } catch (e) {
+      if (selectors.length === 1) {
+        return [];
+      }
+      const middle = Math.floor(selectors.length / 2);
+      return [...groups(selectors.slice(0, middle)), ...groups(selectors.slice(middle))];
+    }
+  }
+  return [...groups(css), ...xpath];
 }
 
 function needsSignal(step) {

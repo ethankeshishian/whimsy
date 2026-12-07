@@ -63,8 +63,23 @@ for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#h
 eq(customPlan.eager,false,'nested branches have positive signals');
 const noDOM = encodeRules([{name:'test',detectCmp:[{eval:'UNKNOWN_FUTURE_API'}],detectPopup:[],optOut:[]}]);
 eq(bootstrapPlan(noDOM,'https://example.com/',true).eager,true,'unknown non-DOM detector fails toward coverage');
-globalThis.document={createDocumentFragment:()=>({querySelector(s){if(s==='bad[')throw Error('invalid')}})};
+// Gecko recovers the missing ] at EOF in this vendored selector, but rejects
+// a comma-joined query containing it. The built-Gecko companion checks the
+// real parser; model that behavior here too, rather than accepting all groups.
+const incomplete = 'a[href^="https://policies.google.com/technologies/cookies"';
+ok(all.s.includes(incomplete), 'regression selector exists in the vendor table');
+globalThis.document={createDocumentFragment:()=>({querySelector(s){
+  if(s==='bad[' || (s.includes(incomplete) && !s.endsWith(incomplete))) throw Error('invalid');
+}})};
 eq(groupSelectors(['#a','bad[','xpath//div','#b']),['#a,#b','xpath//div'],'one invalid CSS signal cannot invalidate others');
+eq(groupSelectors([incomplete, '#cookie-notice']), [incomplete, '#cookie-notice'],
+  'EOF-recovered vendor selector cannot poison the late CMP query');
+const lateURL = 'https://example.com/browser/zen/whimsy/tests/cookie_banner_none.html?probe=late';
+const lateCompact = filterCompactRules(all, {url: lateURL, mainFrame: true});
+const latePlan = bootstrapPlan(lateCompact, lateURL, true);
+latePlan.selectors = groupSelectors(latePlan.selectors);
+ok(latePlan.selectors.every(s => !s.includes(incomplete) || s.endsWith(incomplete)),
+  'real filtered plan isolates the EOF-recovered selector');
 
 const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
 function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
@@ -164,6 +179,17 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   };
 }
 const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], apis: ['Cookiebot', 'GDPR_LC', '__cmp'], eager: false};
+{
+  const s = surface(latePlan); await s.flush(); s.emitWin('load'); await s.advance(500);
+  eq(s.full(), false, 'real filtered late document starts lazy');
+  // The Gecko parser companion verifies that this group matches the markup.
+  s.matches.add(latePlan.selectors.find(s => s.includes('#cookie-notice,')));
+  s.mutate([s.node('Accept Reject')]); await s.advance(499);
+  eq(s.full(), false, 'late selector-only mutation observes the real throttle');
+  await s.advance(1);
+  eq(s.full(), true, 'real grouped late selector plan hands off after load');
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 1, 'late handoff requested once');
+}
 {
   const s = surface(p); await s.flush();
   ok(s.style().children[0].data.includes('opacity: 0 !important; z-index: -1 !important; pointer-events: none !important;'), 'prehide declarations');
@@ -270,6 +296,72 @@ for (const event of ['DOMContentLoaded', 'load']) {
   eq(snapshot.observing, false, 'browser probe reports native observer disconnected');
   eq(snapshot.active, false, 'browser probe reports expired window');
 }
+// Run the actual addon bundle, including init/start/findCmp/detectPopup/optOut,
+// with DOM geometry and extension transport stubs. No load event is dispatched
+// to the complete document. Compare its result with a document_start injection.
+async function runContent(readyState) {
+  let now = 0, next = 1, answered = false;
+  const timers = new Map(), listeners = new Map(), reports = [], messages = [];
+  const events = new Map();
+  class Style { constructor() {this.innerText = '';} remove() {styles.delete(this.id);} }
+  const styles = new Map();
+  const html = {appendChild(s) {styles.set(s.id, s);}, innerText: 'Accept Reject'};
+  const button = {offsetParent: html, click() {answered = true;}};
+  const popup = {offsetParent: html};
+  const doc = {readyState, documentElement: html, head: html, activeElement: null,
+    createElement() {return new Style();},
+    querySelector(s) {return styles.get(s.replace(/^style#|^#/, '')) || null;},
+    querySelectorAll(s) {
+      if (s === 'html') return [html];
+      if (!answered && ['#cookie-notice :is(#cn-refuse-cookie, #cn-close-notice)',
+        '#cookie-notice #cn-refuse-cookie'].includes(s)) return [button];
+      if (!answered && s === '#cookie-notice.cookie-notice-visible #cn-notice-buttons') return [popup];
+      return [];
+    },
+  };
+  const background = fs.readFileSync(base + 'background.js', 'utf8');
+  const config = vm.runInNewContext(background.slice(background.indexOf('const CONFIG'),
+    background.indexOf('let rulesPromise')) + '; CONFIG;');
+  const context = {document: doc, location: {href: lateURL}, crypto: {randomUUID: () => 'test-' + next++},
+    HTMLStyleElement: Style, HTMLElement: class {}, URL, console,
+    setTimeout(f, ms) {const id = next++; timers.set(id, {f, at: now + ms}); return id;},
+    clearTimeout(id) {timers.delete(id);},
+    MutationObserver: class {observe() {} disconnect() {}},
+    addEventListener(n, f) {events.set(n, f);}, removeEventListener(n) {events.delete(n);},
+    getComputedStyle() {return {position: 'static', display: 'block'};},
+  };
+  context.window = context; context.top = context;
+  const deliver = m => context.setTimeout(() => {for (const f of listeners.values()) f(m);}, 0);
+  context.chrome = {runtime: {
+    onMessage: {addListener(f) {listeners.set(f, f);}}, connect() {},
+    async sendMessage(m) {
+      messages.push(m.type);
+      if (m.type === 'report') reports.push(JSON.parse(JSON.stringify(m.state)));
+      if (m.type === 'init') deliver({type: 'initResp', config, rules: {compact: lateCompact}});
+      if (m.type === 'eval') deliver({type: 'evalResp', id: m.id, result: false});
+    },
+  }};
+  vm.runInNewContext(fs.readFileSync(base + 'autoconsent/content.js', 'utf8'), context);
+  const flush = async () => {for (let i = 0; i < 100; i++) await Promise.resolve();};
+  await flush();
+  for (let i = 0; i < 100 && !answered; i++) {
+    const due = [...timers].sort((a,b) => a[1].at - b[1].at)[0];
+    if (!due || due[1].at > 5000) break;
+    const [id,t] = due; timers.delete(id); now = t.at; t.f(); await flush();
+    if (readyState === 'loading' && events.has('DOMContentLoaded')) {
+      doc.readyState = 'interactive'; events.get('DOMContentLoaded')(); await flush();
+    }
+  }
+  ok(answered, readyState + ': actual vendored bundle clicks Reject with the real filtered rules');
+  ok(reports.some(s => s.findCmpAttempts === 1), readyState + ': first findCmp pass started');
+  ok(reports.some(s => s.detectedCmps.includes('dfactory-cookie-notice')),
+    readyState + ': expected CMP detected');
+  ok(reports.some(s => s.lifecycle === 'runningOptOut'), readyState + ': rule optOut started');
+  eq(events.has('load'), false, readyState + ': runner never waits for a load event');
+}
+await runContent('loading');
+await runContent('complete');
+
 // Run the real background module with an API stub to check document targeting.
 const sent=[],injected=[];let listener;
 globalThis.browser={runtime:{getURL:s=>'test:'+s,onMessage:{addListener:f=>listener=f},onConnect:{addListener(){}}},tabs:{async sendMessage(...args){sent.push(args)}},scripting:{async executeScript(args){injected.push(args);return[{result:true}]}}};

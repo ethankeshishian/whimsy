@@ -153,7 +153,10 @@ add_task(async function test_lazy_frame_loading() {
     "function check() { globalThis.whimsyCookieChecks = (globalThis.whimsyCookieChecks || 0) + 1;");
   files["autoconsent/content.js"] =
     'globalThis.whimsyPrehideBeforeFull = !!document.querySelector("#autoconsent-prehide");\n' +
-    files["autoconsent/content.js"] + '\nglobalThis.whimsyCookieFullScriptLoaded = true;';
+    'globalThis.whimsyCookieInjectionReadyState = document.readyState;\n' +
+    files["autoconsent/content.js"].replace("Object.assign(this.state, change);",
+      "Object.assign(this.state, change); globalThis.whimsyCookieRunnerState = { ...this.state };") +
+    '\nglobalThis.whimsyCookieFullScriptLoaded = true;';
   files["probe.js"] = function () {
     browser.runtime.onMessage.addListener(message => {
       if (message.type !== "snapshot") {
@@ -164,6 +167,8 @@ add_task(async function test_lazy_frame_loading() {
         url: location.href,
         checks: globalThis.whimsyCookieChecks || 0,
         full: globalThis.whimsyCookieFullScriptLoaded === true,
+        injectionReadyState: globalThis.whimsyCookieInjectionReadyState,
+        runner: globalThis.whimsyCookieRunnerState,
         prehideBeforeFull: globalThis.whimsyPrehideBeforeFull === true,
         choice: document.body?.dataset.choice || null,
         prehidden: document.body?.dataset.prehidden,
@@ -225,6 +230,20 @@ add_task(async function test_lazy_frame_loading() {
     is(state.url, url, "The probe answered for this document");
     return state;
   };
+  const waitForSnapshotChoice = async (url, message) => {
+    let state;
+    try {
+      // 500 ms bootstrap throttle + up to 500 ms idle scheduling + 1 s eval
+      // response deadlines in the first findCmp pass. This fixture's Reject
+      // button already exists, so its 10 s waitForElement limit is not spent.
+      // Keep the 5 s condition deadline; no load event/retry wait is needed.
+      await TestUtils.waitForCondition(async () => (state = await snapshot(url)).choice === "reject",
+        message, 100, 50);
+    } catch (error) {
+      throw new Error(`${error}; snapshot=${JSON.stringify(state)}`);
+    }
+    return state;
+  };
   try {
     await extension.startup();
     extension.sendMessage("plans", `${base}cookie_banner_none.html`);
@@ -260,7 +279,7 @@ add_task(async function test_lazy_frame_loading() {
         child.src = url;
         content.document.body.append(child);
       });
-      await TestUtils.waitForCondition(async () => (state = await snapshot(frame)).choice === "reject",
+      state = await waitForSnapshotChoice(frame,
         "A known CMP in a cross-origin iframe was rejected");
       ok(state.full, "Only the CMP frame loaded Autoconsent");
       is(state.loads, 1, "The frame loaded exactly once");
@@ -294,7 +313,7 @@ add_task(async function test_lazy_frame_loading() {
     const known = `${PAGE}?probe=${probe}`;
     await BrowserTestUtils.withNewTab(known, async () => {
       let state;
-      await TestUtils.waitForCondition(async () => (state = await snapshot(known)).choice === "reject",
+      state = await waitForSnapshotChoice(known,
         "Lazy loading still rejects the known WordPress CMP");
       ok(state.full, "The full script itself set its execution marker");
       ok(state.prehideBeforeFull, "Prehide was installed before the full script ran");
@@ -320,8 +339,9 @@ add_task(async function test_lazy_frame_loading() {
         });
         doc.body.append(banner);
       });
-      await TestUtils.waitForCondition(async () => (state = await snapshot(late)).choice === "reject",
+      state = await waitForSnapshotChoice(late,
         "Mutation detection loads and rejects a late known CMP without notice text");
+      is(state.injectionReadyState, "complete", "Autoconsent starts after the load event has fired");
       ok(state.full, "The late selector match loaded the full script");
       is(state.loads, 1, "The late CMP was injected exactly once");
     });
