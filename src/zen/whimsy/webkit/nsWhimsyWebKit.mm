@@ -152,6 +152,7 @@ static void EnsureViewHierarchyAcceptsFirstMouse(NSView* aView) {
 // browser card and accepts first-mouse clicks in an inactive window.
 @interface WhimsyWebKitHost : NSView
 @property(nonatomic, assign) CGFloat cornerRadius;
+@property(nonatomic, assign) NSView* childView;  // weak; owned by widget
 @end
 
 @implementation WhimsyWebKitHost
@@ -184,6 +185,26 @@ static void EnsureViewHierarchyAcceptsFirstMouse(NSView* aView) {
   return YES;
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent*)aEvent {
+  // WKWebView returns YES while WebCore/JS decides. For an unhandled key,
+  // WebViewImpl::doneWithKeyEvent re-sends the same NSEvent through NSApp;
+  // performKeyEquivalent then declines it instead of sending it to JS again.
+  // Let the subtree try first on BOTH passes; NO is the fallback signal.
+  if ([super performKeyEquivalent:aEvent]) {
+    return YES;
+  }
+  return whimsy::ForwardUnhandledKey(self.childView, self, aEvent);
+}
+
+- (void)keyDown:(NSEvent*)aEvent {
+  // WebKit's resent keyDown calls its superclass and bubbles to this host.
+  // Never use doCommandBySelector: here: WebKit also collects those commands
+  // BEFORE dispatching keydown to the page (IME/native editing bindings).
+  if (!whimsy::ForwardUnhandledKey(self.childView, self, aEvent)) {
+    [super keyDown:aEvent];
+  }
+}
+
 - (void)setCornerRadius:(CGFloat)aRadius {
   _cornerRadius = aRadius;
   self.layer.cornerRadius = aRadius;
@@ -199,7 +220,7 @@ struct TabEntry {
   bool mVisible = true;
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
-  std::vector<NSRect> mExclusionsInChild;
+  std::vector<whimsy::OverlayRect> mExclusionsInChild;
   std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;      // weak; owned by widget
@@ -2056,6 +2077,7 @@ static void DestroyEntry(TabEntry& aEntry) {
     aEntry.mWebView = nil;
   }
   if (aEntry.mHost) {
+    aEntry.mHost.childView = nil;
     [aEntry.mHost removeFromSuperview];
     [aEntry.mHost release];
     aEntry.mHost = nil;
@@ -2262,6 +2284,7 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
   NSRect initial = NSMakeRect(0, 0, 10, 10);
   WhimsyWebKitHost* host =
       [[WhimsyWebKitHost alloc] initWithFrame:initial];
+  host.childView = childView;
   host.autoresizingMask = NSViewNotSizable;
 
   Class configClass = NSClassFromString(@"WKWebViewConfiguration");

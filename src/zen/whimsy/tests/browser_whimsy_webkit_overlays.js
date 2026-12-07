@@ -9,11 +9,64 @@
 // attribute off. A closed panel must not count as an overlay then: its
 // rectangle would stay cut into the page (the window's backdrop showing as
 // a tinted box in the middle of the page) until something else resyncs.
-// Pure chrome logic, so it runs headless.
+// Also exercises the real WKWebView, AppKit key routing, and paint mask.
 
 const { WhimsyEngineTabs } = ChromeUtils.importESModule(
   "resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs"
 );
+const { WhimsyWebKit } = ChromeUtils.importESModule(
+  "resource:///modules/whimsy/WhimsyWebKit.sys.mjs"
+);
+Services.scriptloader.loadSubScript(
+  "chrome://mochikit/content/tests/SimpleTest/NativeKeyCodes.js", this
+);
+
+function nativeKey(code, modifiers, chars) {
+  return new Promise(resolve => EventUtils.synthesizeNativeKey(
+    EventUtils.KEYBOARD_LAYOUT_EN_US, code, modifiers, chars, chars, resolve
+  ));
+}
+
+function roundedRect(element) {
+  const r = element.getBoundingClientRect();
+  return [Math.floor(r.left), Math.floor(r.top), Math.ceil(r.width),
+    Math.ceil(r.height), parseFloat(getComputedStyle(element).borderTopLeftRadius)];
+}
+
+function hasFinalRect(frames, rect) {
+  return frames.at(-1)?.some(r => r.slice(0, 4).every((v, i) => v == rect[i]) &&
+    typeof r[4] == "number" && Math.abs(r[4] - rect[4]) < 0.1);
+}
+
+function isPageColour(sample) {
+  return Math.abs(sample.r - 32) < 8 && Math.abs(sample.g - 192) < 8 &&
+    Math.abs(sample.b - 128) < 8;
+}
+
+// Log every candidate, including hidden/closed surfaces, on the actual idle
+// WebKit window. A failure identifies the element and its ancestors rather
+// than merely reporting an anonymous rectangle in the middle of the page.
+function inventoryOverlays() {
+  for (const el of document.querySelectorAll(
+    "#urlbar, .urlbarView, .zen-toast, .whimsy-toast, .zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background, findbar, .whimsy-find-card, #whimsy-find-card, .whimsy-surface, .whimsy-surface-sheet, .whimsy-side-panel, dialog, panel, .dialogBox"
+  )) {
+    const r = el.getBoundingClientRect();
+    const ancestors = [];
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      ancestors.push(`${cur.localName}#${cur.id}.${cur.className?.baseVal ?? cur.className}: display=${cs.display}, visibility=${cs.visibility}, opacity=${cs.opacity}, overflow=${cs.overflow}, transform=${cs.transform}, hidden=${cur.hidden}, state=${cur.state ?? ""}`);
+    }
+    info(JSON.stringify({ rect: [r.x, r.y, r.width, r.height], ancestors }));
+  }
+}
+
+async function noToasts() {
+  closeToasts(window);
+  await TestUtils.waitForCondition(
+    () => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length,
+    "All toasts have left"
+  );
+}
 
 async function exclusionsAtClose(type) {
   const panel = document.createXULElement("panel");
@@ -76,5 +129,288 @@ add_task(async function test_a_closed_panel_is_not_an_overlay() {
       `The native ${what} takes hits without exposing Gecko's backdrop`);
     Assert.deepEqual(atClose, baseline, `When the ${what} closes the page sync no longer counts it`);
     Assert.deepEqual(after, baseline, `After the ${what} closed it isn't counted`);
+  }
+});
+
+
+add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
+  const { HttpServer } = ChromeUtils.importESModule("resource://testing-common/httpd.sys.mjs");
+  const server = new HttpServer();
+  server.registerPathHandler("/overlay", (_request, response) => {
+    response.setHeader("Content-Type", "text/html", false);
+    response.write(`<!doctype html><title>Overlay test</title>
+      <body style="margin:0;background:#20c080"><input id="editor" value="Native editor copy">
+      <script>
+        window.keys = [];
+        window.blockShortcuts = false;
+        addEventListener("keydown", event => {
+          const key = event.key.toLowerCase();
+          keys.push({ key, meta: event.metaKey, shift: event.shiftKey });
+          if (blockShortcuts && event.metaKey && ["b", "c", "k", "t"].includes(key)) {
+            event.preventDefault();
+          }
+        });
+      </script>`);
+  });
+  server.start(-1);
+  const url = `http://127.0.0.1:${server.identity.primaryPort}/overlay`;
+  let tab;
+  const realService = WhimsyWebKit.service;
+  const frames = [];
+  let reserved = [];
+  const commands = [];
+  const onCommand = event => commands.push(event.target.id);
+  document.addEventListener("command", onCommand, true);
+  try {
+    await SpecialPowers.pushPrefEnv({ set: [
+      ["whimsy.feature.webkit-tabs", true], ["whimsy.feature.copy", true],
+      ["zen.urlbar.replace-newtab", false],
+      ["ui.prefersReducedMotion", 0],
+    ] });
+    tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, url);
+    await WhimsyWebKit.setTabEngine(tab, "webkit");
+    await TestUtils.waitForCondition(() => tab.label == "Overlay test" && !tab.hasAttribute("busy"), "The real WebKit page loaded");
+    Assert.ok(WhimsyWebKit.isWebKitTab(tab), "Real WKWebView, not a service stand-in");
+    Assert.equal(tab.linkedBrowser.currentURI.spec, url, "The browser URI hook exposes the WebKit URL");
+    Assert.equal(gURLBar.zenStrippedURI[0].spec, url, "Zen's copy source is the real page URL");
+
+    // Observe the actual frames sent to native code; forward every call.
+    WhimsyWebKit._service = new Proxy(Object.create(null), {
+      get(_target, key) {
+        if (key == "setFrame") {
+          return (...args) => {
+            frames.push(JSON.parse(args[6]));
+            return realService.setFrame(...args);
+          };
+        }
+        if (key == "setReservedShortcuts") {
+          return (id, json) => {
+            reserved = JSON.parse(json);
+            return realService.setReservedShortcuts(id, json);
+          };
+        }
+        const value = realService[key];
+        return typeof value == "function" ? value.bind(realService) : value;
+      },
+    });
+    await noToasts();
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    tab.linkedBrowser.focus();
+    WhimsyWebKit.focusTab(tab);
+    inventoryOverlays();
+    await TestUtils.waitForCondition(() => WhimsyEngineTabs.collectOverlayExclusions(window).length == 0, "The plain WebKit window has no overlays");
+    WhimsyEngineTabs.syncLayout(window);
+    Assert.deepEqual(frames.at(-1), [], "Native receives no exclusions at rest");
+    const pageRect = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+    await TestUtils.waitForCondition(() => isPageColour(JSON.parse(realService.sampleWindowColor(
+      window, pageRect.x + pageRect.width / 2, pageRect.y + pageRect.height / 2, 2, 2
+    ))), "The native page's middle has no stale/default paint square at rest");
+
+    const shortcuts = WhimsyEngineTabs.collectReservedShortcuts(window);
+    for (const id of ["zen-copy-url", "zen-copy-url-markdown", "focusURLBar"]) {
+      Assert.ok(!shortcuts.some(s => s.id == id), `${id} is page-first, as in Gecko`);
+    }
+    Assert.ok(shortcuts.some(s => s.id == "key_whimsyCopyURLQuote"), "Whimsy's Control binding remains browser-first");
+    Assert.ok(shortcuts.some(s => s.id == "key_newNavigatorTab"), "Gecko's reserved New Tab binding remains browser-first");
+    const keyset = document.createXULElement("keyset");
+    const key = document.createXULElement("key");
+    const command = document.createXULElement("command");
+    command.id = "cmd_whimsyOverlayTest";
+    let activations = 0;
+    command.addEventListener("command", () => activations++);
+    key.id = "key_whimsyOverlayTest";
+    key.setAttribute("key", "Y");
+    key.setAttribute("modifiers", "accel,shift");
+    key.setAttribute("reserved", "true");
+    key.setAttribute("command", command.id);
+    keyset.append(command, key);
+    (document.getElementById("mainKeyset")?.parentElement ?? document.documentElement).append(keyset);
+    try {
+      await TestUtils.waitForCondition(() => reserved.some(s => s.id == key.id), "A late browser binding reaches the native monitor automatically");
+      key.removeAttribute("reserved");
+      await TestUtils.waitForCondition(() => !reserved.some(s => s.id == key.id), "Removing reserved returns the binding to page-first routing");
+      WhimsyWebKit.focusTab(tab);
+      await nativeKey(MAC_VK_ANSI_Y, { metaKey: true, shiftKey: true }, "Y");
+      await TestUtils.waitForCondition(() => activations == 1, "An unhandled non-reserved binding runs its Gecko command");
+      Assert.equal(activations, 1, "The unhandled shortcut runs exactly once");
+    } finally {
+      keyset.remove();
+    }
+    // Native editing still belongs to the page, including Cmd+A and Cmd+C.
+    await WhimsyWebKit.evaluateInTab(tab, "document.getElementById('editor').focus()");
+    WhimsyWebKit.focusTab(tab);
+    await nativeKey(MAC_VK_ANSI_A, { metaKey: true }, "a");
+    SpecialPowers.clipboardCopyString("");
+    await nativeKey(MAC_VK_ANSI_C, { metaKey: true }, "c");
+    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == "Native editor copy", "Plain Cmd+C stays in WebKit's editor");
+
+    // A page consumes shortcuts before any XUL keyset command can run.
+    // Add a real, non-reserved browser binding for Cmd+B to make this check
+    // independent of which sidebar/bookmarks bindings Zen currently ships.
+    key.setAttribute("key", "B");
+    key.setAttribute("modifiers", "accel");
+    keyset.append(command, key);
+    (document.getElementById("mainKeyset")?.parentElement ?? document.documentElement).append(keyset);
+    try {
+      activations = 0;
+      commands.length = 0;
+      await WhimsyWebKit.evaluateInTab(tab, "document.activeElement.blur(); window.keys = []; window.blockShortcuts = true; true");
+      SpecialPowers.clipboardCopyString("page-handled sentinel");
+      WhimsyWebKit.focusTab(tab);
+      for (const [code, mods, chars] of [
+        [MAC_VK_ANSI_B, { metaKey: true }, "b"],
+        [MAC_VK_ANSI_K, { metaKey: true }, "k"],
+        [MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C"],
+      ]) {
+        await nativeKey(code, mods, chars);
+      }
+      await TestUtils.waitForCondition(async () => {
+        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        return ["b", "k", "c"].every(k => seen.some(e => e.key == k && e.meta));
+      }, "WebKit receives the non-reserved browser shortcuts");
+      // A later native event/JS round trip is a queue barrier, not a sleep.
+      await nativeKey(MAC_VK_ANSI_J, {}, "j");
+      await TestUtils.waitForCondition(async () =>
+        (await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(keys.some(e => e.key == 'j'))")) == "true",
+      "The following page event has been delivered");
+      Assert.equal(activations, 0, "preventDefault stops the Cmd+B browser keyset");
+      Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "preventDefault stops Copy URL");
+      Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled Cmd+Shift+C does not copy a URL");
+      Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled Cmd+Shift+C shows no toast");
+
+      const opened = BrowserTestUtils.waitForNewTab(gBrowser);
+      const count = gBrowser.tabs.length;
+      await nativeKey(MAC_VK_ANSI_T, { metaKey: true }, "t");
+      const newTab = await opened;
+      try {
+        Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens exactly one tab despite the page handler");
+        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        Assert.ok(!seen.some(e => e.key == "t" && e.meta), "The page never receives reserved Cmd+T");
+      } finally {
+        BrowserTestUtils.removeTab(newTab);
+        gBrowser.selectedTab = tab;
+      }
+    } finally {
+      keyset.remove();
+      await WhimsyWebKit.evaluateInTab(tab, "window.blockShortcuts = false; window.keys = []; true");
+    }
+
+    for (const dark of [false, true]) {
+      await whimsySetScheme(dark);
+      try {
+        WhimsyWebKit.focusTab(tab);
+        Assert.ok(WhimsyWebKit.isTabFocused(tab), "WKWebView holds native firstResponder before Cmd+Shift+C");
+        SpecialPowers.clipboardCopyString("");
+        commands.length = 0;
+        await nativeKey(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");
+        await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url,
+          `Native Cmd+Shift+C copied ${url}; routed commands: ${commands}`);
+        await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId.startsWith("whimsy-copy")), "Copy displayed the usual toast");
+        Assert.equal(commands.filter(id => id == "cmd_zenCopyCurrentURL").length, 1, "Unhandled Cmd+Shift+C executes Copy URL exactly once");
+        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        Assert.ok(seen.some(e => e.key == "c" && e.meta && e.shift), "The page sees Cmd+Shift+C before leaving it unhandled");
+        const toast = gZenUIManager.toasts.getToasts().find(t => t.messageId.startsWith("whimsy-copy"));
+        await toast.shown;
+        const final = roundedRect(toast.element);
+        Assert.greater(final[4], 0, "The existing toast has rounded corners");
+        await TestUtils.waitForCondition(() => hasFinalRect(frames, final), "The automatic native sync reaches the final rounded toast rect");
+        Assert.ok(frames.at(-1).every(r => r[4] == "hit" || r[4] > 0), "No hard rectangular paint region behind the toast");
+        await whimsyShot(`webkit-copy-toast-${dark ? "dark" : "light"}`);
+        // Put the same real toast well inside the page for a deterministic
+        // composited-corner check, independent of toolbar/sidebar placement.
+        const page = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+        Object.assign(toast.element.style, {
+          position: "fixed", left: `${page.x + 60}px`, top: `${page.y + 60}px`,
+          right: "auto", translate: "none",
+        });
+        await TestUtils.waitForCondition(() => hasFinalRect(frames, roundedRect(toast.element)), "Moving the overlay resyncs its native shape automatically");
+        const r = toast.element.getBoundingClientRect();
+        Assert.equal(WhimsyWebKit.hitTestAtTab(tab, r.x + r.width / 2, r.y + r.height / 2), "gecko", "Toast actions still hit Gecko");
+        // Read the actual window composite, not drawSnapshot (which cannot
+        // see WKWebView). An inset pixel in the rounded corner is the page.
+        let sample;
+        await TestUtils.waitForCondition(() => {
+          sample = JSON.parse(realService.sampleWindowColor(window, r.x + 1, r.y + 1, 1, 1));
+          return toast.element.isConnected && !toast.closing && isPageColour(sample);
+        }, "The native window painted the page through the toast's rounded corner");
+        info(`Toast corner (${dark ? "dark" : "light"}): ${JSON.stringify(sample)}`);
+        Assert.ok(isPageColour(sample), "Rounded corner shows the native page, with no Gecko backdrop square");
+        await toast.close();
+        await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Animated exit removed the native exclusion");
+        Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [], "The empty toast container leaves no hole");
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
+    }
+
+    for (const [mods, expected, command] of [
+      [{ metaKey: true, shiftKey: true, altKey: true }, `[Overlay test](${url})`, "cmd_zenCopyCurrentURLMarkdown"],
+      [{ metaKey: true, shiftKey: true, ctrlKey: true }, `> Overlay test\n\n[Overlay test](${url})`, "cmd_whimsyCopyURLQuote"],
+    ]) {
+      WhimsyWebKit.focusTab(tab);
+      SpecialPowers.clipboardCopyString("");
+      await nativeKey(MAC_VK_ANSI_C, mods, "C");
+      await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == expected, `${command} copies the WebKit URL through native key routing`);
+      Assert.ok(commands.includes(command), `${command} reached the Gecko commandset`);
+      await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().length > 0, `${command} shows its usual toast`);
+      await noToasts();
+    }
+    await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.copy", false], ["ui.prefersReducedMotion", 1]] });
+    try {
+      WhimsyWebKit.focusTab(tab);
+      SpecialPowers.clipboardCopyString("");
+      await nativeKey(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");
+      await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url, "Zen's unwrapped Copy URL also copies the WebKit URI");
+      await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId == "zen-copy-current-url-confirmation"), "Zen shows its usual confirmation with Whimsy Copy disabled");
+      const toast = gZenUIManager.toasts.getToasts().find(t => t.messageId == "zen-copy-current-url-confirmation");
+      await toast.shown;
+      await TestUtils.waitForCondition(() => hasFinalRect(frames, roundedRect(toast.element)), "Reduced-motion entrance also syncs the final shape");
+      await toast.close();
+      await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Reduced-motion exit clears the hole");
+    } finally {
+      await SpecialPowers.popPrefEnv();
+    }
+    // A representative non-copy browser shortcut also goes through AppKit.
+    WhimsyWebKit.focusTab(tab);
+    await nativeKey(MAC_VK_ANSI_L, { metaKey: true }, "l");
+    await TestUtils.waitForCondition(() => gURLBar.focused, "Native Cmd+L reaches Gecko chrome");
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    tab.linkedBrowser.focus();
+  } finally {
+    WhimsyWebKit._service = realService;
+    document.removeEventListener("command", onCommand, true);
+    await noToasts();
+    if (tab?.isConnected) {
+      BrowserTestUtils.removeTab(tab);
+    }
+    await new Promise(resolve => server.stop(resolve));
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_hidden_ancestors_do_not_make_middle_squares() {
+  await noToasts();
+  const parent = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  const surface = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  surface.className = "whimsy-surface";
+  surface.style.cssText = "position:absolute;left:0;top:0;width:160px;height:90px;opacity:1;visibility:visible;display:block";
+  parent.style.cssText = "position:fixed;left:40%;top:40%;width:200px;height:120px";
+  parent.appendChild(surface);
+  document.getElementById("mainPopupSet").appendChild(parent);
+  try {
+    const baseline = WhimsyEngineTabs.collectOverlayExclusions(window);
+    Assert.equal(baseline.length, 1, "A visible middle-of-page surface makes a paint region");
+    for (const style of ["opacity:0", "visibility:hidden", "display:none", "transform:scale(0)", "transform:translateX(-10000px)"]) {
+      parent.style.cssText = `position:fixed;left:40%;top:40%;width:200px;height:120px;${style}`;
+      // Visibility can be overridden on a child; test an inherited value.
+      surface.style.visibility = "inherit";
+      Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [], `${style} on an ancestor leaves no middle square`);
+    }
+    parent.style.cssText = "position:fixed;left:40%;top:40%;width:0;height:0;overflow:hidden";
+    Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [], "A fully clipped surface contributes no rectangle");
+  } finally {
+    parent.remove();
   }
 });

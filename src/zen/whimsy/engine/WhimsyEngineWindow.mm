@@ -167,9 +167,12 @@ static void UpdateHoleMask(NSView* aChildView,
       } else {
         CGPathAddRect(path, nullptr, hole);
       }
-      for (const NSRect& excl : entry->mExclusions) {
+      for (const OverlayRect& excl : entry->mExclusions) {
         CALayer* keep = [CALayer layer];
-        keep.frame = [aChildView convertRectToLayer:excl];
+        keep.frame = [aChildView convertRectToLayer:excl.mRect];
+        keep.cornerRadius = std::min({excl.mRadius,
+                                      keep.bounds.size.width / 2,
+                                      keep.bounds.size.height / 2});
         keep.contentsScale = mask.contentsScale;
         keep.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         [mask addSublayer:keep];
@@ -366,8 +369,8 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
       }
       shown.push_back(&hole);
       std::vector<NSRect> pieces = {hole.mRect};
-      for (const NSRect& excl : hole.mExclusions) {
-        pieces = SubtractRect(pieces, excl);
+      for (const OverlayRect& excl : hole.mExclusions) {
+        pieces = SubtractRect(pieces, excl.mRect);
       }
       for (const NSRect& excl : hole.mHitOnly) {
         pieces = SubtractRect(pieces, excl);
@@ -385,7 +388,7 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
   UpdateHoleMask(aChildView, shown);
 }
 
-void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+void ParseExclusions(const nsAString& aJson, std::vector<OverlayRect>& aDrawn,
                      std::vector<NSRect>& aHitOnly) {
   aDrawn.clear();
   aHitOnly.clear();
@@ -413,7 +416,13 @@ void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
     }
     bool hitOnly = arr.count >= 5 && [arr[4] isKindOfClass:[NSString class]] &&
                    [(NSString*)arr[4] isEqualToString:@"hit"];
-    (hitOnly ? aHitOnly : aDrawn).push_back(r);
+    if (hitOnly) {
+      aHitOnly.push_back(r);
+    } else {
+      CGFloat radius = arr.count >= 5 && [arr[4] isKindOfClass:[NSNumber class]]
+                           ? std::max(0.0, [arr[4] doubleValue]) : 0;
+      aDrawn.push_back(OverlayRect{r, radius});
+    }
   }
 }
 
@@ -467,16 +476,21 @@ bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
   unsigned short keyCode = [aEvent keyCode];
   NSString* chars =
       [[aEvent charactersIgnoringModifiers] lowercaseString] ?: @"";
+  // Option can turn a bound letter into a composed character (e.g. ⌥C).
+  // Compare the keyset's letter in the active layout without modifiers.
+  NSString* bindingChars =
+      [[aEvent charactersByApplyingModifiers:0] lowercaseString] ?: chars;
   nsAutoString keyStr;
   nsCocoaUtils::GetStringForNSString(chars, keyStr);
+  nsAutoString bindingKeyStr;
+  nsCocoaUtils::GetStringForNSString(bindingChars, bindingKeyStr);
 
   // Ctrl+Tab and Ctrl+Shift+Tab are always reserved for Whimsy tab switching.
   if (ctrl && !cmd && !opt && keyCode == 48) {
     return true;
   }
 
-  // Dynamic reserved shortcuts discovered from the window's keysets (every
-  // Whimsy binding that uses Control, plus any explicit reserved bindings).
+  // Only the browser-first bindings collected from Gecko's live keysets.
   for (const auto& s : aShortcuts) {
     if (s.mCtrl != ctrl || s.mShift != shift || s.mAlt != opt ||
         s.mMeta != cmd) {
@@ -485,26 +499,45 @@ bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
     if (s.mKeyCode > 0 && s.mKeyCode == keyCode) {
       return true;
     }
-    if (!s.mKey.IsEmpty() && s.mKey.Equals(keyStr)) {
-      return true;
-    }
-  }
-
-  // Browser-level Cmd shortcuts (Cmd+L, Cmd+T, Cmd+W, Cmd+K, Cmd+R, Cmd+[,
-  // Cmd+], etc.), while leaving standard text-editing Cmd+C/V/X/A/Z to
-  // WKWebView when it holds focus.
-  if (cmd && !ctrl) {
-    bool isEditKey = !opt && ([chars isEqualToString:@"c"] ||
-                              [chars isEqualToString:@"v"] ||
-                              [chars isEqualToString:@"x"] ||
-                              [chars isEqualToString:@"a"] ||
-                              [chars isEqualToString:@"z"]);
-    if (!isEditKey) {
+    if (!s.mKey.IsEmpty() &&
+        (s.mKey.Equals(keyStr) || s.mKey.Equals(bindingKeyStr))) {
       return true;
     }
   }
 
   return false;
+}
+
+bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
+  NSWindow* window = [aHost window];
+  NSResponder* first = [window firstResponder];
+  if (!aChildView || !window || [aChildView window] != window ||
+      [aEvent window] != window || [aEvent type] != NSEventTypeKeyDown ||
+      ![first isKindOfClass:[NSView class]] ||
+      ![(NSView*)first isDescendantOf:aHost]) {
+    return false;
+  }
+  NSEventModifierFlags flags = [aEvent modifierFlags];
+  if ((flags & NSEventModifierFlagCommand) &&
+      !(flags & (NSEventModifierFlagControl | NSEventModifierFlagOption))) {
+    NSString* key = [[aEvent charactersIgnoringModifiers] lowercaseString];
+    if ([key isEqualToString:@"x"] || [key isEqualToString:@"v"] ||
+        [key isEqualToString:@"a"] || [key isEqualToString:@"z"] ||
+        ([key isEqualToString:@"c"] && !(flags & NSEventModifierFlagShift))) {
+      return false;
+    }
+  }
+  // WebKit can offer a declined key through both performKeyEquivalent: and
+  // keyDown:. Keep the marker on the event, not a timestamp or timeout, so
+  // repeats remain independent and nested dispatch cannot run a key twice.
+  static const char kForwardedKey = 0;
+  if (objc_getAssociatedObject(aEvent, &kForwardedKey)) {
+    return true;
+  }
+  objc_setAssociatedObject(aEvent, &kForwardedKey, @YES,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [aChildView keyDown:aEvent];
+  return true;
 }
 
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {

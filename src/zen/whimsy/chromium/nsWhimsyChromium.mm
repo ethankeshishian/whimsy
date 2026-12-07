@@ -49,6 +49,7 @@
 #include "include/capi/cef_download_item_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_jsdialog_handler_capi.h"
+#include "include/capi/cef_keyboard_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_navigation_entry_capi.h"
@@ -696,7 +697,7 @@ struct TabEntry {
   NSString* mStore = nil;  // retained
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
-  std::vector<NSRect> mExclusionsInChild;
+  std::vector<whimsy::OverlayRect> mExclusionsInChild;
   std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;          // weak; owned by the widget
@@ -1872,6 +1873,7 @@ cef_display_handler_t gDisplay;
 cef_request_handler_t gRequest;
 cef_jsdialog_handler_t gJSDialog;
 cef_permission_handler_t gPermission;
+cef_keyboard_handler_t gKeyboard;
 cef_context_menu_handler_t gContextMenu;
 
 void AppendSwitch(cef_command_line_t* aCmd, NSString* aName,
@@ -3567,7 +3569,44 @@ void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
   Rel(aBrowser);
 }
 
+// CEF calls OnKeyEvent only after the renderer/JS declines the event. Its
+// default Mac fallback only tries NSApp.mainMenu, which misses XUL keysets.
+// Do not mark page-first keys in OnPreKeyEvent: Chromium must still execute
+// native editing/default actions before offering an unhandled key here.
+int CEF_CALLBACK OnKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
+                            const cef_key_event_t* aEvent,
+                            cef_event_handle_t aOsEvent) {
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  bool handled = false;
+  if (entry && aEvent && aOsEvent &&
+      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
+    uint32_t id = entry->mId;
+    NSEvent* event = [(NSEvent*)aOsEvent retain];
+    // Like NotifyListener, run Gecko outside CefDoMessageLoopWork: a browser
+    // command can call back into CEF. Re-find the tab and check focus there.
+    nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
+        "WhimsyChromium::UnhandledKey", [id, event] {
+          if (TabEntry* current = FindEntry(id)) {
+            whimsy::ForwardUnhandledKey(current->mChildView, current->mHost,
+                                        event);
+          }
+          [event release];
+        }));
+    handled = NS_SUCCEEDED(rv);
+    if (!handled) {
+      [event release];
+    }
+  }
+  Rel(aBrowser);
+  // Returning true also suppresses CEF's native-menu fallback: exactly one
+  // Gecko dispatch, including when Gecko's keyset has no matching binding.
+  return handled;
+}
+
 // Client.
+cef_keyboard_handler_t* CEF_CALLBACK GetKeyboardHandler(cef_client_t*) {
+  return &gKeyboard;
+}
 cef_download_handler_t* CEF_CALLBACK GetDownloadHandler(cef_client_t*) {
   return &gDownload;
 }
@@ -3656,6 +3695,9 @@ void InitHandlers() {
   gDownload.on_before_download = OnBeforeDownload;
   gDownload.on_download_updated = OnDownloadUpdated;
 
+  InitStatic(gKeyboard);
+  gKeyboard.on_key_event = OnKeyEvent;
+
   InitStatic(gClient);
   gClient.get_download_handler = GetDownloadHandler;
   gClient.get_context_menu_handler = GetContextMenuHandler;
@@ -3665,6 +3707,7 @@ void InitHandlers() {
   gClient.get_request_handler = GetRequestHandler;
   gClient.get_jsdialog_handler = GetJSDialogHandler;
   gClient.get_permission_handler = GetPermissionHandler;
+  gClient.get_keyboard_handler = GetKeyboardHandler;
 }
 
 // Gate 3: a nested Gecko event loop from inside a CEF callback. Any pump

@@ -32,6 +32,25 @@ ChromeUtils.defineESModuleGetters(lazy, {
 // Marks the contentTitle getter _hookURI puts on an engine tab's browser.
 const ENGINE_TITLE = Symbol("whimsy-engine-title");
 
+const OVERLAY_SELECTOR = [
+  "#urlbar",
+  "#zen-toast-container",
+  ".zen-toast",
+  ".whimsy-toast",
+  ".zen-glance-overlay",
+  "#zen-glance-sidebar-container",
+  ".zen-glance-background",
+  "findbar",
+  ".whimsy-find-card",
+  "#whimsy-find-card",
+  ".whimsy-surface",
+  ".whimsy-surface-sheet",
+  ".whimsy-side-panel",
+  "dialog",
+  ".dialogStack",
+  "panel",
+].join(", ");
+
 const MAC_KEYCODES = {
   VK_RETURN: 36,
   VK_TAB: 48,
@@ -884,6 +903,7 @@ export const WhimsyEngineTabs = {
           }
           state.url = uri.spec;
           state.uri = uri;
+          this.syncReservedShortcuts(win, state);
           if (tab.selected) {
             this._syncAddressBar(win, tab);
             this.refreshUI(win);
@@ -2121,7 +2141,7 @@ export const WhimsyEngineTabs = {
     const rects = [];
     // A rect marked "hit" takes clicks for Gecko without Gecko drawing over
     // the page there.
-    const addRect = (r, hitOnly = false) => {
+    const addRect = (r, hitOnly = false, radius = 0) => {
       if (!r || r.width <= 1 || r.height <= 1) {
         return;
       }
@@ -2133,6 +2153,8 @@ export const WhimsyEngineTabs = {
       ];
       if (hitOnly) {
         rect.push("hit");
+      } else if (radius > 0) {
+        rect.push(radius);
       }
       rects.push(rect);
     };
@@ -2140,16 +2162,55 @@ export const WhimsyEngineTabs = {
       if (!el || !el.isConnected || el.hidden) {
         return false;
       }
-      const cs = win.getComputedStyle(el);
-      if (
-        !cs ||
-        cs.display == "none" ||
-        cs.visibility == "hidden" ||
-        parseFloat(cs.opacity || "1") <= 0.01
-      ) {
+      // checkVisibility also checks display/content-visibility and opacity
+      // on ancestors. A toast in a faded/closed container is not painted.
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
         return false;
       }
-      return true;
+      const r = el.getBoundingClientRect();
+      let left = Math.max(0, r.left);
+      let top = Math.max(0, r.top);
+      let right = Math.min(win.innerWidth, r.right);
+      let bottom = Math.min(win.innerHeight, r.bottom);
+      let opacity = 1;
+      for (let cur = el; cur; cur = cur.parentElement) {
+        const cs = win.getComputedStyle(cur);
+        opacity *= Number(cs.opacity || 1);
+        if (cur.hidden || cur.getAttribute("collapsed") == "true" || opacity <= 0.01) {
+          return false;
+        }
+        if (cur != el) {
+          const clip = cur.getBoundingClientRect();
+          if (["hidden", "clip", "scroll", "auto"].includes(cs.overflowX)) {
+            left = Math.max(left, clip.left);
+            right = Math.min(right, clip.right);
+          }
+          if (["hidden", "clip", "scroll", "auto"].includes(cs.overflowY)) {
+            top = Math.max(top, clip.top);
+            bottom = Math.min(bottom, clip.bottom);
+          }
+        }
+      }
+      return right - left > 1 && bottom - top > 1;
+    };
+    const addElement = el => {
+      const r = el.getBoundingClientRect();
+      const cs = win.getComputedStyle(el);
+      // Uniform CSS corners, including the toast's 14px corners. Scale the
+      // radius with the current animated border box. Native masks otherwise
+      // reveal the window backdrop in the transparent corners of that box.
+      const corners = [cs.borderTopLeftRadius, cs.borderTopRightRadius,
+        cs.borderBottomLeftRadius, cs.borderBottomRightRadius];
+      const width = parseFloat(cs.width) + (cs.boxSizing == "border-box" ? 0 :
+        (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) +
+        (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0));
+      const height = parseFloat(cs.height) + (cs.boxSizing == "border-box" ? 0 :
+        (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) +
+        (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0));
+      const radius = corners.every(c => c == corners[0] && /^\d+(\.\d+)?px$/.test(c))
+        ? parseFloat(corners[0]) * Math.min(r.width / (width || r.width), r.height / (height || r.height))
+        : 0;
+      addRect(r, false, radius);
     };
 
     // 1. Open command bar / URL bar view / floating URL bar.
@@ -2161,11 +2222,11 @@ export const WhimsyEngineTabs = {
         win.gURLBar?.view?.isOpen)
     ) {
       if (isVisibleEl(urlbar)) {
-        addRect(urlbar.getBoundingClientRect());
+        addElement(urlbar);
       }
       const view = urlbar.querySelector(".urlbarView");
       if (isVisibleEl(view)) {
-        addRect(view.getBoundingClientRect());
+        addElement(view);
       }
     }
 
@@ -2174,7 +2235,7 @@ export const WhimsyEngineTabs = {
       "#zen-toast-container .zen-toast, .zen-toast, .whimsy-toast"
     )) {
       if (isVisibleEl(toast)) {
-        addRect(toast.getBoundingClientRect());
+        addElement(toast);
       }
     }
 
@@ -2183,7 +2244,7 @@ export const WhimsyEngineTabs = {
       ".zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background"
     )) {
       if (isVisibleEl(glance)) {
-        addRect(glance.getBoundingClientRect());
+        addElement(glance);
       }
     }
 
@@ -2192,7 +2253,7 @@ export const WhimsyEngineTabs = {
       "findbar:not([hidden]), .whimsy-find-card:not([hidden]), #whimsy-find-card:not([hidden])"
     )) {
       if (isVisibleEl(find)) {
-        addRect(find.getBoundingClientRect());
+        addElement(find);
       }
     }
 
@@ -2204,7 +2265,7 @@ export const WhimsyEngineTabs = {
         continue;
       }
       if (isVisibleEl(surface)) {
-        addRect(surface.getBoundingClientRect());
+        addElement(surface);
       }
     }
 
@@ -2217,7 +2278,7 @@ export const WhimsyEngineTabs = {
     )) {
       const box = overlay.querySelector(".dialogBox");
       if (isVisibleEl(box)) {
-        addRect(box.getBoundingClientRect());
+        addElement(box);
         addRect(overlay.getBoundingClientRect(), true);
       }
     }
@@ -2300,10 +2361,11 @@ export const WhimsyEngineTabs = {
   },
 
   // -------------------------------------------------------------------------
-  // Reserved shortcuts (Ctrl+Tab, Ctrl+Shift+Tab, and every Whimsy binding
-  // that uses Control in the window's keysets).
+  // Browser-first shortcuts. Use Gecko's live <key reserved> declarations
+  // (GlobalKeyListener::IsReservedKey), not a list of Command/Option letters.
+  // Whimsy's Control bindings and Ctrl+Tab also remain browser-first.
 
-  collectReservedShortcuts(win) {
+  collectReservedShortcuts(win, tabState = null) {
     const doc = win?.document;
     const out = [
       {
@@ -2328,28 +2390,46 @@ export const WhimsyEngineTabs = {
     if (!doc) {
       return out;
     }
+    // GlobalKeyListener delegates the default (reserved="pref"/unset) to
+    // nsContentUtils::ShouldBlockReservedKeys: DENY on the "shortcuts"
+    // permission. Use the engine URL, since Gecko is parked on about:blank.
+    const state = tabState ?? this._live(win.gBrowser?.selectedTab);
+    let blockShortcuts = false;
+    if (state?.uri) {
+      try {
+        const principal = Services.scriptSecurityManager.createContentPrincipal(
+          state.uri, state.browser.contentPrincipal.originAttributes
+        );
+        blockShortcuts = Services.perms.testPermissionFromPrincipal(
+          principal, "shortcuts"
+        ) == Services.perms.DENY_ACTION;
+      } catch {}
+    }
     const seen = new Set(["48::1:0:0:0", "48::1:1:0:0"]);
     for (const keyEl of doc.querySelectorAll("keyset key, key")) {
       if (
         keyEl.getAttribute("disabled") == "true" ||
-        keyEl.hasAttribute("disabled")
+        (keyEl.getAttribute("internal") == "true" &&
+          keyEl.getAttribute("reserved") != "true")
       ) {
         continue;
       }
       const rawMods = (keyEl.getAttribute("modifiers") || "").toLowerCase();
-      if (!rawMods) {
-        continue;
-      }
+      const keycodeAttr = (keyEl.getAttribute("keycode") || "").toUpperCase();
       const tokens = rawMods.split(/[\s,]+/).filter(Boolean);
       const ctrl = tokens.includes("control");
-      if (!ctrl) {
+      const meta = tokens.includes("accel") || tokens.includes("meta");
+      const reserved = keyEl.getAttribute("reserved");
+      // Native editing commands must not be stolen, including Shift variants.
+      const command = keyEl.getAttribute("command") || "";
+      if ((!ctrl && reserved != "true" &&
+           !(reserved != "false" && blockShortcuts)) ||
+          /^cmd_(copy|cut|paste|pasteNoFormatting|selectAll|undo|redo)$/.test(command)) {
         continue;
       }
       const shift = tokens.includes("shift");
       const alt = tokens.includes("alt");
-      const meta = tokens.includes("accel") || tokens.includes("meta");
       const keyAttr = (keyEl.getAttribute("key") || "").toLowerCase();
-      const keycodeAttr = (keyEl.getAttribute("keycode") || "").toUpperCase();
       const keyCode = MAC_KEYCODES[keycodeAttr] || 0;
       if (!keyAttr && !keyCode) {
         continue;
@@ -2378,11 +2458,10 @@ export const WhimsyEngineTabs = {
     if (!win) {
       return [];
     }
-    const shortcuts = this.collectReservedShortcuts(win);
-    const json = JSON.stringify(shortcuts);
     if (tabState) {
+      const shortcuts = this.collectReservedShortcuts(win, tabState);
       try {
-        this._svc(tabState)?.setReservedShortcuts(tabState.id, json);
+        this._svc(tabState)?.setReservedShortcuts(tabState.id, JSON.stringify(shortcuts));
       } catch {}
       return shortcuts;
     }
@@ -2390,11 +2469,12 @@ export const WhimsyEngineTabs = {
       const state = this._live(tab);
       if (state) {
         try {
-          this._svc(state).setReservedShortcuts(state.id, json);
+          this._svc(state).setReservedShortcuts(state.id,
+            JSON.stringify(this.collectReservedShortcuts(win, state)));
         } catch {}
       }
     }
-    return shortcuts;
+    return this.collectReservedShortcuts(win);
   },
 
   // Each engine's window UI, then the selected engine tab's address bar,
@@ -2731,7 +2811,29 @@ export const WhimsyEngineTabs = {
       ro.observe(watchEl);
     }
 
-    const mo = new win.MutationObserver(() => this.syncLayout(win));
+    // Motion uses Web Animations (which emit no CSS animationend), and
+    // spring fallbacks update inline style. Sample only while an overlay is
+    // moving; the final frame also clears an opacity-zero/leaving overlay.
+    let layoutFrame = 0;
+    let shortcutFrame = 0;
+    const scheduleLayout = () => {
+      if (layoutFrame || !this._engineShown(gBrowser.selectedTab)) {
+        return;
+      }
+      layoutFrame = win.requestAnimationFrame(() => {
+        layoutFrame = 0;
+        this.syncLayout(win);
+        if (doc.getAnimations().some(animation =>
+          animation.playState == "running" &&
+          animation.effect?.getComputedTiming().iterations != Infinity &&
+          animation.effect?.target?.closest?.(OVERLAY_SELECTOR)
+        )) {
+          scheduleLayout();
+        }
+      });
+    };
+    const mo = new win.MutationObserver(scheduleLayout);
+    gBrowser.tabContainer.addEventListener("TabSelect", scheduleLayout);
     for (const id of [
       "urlbar",
       "zen-toast-container",
@@ -2743,7 +2845,8 @@ export const WhimsyEngineTabs = {
         mo.observe(el, {
           attributes: true,
           childList: true,
-          subtree: id == "zen-toast-container",
+          subtree: true,
+          characterData: true,
           attributeFilter: [
             "open",
             "breakout-extend",
@@ -2751,11 +2854,59 @@ export const WhimsyEngineTabs = {
             "panelopen",
             "whimsy-open",
             "zen-glance-active",
+            "style",
+            "class",
+            "collapsed",
+            "stacked-away",
           ],
         });
       }
     }
 
+    const onMotion = event => {
+      if (event.target?.closest?.(OVERLAY_SELECTOR)) {
+        scheduleLayout();
+      }
+    };
+    const motionEvents = ["transitionrun", "transitionend", "transitioncancel",
+      "animationstart", "animationend", "animationcancel"];
+    for (const type of motionEvents) {
+      doc.addEventListener(type, onMotion, true);
+    }
+    // Keysets are extended/rebound after engine creation, too. Keep the
+    // native monitor's snapshot current without reading keys per keystroke.
+    const keyOptions = {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ["key", "keycode", "modifiers", "command", "disabled", "internal", "reserved"],
+    };
+    const keysObserver = new win.MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.localName == "keyset") {
+            keysObserver.observe(node, keyOptions);
+          }
+        }
+      }
+      if (!shortcutFrame) {
+        shortcutFrame = win.requestAnimationFrame(() => {
+          shortcutFrame = 0;
+          this.syncReservedShortcuts(win);
+        });
+      }
+    });
+    keysObserver.observe(doc.getElementById("mainKeyset")?.parentElement ?? doc.documentElement,
+      { childList: true });
+    for (const keyset of doc.querySelectorAll("keyset")) {
+      keysObserver.observe(keyset, keyOptions);
+    }
+
+    const onShortcutPermission = (subject, _topic, data) => {
+      if (data == "cleared" ||
+          subject?.QueryInterface(Ci.nsIPermission).type == "shortcuts") {
+        this.syncReservedShortcuts(win);
+      }
+    };
+    Services.obs.addObserver(onShortcutPermission, "perm-changed");
     const onPopupChange = () => this.syncLayout(win);
     doc.addEventListener("popupshown", onPopupChange, true);
     doc.addEventListener("popuphidden", onPopupChange, true);
@@ -2792,6 +2943,14 @@ export const WhimsyEngineTabs = {
         win.removeEventListener("resize", onPopupChange);
         ro.disconnect();
         mo.disconnect();
+        gBrowser.tabContainer.removeEventListener("TabSelect", scheduleLayout);
+        keysObserver.disconnect();
+        Services.obs.removeObserver(onShortcutPermission, "perm-changed");
+        win.cancelAnimationFrame(layoutFrame);
+        win.cancelAnimationFrame(shortcutFrame);
+        for (const type of motionEvents) {
+          doc.removeEventListener(type, onMotion, true);
+        }
         for (const tab of gBrowser.tabs) {
           if (this.isEngineTab(tab)) {
             this._destroyTabState(tab);

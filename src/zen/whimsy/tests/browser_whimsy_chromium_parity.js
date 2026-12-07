@@ -28,6 +28,9 @@ const { TabUnloader } = ChromeUtils.importESModule(
 );
 
 requestLongerTimeout(4);
+Services.scriptloader.loadSubScript(
+  "chrome://mochikit/content/tests/SimpleTest/NativeKeyCodes.js", this
+);
 
 function svc() {
   return WhimsyChromiumSpike.service;
@@ -439,6 +442,85 @@ async function activate(popup, id) {
   }
   await hidden;
 }
+
+// ---------------------------------------------------------------------------
+// Native page-first shortcuts and the CEF unhandled-key callback.
+
+add_parity_task(async function test_page_first_native_shortcuts() {
+  if (!requireChromium()) {
+    return;
+  }
+  const keyDown = (code, mods, chars) => new Promise(resolve =>
+    EventUtils.synthesizeNativeKey(EventUtils.KEYBOARD_LAYOUT_EN_US,
+      code, mods, chars, chars, resolve));
+  const tab = await openChromiumTab();
+  const url = tab.linkedBrowser.currentURI.spec;
+  const commands = [];
+  const onCommand = event => commands.push(event.target.id);
+  document.addEventListener("command", onCommand, true);
+  await SpecialPowers.pushPrefEnv({ set: [
+    ["whimsy.feature.copy", true], ["zen.urlbar.replace-newtab", false],
+  ] });
+  try {
+    closeToasts(window);
+    await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Previous toasts closed");
+    await evalIn(tab, `
+      document.body.innerHTML = '<input id="editor" value="Chromium editor copy">';
+      window.__keys = [];
+      window.__block = false;
+      addEventListener('keydown', e => {
+        __keys.push(e.key.toLowerCase());
+        if (__block && e.metaKey && ['b', 'c', 'k', 't'].includes(e.key.toLowerCase())) e.preventDefault();
+      }); true`);
+    WhimsyEngineTabs.focusTab(tab);
+    SpecialPowers.clipboardCopyString("");
+    await keyDown(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");
+    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url, "CEF's unhandled Cmd+Shift+C copies the real Chromium URL");
+    await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId.startsWith("whimsy-copy")), "Unhandled copy shows its toast");
+    Assert.equal(commands.filter(id => id == "cmd_zenCopyCurrentURL").length, 1, "CEF forwards the unhandled key exactly once");
+    Assert.ok(JSON.parse(await evalIn(tab, "JSON.stringify(__keys)")).includes("c"), "Chromium saw the shortcut first");
+    closeToasts(window);
+    await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Copy toast closed");
+
+    commands.length = 0;
+    await evalIn(tab, "window.__keys = []; window.__block = true; true");
+    SpecialPowers.clipboardCopyString("page-handled sentinel");
+    for (const [code, mods, chars] of [
+      [MAC_VK_ANSI_B, { metaKey: true }, "b"],
+      [MAC_VK_ANSI_K, { metaKey: true }, "k"],
+      [MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C"],
+      [MAC_VK_ANSI_J, {}, "j"],
+    ]) {
+      await keyDown(code, mods, chars);
+    }
+    await TestUtils.waitForCondition(async () => {
+      const seen = JSON.parse(await evalIn(tab, "JSON.stringify(__keys)"));
+      return ["b", "k", "c", "j"].every(k => seen.includes(k));
+    }, "Chromium delivered all page-first keys to the preventDefault handler");
+    Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "Handled Chromium copy never reaches Gecko");
+    Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled copy leaves the clipboard alone");
+    Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled copy shows no toast");
+
+    const opened = BrowserTestUtils.waitForNewTab(gBrowser);
+    const count = gBrowser.tabs.length;
+    await keyDown(MAC_VK_ANSI_T, { metaKey: true }, "t");
+    const newTab = await opened;
+    Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens one tab");
+    Assert.ok(!JSON.parse(await evalIn(tab, "JSON.stringify(__keys)")).includes("t"), "Chromium never receives reserved Cmd+T");
+    BrowserTestUtils.removeTab(newTab);
+    gBrowser.selectedTab = tab;
+
+    await evalIn(tab, "window.__block = false; document.getElementById('editor').focus(); true");
+    WhimsyEngineTabs.focusTab(tab);
+    await keyDown(MAC_VK_ANSI_A, { metaKey: true }, "a");
+    await keyDown(MAC_VK_ANSI_C, { metaKey: true }, "c");
+    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+  } finally {
+    document.removeEventListener("command", onCommand, true);
+    closeToasts(window);
+    await SpecialPowers.popPrefEnv();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Discards

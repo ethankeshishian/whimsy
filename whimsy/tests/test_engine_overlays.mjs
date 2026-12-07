@@ -1,0 +1,171 @@
+// Engine-free checks of the real collector and scheduling code. Native key
+// routing, CSS layout, and the composited mask are covered by the headed
+// browser_whimsy_webkit_overlays.js test, not by these DOM/API fixtures.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const source = fs.readFileSync(new URL("../../src/zen/whimsy/WhimsyEngineTabs.sys.mjs", import.meta.url), "utf8");
+let denyShortcuts = false;
+const permissionObservers = new Map();
+const context = vm.createContext({
+  ChromeUtils: { defineESModuleGetters() {} },
+  Services: {
+    scriptSecurityManager: { createContentPrincipal: () => ({}) },
+    perms: { DENY_ACTION: 2, testPermissionFromPrincipal: () => denyShortcuts ? 2 : 0 },
+    obs: { addObserver: (cb, topic) => permissionObservers.set(topic, cb) },
+  },
+});
+vm.runInContext(source.replace("export const WhimsyEngineTabs", "const WhimsyEngineTabs") + "\nglobalThis.tabs = WhimsyEngineTabs;", context);
+const tabs = context.tabs;
+let checks = 0;
+const equal = (a, b) => { checks++; assert.deepEqual(JSON.parse(JSON.stringify(a)), b); };
+const style = () => ({ display: "block", visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible", width: "200px", height: "80px", boxSizing: "border-box", borderTopLeftRadius: "14px", borderTopRightRadius: "14px", borderBottomLeftRadius: "14px", borderBottomRightRadius: "14px" });
+const rect = (x = 100, y = 100, width = 200, height = 80) => ({ left: x, top: y, right: x + width, bottom: y + height, width, height });
+function element(localName = "div", attrs = {}) {
+  return {
+    localName, id: attrs.id || "", isConnected: true, hidden: false,
+    cs: style(), r: rect(), parentElement: null,
+    getAttribute: name => attrs[name] ?? "",
+    hasAttribute: name => name in attrs,
+    getBoundingClientRect() { return this.r; },
+    checkVisibility() {
+      // Only model box generation here. Ancestor opacity, clipping, and
+      // viewport rejection must be done by the production collector.
+      return this.cs.display != "none" && this.cs.visibility != "hidden";
+    },
+    closest() { return this.overlay ? this : null; },
+    querySelector() { return null; },
+  };
+}
+const toast = element();
+const parent = element();
+toast.parentElement = parent;
+let toasts = [];
+let panels = [];
+let keys = [];
+const doc = {
+  getElementById: () => null,
+  querySelectorAll(selector) {
+    if (selector == "keyset key, key") return keys;
+    if (selector == "panel") return panels;
+    if (selector.startsWith("#zen-toast-container")) return toasts;
+    return [];
+  },
+};
+const win = { document: doc, innerWidth: 1000, innerHeight: 800, getComputedStyle: el => el.cs };
+equal(tabs.collectOverlayExclusions(win), []);
+toasts = [toast];
+equal(tabs.collectOverlayExclusions(win), [[100, 100, 200, 80, 14]]);
+parent.cs.opacity = "0";
+equal(tabs.collectOverlayExclusions(win), []);
+parent.cs.opacity = "0.005";
+equal(tabs.collectOverlayExclusions(win), []);
+parent.cs.opacity = "1";
+parent.hidden = true;
+equal(tabs.collectOverlayExclusions(win), []);
+parent.hidden = false;
+parent.cs.overflowX = parent.cs.overflowY = "hidden";
+parent.r = rect(500, 500, 10, 10);
+equal(tabs.collectOverlayExclusions(win), []);
+parent.cs.overflowX = parent.cs.overflowY = "visible";
+toast.r = rect(-500, 0);
+equal(tabs.collectOverlayExclusions(win), []);
+toast.r = rect(100, 100, 0, 0);
+equal(tabs.collectOverlayExclusions(win), []);
+toast.r = rect(100, 100, 100, 40);
+equal(tabs.collectOverlayExclusions(win), [[100, 100, 100, 40, 7]]);
+toasts = [];
+equal(tabs.collectOverlayExclusions(win), []);
+const panel = element("panel", { panelopen: "true" });
+panels = [panel];
+panel.state = "closed";
+equal(tabs.collectOverlayExclusions(win), []);
+panel.state = "open";
+equal(tabs.collectOverlayExclusions(win), [[100, 100, 200, 80, "hit"]]);
+panel.state = "closed";
+equal(tabs.collectOverlayExclusions(win), []);
+
+keys = [
+  element("key", { id: "copyURL", modifiers: "accel,shift", key: "C", command: "cmd_zenCopyCurrentURL" }),
+  element("key", { id: "markdown", modifiers: "accel,alt,shift", key: "C", command: "cmd_zenCopyCurrentURLMarkdown" }),
+  element("key", { id: "quote", modifiers: "accel,control,shift", key: "C", command: "cmd_whimsyCopyURLQuote" }),
+  element("key", { id: "copy", modifiers: "accel", key: "C", command: "cmd_copy" }),
+  element("key", { id: "pastePlain", modifiers: "accel,shift", key: "V", command: "cmd_pasteNoFormatting" }),
+  element("key", { id: "internal", modifiers: "accel,shift", key: "X", internal: "true" }),
+  element("key", { id: "disabled", modifiers: "accel", key: "Q", disabled: "true" }),
+  element("key", { id: "enabled", modifiers: "accel", key: "L", disabled: "false" }),
+  element("key", { id: "f6", keycode: "VK_F6" }),
+  element("key", { id: "alt", modifiers: "alt", key: "X" }),
+  element("key", { id: "newTab", modifiers: "accel", key: "T", reserved: "true" }),
+  element("key", { id: "quit", modifiers: "accel", key: "Q", reserved: "true", internal: "true" }),
+  element("key", { id: "never", modifiers: "accel", key: "B", reserved: "false" }),
+  element("key", { id: "optionReserved", modifiers: "accel,alt", key: "C", reserved: "true" }),
+];
+equal(tabs.collectReservedShortcuts(win).map(s => s.id), ["key_ctrlTab", "key_ctrlShiftTab", "quote", "newTab", "quit", "optionReserved"]);
+equal(tabs.collectReservedShortcuts(win).find(s => s.id == "optionReserved"), { id: "optionReserved", command: "", key: "c", keyCode: 0, ctrl: false, shift: false, alt: true, meta: true });
+// Gecko's permission rule reserves unset/"pref" but respects reserved=false
+// and the editing exemption. Each engine tab must use its own live principal.
+denyShortcuts = true;
+equal(tabs.collectReservedShortcuts(win, { uri: {}, browser: { contentPrincipal: { originAttributes: {} } } }).map(s => s.id),
+  ["key_ctrlTab", "key_ctrlShiftTab", "copyURL", "markdown", "quote", "enabled", "f6", "alt", "newTab", "quit", "optionReserved"]);
+denyShortcuts = false;
+
+// Run the actual window observer/scheduler block with controllable frames.
+const pending = new Map();
+const observers = [];
+const listeners = new Map();
+let nextFrame = 1;
+let shown = true;
+let syncs = 0;
+let keySyncs = 0;
+let animations = [];
+const roots = new Map(["urlbar", "zen-toast-container", "mainPopupSet", "zen-tabbox-wrapper"].map(id => [id, element()]));
+const tabContainer = { addEventListener() {} };
+const fixtureDoc = {
+  documentElement: element(), getElementById: id => roots.get(id),
+  querySelectorAll: () => [], getAnimations: () => animations,
+  addEventListener: (type, cb) => listeners.set(type, cb),
+};
+const fixtureWin = {
+  gBrowser: { selectedTab: {}, tabContainer }, document: fixtureDoc,
+  requestAnimationFrame(cb) { const id = nextFrame++; pending.set(id, cb); return id; },
+  MutationObserver: class {
+    constructor(callback) { this.callback = callback; this.roots = []; observers.push(this); }
+    observe(node, options) { this.roots.push([node, options]); }
+  },
+};
+context.fixtureWin = fixtureWin;
+context.fixtureOwner = { _engineShown: () => shown, syncLayout: () => syncs++, syncReservedShortcuts: () => keySyncs++ };
+const start = source.indexOf("    // Motion uses Web Animations");
+const end = source.indexOf("    const onPopupChange", start);
+vm.runInContext(`(function() { const win = fixtureWin, doc = win.document, gBrowser = win.gBrowser; ${source.slice(start, end)} }).call(fixtureOwner);`, context);
+function tick() { const jobs = [...pending.values()]; pending.clear(); jobs.forEach(cb => cb()); }
+equal(pending.size, 0);
+observers[0].callback([]);
+observers[0].callback([]);
+equal(pending.size, 1);
+const animated = element(); animated.overlay = true;
+const animation = { playState: "running", effect: { target: animated, getComputedTiming: () => ({ iterations: 1 }) } };
+animations = [animation];
+tick(); equal(syncs, 1); equal(pending.size, 1);
+tick(); equal(syncs, 2); equal(pending.size, 1);
+animation.playState = "finished";
+tick(); equal(syncs, 3); equal(pending.size, 0);
+// Cancellation/end still requests a final sync, and idle has no frame loop.
+listeners.get("transitioncancel")({ target: animated });
+tick(); equal(syncs, 4); equal(pending.size, 0);
+animation.playState = "running";
+animation.effect.getComputedTiming = () => ({ iterations: Infinity });
+listeners.get("animationstart")({ target: animated });
+tick(); equal(syncs, 5); equal(pending.size, 0);
+shown = false;
+observers[0].callback([]); equal(pending.size, 0);
+const keyset = element("keyset");
+observers[1].callback([{ addedNodes: [keyset] }]);
+equal(observers[1].roots.length, 2);
+tick(); equal(keySyncs, 1);
+equal(observers[1].roots[1][1].attributeFilter.includes("reserved"), true);
+permissionObservers.get("perm-changed")(null, "perm-changed", "cleared");
+equal(keySyncs, 2);
+console.log(`PASS ${checks} engine overlay assertions (DOM/API fixtures; native browser test still required)`);
