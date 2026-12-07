@@ -27,7 +27,10 @@ const ERROR_TOASTS = {
 export class WhimsyEmailAliasesParent extends JSWindowActorParent {
   receiveMessage(message) {
     if (message.name == "WhimsyEmailAliases:OpenMenu") {
-      this.openMenu(message.data).catch(e => console.error("Whimsy: email aliases", e));
+      this.openMenu(message.data).catch(e => {
+        this.#menuClosed();
+        console.error("Whimsy: email aliases", e);
+      });
     }
   }
 
@@ -43,6 +46,7 @@ export class WhimsyEmailAliasesParent extends JSWindowActorParent {
     const win = this.#win;
     const E = lazy.WhimsyEmailAliases;
     if (!win || !E.enabled || this.browsingContext.usePrivateBrowsing) {
+      this.#menuClosed();
       return;
     }
     const popup = this.#popup(win);
@@ -91,12 +95,26 @@ export class WhimsyEmailAliasesParent extends JSWindowActorParent {
     relay.addEventListener("command", () => popup._whimsyActor?.onRelay());
     popup.addEventListener("popuphidden", e => {
       if (e.target == popup) {
+        const actor = popup._whimsyActor;
         // Let a command that closed the menu run first.
-        win.setTimeout(() => (popup._whimsyActor = null), 0);
+        win.setTimeout(() => {
+          if (popup._whimsyActor == actor) {
+            popup._whimsyActor = null;
+            actor?.#menuClosed();
+          }
+        }, 0);
       }
     });
     doc.getElementById("mainPopupSet").append(popup);
     return popup;
+  }
+
+  #menuClosed() {
+    try {
+      this.sendAsyncMessage("WhimsyEmailAliases:MenuClosed");
+    } catch {
+      // The originating document may have gone away with the menu open.
+    }
   }
 
   #toast(id, args) {

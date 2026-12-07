@@ -84,9 +84,7 @@ async function openMenu(browser) {
   await TestUtils.waitForCondition(() => hasButton(browser), "The alias button appeared");
   const popupShown = BrowserTestUtils.waitForEvent(document, "popupshown", false,
     e => e.target.id == "whimsy-email-aliases-popup");
-  await SpecialPowers.spawn(browser, [HOST_ID], hostId => {
-    content.document.getElementById(hostId).openOrClosedShadowRoot.querySelector("button").click();
-  });
+  await BrowserTestUtils.synthesizeMouseAtCenter(`#${HOST_ID}`, {}, browser);
   const { target: popup } = await popupShown;
   const icloud = popup.querySelector("#whimsy-email-aliases-icloud");
   await TestUtils.waitForCondition(() => !icloud.disabled || icloud.dataset.action === "" &&
@@ -104,6 +102,21 @@ function fieldValue(browser, id) {
   return SpecialPowers.spawn(browser, [id], fieldId => content.document.getElementById(fieldId).value);
 }
 
+// Read after the focus handlers' next-turn reconciliation, without a delay
+// that could hide an ordering bug.
+function settledFocusState(browser) {
+  return SpecialPowers.spawn(browser, [HOST_ID], async hostId => {
+    await new Promise(resolve => content.setTimeout(resolve, 0));
+    const doc = content.document;
+    return {
+      hasFocus: doc.hasFocus(),
+      activeId: doc.activeElement?.id,
+      bodyActive: doc.activeElement == doc.body,
+      hasButton: !!doc.getElementById(hostId),
+    };
+  });
+}
+
 add_task(async function test_button_only_in_email_fields() {
   await BrowserTestUtils.withNewTab(PAGE, async browser => {
     await focusField(browser, "name");
@@ -117,6 +130,103 @@ add_task(async function test_button_only_in_email_fields() {
   });
 });
 
+add_task(async function test_button_follows_page_focus() {
+  await BrowserTestUtils.withNewTab(PAGE, async browser => {
+    await SimpleTest.promiseFocus(window);
+    // Give the body a visible empty area below the form to click.
+    await SpecialPowers.spawn(browser, [], () => {
+      content.document.body.style.minHeight = "200px";
+    });
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "Focus shows the alias button");
+    await SpecialPowers.spawn(browser, [], () => {
+      content.document.getElementById("email").addEventListener("focusout", event => {
+        content.document.body.dataset.aliasRelatedTarget = event.relatedTarget ? "element" : "null";
+      }, { once: true });
+    });
+    await BrowserTestUtils.synthesizeMouseAtCenter("body", {}, browser);
+    const body = await settledFocusState(browser);
+    ok(body.hasFocus, "Clicking empty body space keeps the document focused");
+    ok(body.bodyActive, "The field lost focus to the body (null relatedTarget)");
+    is(await SpecialPowers.spawn(browser, [], () => content.document.body.dataset.aliasRelatedTarget),
+      "null", "The regression click has a null relatedTarget");
+    ok(!body.hasButton, "Clicking empty space hides the alias button");
+
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "Refocusing shows it again");
+    EventUtils.synthesizeKey("KEY_Tab", { shiftKey: true });
+    await TestUtils.waitForCondition(async () =>
+      (await settledFocusState(browser)).activeId == "name", "Tab moved to another input");
+    ok(!(await hasButton(browser)), "Tabbing away hides the alias button");
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "Refocusing after Tab shows it again");
+  });
+});
+
+add_task(async function test_window_blur_and_refocus() {
+  await BrowserTestUtils.withNewTab(PAGE, async browser => {
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "The email field has its button");
+    const otherWindow = await BrowserTestUtils.openNewBrowserWindow();
+    try {
+      await SimpleTest.promiseFocus(otherWindow);
+      const blurred = await settledFocusState(browser);
+      ok(!blurred.hasFocus, "The original document lost window focus");
+      is(blurred.activeId, "email", "The field remains the document's active element");
+      ok(blurred.hasButton, "Window blur keeps the button");
+      await SimpleTest.promiseFocus(window);
+      browser.focus();
+      const restored = await settledFocusState(browser);
+      ok(restored.hasFocus, "The page regained focus");
+      is(restored.activeId, "email", "The email field is still active");
+      ok(restored.hasButton, "Refocusing the window keeps the focused field's button");
+
+      await SimpleTest.promiseFocus(otherWindow);
+      await SpecialPowers.spawn(browser, [], () => content.document.activeElement.blur());
+      const changed = await settledFocusState(browser);
+      ok(!changed.hasFocus, "The page is still in the background");
+      ok(changed.bodyActive, "Its field was blurred while the window was inactive");
+      ok(changed.hasButton, "The button may remain while the document is unfocused");
+      await SimpleTest.promiseFocus(window);
+      browser.focus();
+      await TestUtils.waitForCondition(async () => {
+        const state = await settledFocusState(browser);
+        return state.hasFocus && state.bodyActive && !state.hasButton;
+      }, "Returning to a page with no focused field removes its stale button");
+    } finally {
+      await BrowserTestUtils.closeWindow(otherWindow);
+      await SimpleTest.promiseFocus(window);
+    }
+  });
+});
+
+add_task(async function test_menu_dismissal_clears_focus_exception() {
+  reset();
+  await BrowserTestUtils.withNewTab(PAGE, async browser => {
+    await focusField(browser, "email");
+    const { popup } = await openMenu(browser);
+    try {
+      // Even an explicit field blur cannot remove a button whose own
+      // menu is open. This distinguishes the menu state from hasFocus.
+      await SpecialPowers.spawn(browser, [], () => content.document.getElementById("email").blur());
+      ok((await settledFocusState(browser)).hasButton, "The open alias menu keeps its button");
+    } finally {
+      const hidden = BrowserTestUtils.waitForPopupEvent(popup, "hidden");
+      popup.hidePopup();
+      await hidden;
+    }
+    await SimpleTest.promiseFocus(window);
+    browser.focus();
+    await TestUtils.waitForCondition(async () => !(await hasButton(browser)),
+      "Closing the menu releases its exception for the unfocused field");
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "The field can show its button again");
+    await focusField(browser, "name");
+    await TestUtils.waitForCondition(async () => !(await hasButton(browser)),
+      "The closed menu does not suppress subsequent page focus changes");
+  });
+});
+
 add_task(async function test_icloud_signed_in_fills() {
   reset();
   signedIn = true;
@@ -124,9 +234,13 @@ add_task(async function test_icloud_signed_in_fills() {
     await focusField(browser, "email");
     const { popup, icloud } = await openMenu(browser);
     is(icloud.getAttribute("data-l10n-id"), "whimsy-email-aliases-icloud", "Signed in: one-click Hide My Email");
+    is((await settledFocusState(browser)).activeId, "email", "The button's mousedown did not blur the field");
+    ok(await hasButton(browser), "The button survives while its alias menu is open");
     await choose(popup, icloud);
     await TestUtils.waitForCondition(async () => (await fieldValue(browser, "email")) == "quiet.fox@icloud.com",
       "The new address was filled in");
+    is((await settledFocusState(browser)).activeId, "email", "Filling returns focus to the email field");
+    ok(!(await hasButton(browser)), "The button is removed after filling");
     const reserve = requests.find(r => r.url.includes("/hme/reserve"));
     ok(reserve.url.startsWith("https://p99-maildomainws.icloud.com/v1/hme/reserve?"), "Uses the account's own service URL");
     ok(reserve.url.includes("dsid=42"), "Sends the account's dsid");
