@@ -1,6 +1,14 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1795",
+      "date": "2026-12-06",
+      "title": "One extensions panel at a time",
+      "fixed": [
+        "The puzzle button opens a single extensions panel, whether you click it or press Space or Enter, instead of two stacked panels."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1791",
       "date": "2026-12-06",
       "title": "Local servers, tidy downloads, and steadier Chromium tabs",
