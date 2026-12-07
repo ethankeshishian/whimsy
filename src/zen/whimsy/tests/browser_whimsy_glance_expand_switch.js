@@ -11,6 +11,7 @@
 // switch-to-tab and the sidebar do this), and the page shown follows.
 
 const { openGlanceOnTab } = ChromeUtils.importESModule("resource://testing-common/GlanceTestUtils.sys.mjs");
+const { WhimsySidePanel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsySidePanel.sys.mjs");
 
 async function expandFrom(parent) {
   gBrowser.selectedTab = parent;
@@ -58,6 +59,26 @@ async function heldCtrlTab() {
   const onSelect = BrowserTestUtils.waitForEvent(gBrowser.tabContainer, "TabSelect");
   EventUtils.synthesizeKey("VK_CONTROL", { type: "keyup" });
   await onSelect;
+}
+
+function clickParent(parent, target, label) {
+  const panel = WhimsySidePanel.forWindow(window);
+  const rect = target.getBoundingClientRect();
+  const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const selected = gBrowser.selectedTab;
+  const tile = panel.tileFor({ target: hit, button: 0, getModifierState: () => false });
+  info(`${label}: ${JSON.stringify({
+    parent: parent.id, hit: hit?.className, hitTab: hit?.closest("tab")?.id,
+    selected: selected.id, selectedItem: gBrowser.tabContainer.selectedItem?.id,
+    parentSelected: parent.selected, popoverRoute: tile?.id ?? null,
+    floating: panel.tab?.id ?? null, activeSpace: gZenWorkspaces.activeWorkspace,
+    expandedSpace: selected.getAttribute("zen-workspace-id"),
+    parentSection: parent.parentElement.className,
+    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+  })}`);
+  is(hit?.closest("tab"), parent, `${label}: the mouse hits the actual parent tile`);
+  ok(!tile, `${label}: the popover handler lets native selection receive the click`);
+  EventUtils.synthesizeMouseAtCenter(target, {});
 }
 
 // Unlike openGlanceOnTab, this exercises BrowserDOMWindow's existing-tab
@@ -112,6 +133,7 @@ async function checkOwnerSteps(kind, refreshMRU = false) {
     ["zen.glance.activation-method", "alt"],
     ["zen.tabs.rename-tabs", true],
     ["zen.view.sidebar-expanded", true],
+    ["whimsy.feature.side-panels", true],
   ] });
   const tabs = [];
   try {
@@ -134,6 +156,12 @@ async function checkOwnerSteps(kind, refreshMRU = false) {
     await assertShown(expanded, `${kind}: expanded from a real link`);
     is(gZenGlanceManager.getTabOrGlanceChild(parent), parent, `${kind}: the parent no longer redirects to a Glance`);
     ok(gBrowser.tabs.includes(expanded), `${kind}: expanded tab belongs to the strip`);
+    is(expanded.parentElement, gZenWorkspaces.activeWorkspaceStrip, `${kind}: expanded tab is in the active normal-tab section`);
+    is(expanded.getAttribute("zen-workspace-id"), gZenWorkspaces.activeWorkspace, `${kind}: expansion keeps the active space`);
+    if (kind == "essential") {
+      is(parent.parentElement, gZenWorkspaces.getCurrentEssentialsContainer(), "The parent stays in the active Essentials container");
+      ok(!parent.hasAttribute(WhimsySidePanel.OFF_ATTR), "Essential popover preference remains on");
+    }
     Assert.deepEqual(ctrlTab.tabList.slice(0, 2), [expanded, parent], `${kind}: expansion immediately records MRU`);
 
     // The owner's first action: no intervening programmatic tab selection.
@@ -149,7 +177,7 @@ async function checkOwnerSteps(kind, refreshMRU = false) {
     const target = kind == "essential" ? parent : parent.querySelector(".tab-label-container");
     parent.scrollIntoView({ block: "nearest" });
     await TestUtils.waitForCondition(() => BrowserTestUtils.isVisible(target), `${kind}: parent click target is visible`);
-    EventUtils.synthesizeMouseAtCenter(parent, {});
+    clickParent(parent, parent, `${kind}: first parent click`);
     await assertShown(parent, `${kind}: clicking the parent selects it`);
     ok(!document.getElementById("tab-label-input"), `${kind}: first parent click opens no rename editor`);
     ok(!document.documentElement.hasAttribute("zen-renaming-tab"), `${kind}: no rename mode`);
@@ -157,10 +185,22 @@ async function checkOwnerSteps(kind, refreshMRU = false) {
     // Verify the mouse route directly from a newly expanded Glance too.
     const second = await expandClickedLink(parent, kind != "normal", refreshMRU);
     tabs.push(second);
-    EventUtils.synthesizeMouseAtCenter(target, {});
+    clickParent(parent, target, `${kind}: direct parent click`);
     await assertShown(parent, `${kind}: direct click after expanding selects the parent`);
     ok(!document.getElementById("tab-label-input"), `${kind}: direct click opens no editor`);
     ok(!document.documentElement.hasAttribute("zen-renaming-tab"), `${kind}: direct click leaves rename mode off`);
+    if (kind == "essential") {
+      // The exception belongs to the promoted child/parent pair. Clicking the
+      // same Essential from an unrelated page still follows its saved setting.
+      await select(tabs[0]);
+      EventUtils.synthesizeMouseAtCenter(parent, {});
+      const panel = WhimsySidePanel.forWindow(window);
+      await TestUtils.waitForCondition(() => panel.tab == parent && panelOf(parent).hasAttribute("whimsy-popover"),
+        "The Essential still opens as a popover from an unrelated page");
+      is(gBrowser.selectedTab, tabs[0], "Default popover routing leaves the unrelated page selected");
+      ok(!parent.hasAttribute(WhimsySidePanel.OFF_ATTR), "Returning to the parent did not save a popover opt-out");
+      panel.hide({ animate: false });
+    }
   } finally {
     EventUtils.synthesizeKey("VK_CONTROL", { type: "keyup" });
     ctrlTab.close();

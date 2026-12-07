@@ -61,6 +61,12 @@ export const WhimsyGlance = {
     }
     browser.tabContainer._invalidateCachedTabs();
     browser.selectedTab = tab;
+    if (parent.hasAttribute("zen-essential")) {
+      // Return to a full-page Essential from its promoted Glance through the
+      // same selection path as Ctrl+Tab, without changing its popover setting.
+      ChromeUtils.importESModule("resource:///modules/whimsy/WhimsySidePanel.sys.mjs")
+        .WhimsySidePanel.onGlanceExpanded(win, tab, parent);
+    }
     // No TabSelect fires when this was already the selected Glance. A history
     // refresh excludes it while it has zen-glance-tab; waiting for a later
     // TabSelect can then skip the parent on the very first Ctrl+Tab.

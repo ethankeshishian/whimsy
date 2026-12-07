@@ -1,8 +1,93 @@
 # W33 Glance expansion and parent selection
 
-Lane: `lane/w33-glancepin`, based on `9e74f981`. Uncommitted. No import,
-mach, build, browser harness, install, or publish was run.
-Process-command inspection with `ps` was sandbox-denied; no workaround was attempted.
+Lane: `lane/w33-glancepin`, HEAD `754b46f2`. The Essential follow-up below is
+uncommitted. No import, mach, build, browser harness, install, or publish was run
+for this follow-up.
+
+## December 7 follow-up: Essential clicks intercepted by popover routing
+
+**Root cause:** `WhimsySidePanel` captures plain Essential clicks at the window,
+before native tab mousedown selection. Its default-on `routes()` accepts an
+Essential without `whimsy-side-panel-off`; `tileFor()` accepts the unselected
+parent, `onMouseDown()` stops propagation, and `onClick()` toggles its popover.
+The page remains the expanded Glance. Keyboard/programmatic selection bypasses
+this capture path. See `WhimsySidePanel.sys.mjs:211`, `:987`, `:1015`, `:1035`,
+and the capture registrations at `:1295`.
+
+The previous `selectExpandedTab()` correctly cleared the Essential's logical
+selection but did not distinguish returning to that full-page parent from an
+ordinary popover click. Clearing `_selected` cannot repair a capture handler
+which deliberately prevents native selection. This is a product routing
+interaction; the test's Essential tile is the appropriate element.
+
+Evidence:
+
+- Read the entire Essential subtest region in the supplied `test-p1.log`,
+  lines 413–453, plus its failure summary at 902–917. There is no tab-selection
+  exception in that region. The only two unexpected assertions are at the
+  first mouse click (`checkOwnerSteps:153` in that build). Expansion, unique
+  logical selection, no Glance redirection, strip membership, MRU, and all
+  preceding quick/held Ctrl+Tab assertions pass. Pinned and normal parents pass;
+  the file is 135/137. Across seven files, the land was 214 pass / 2 fail.
+  `test-p2.log` is 24/24 and `test-p3.log` is 38/38. The logs do not contain a
+  live DOM/hit-test snapshot, so no wrong-element claim is made.
+- Essential DOM is intentionally separate: `addToEssentials()` removes its
+  workspace id (`ZenPinnedTabManager.mjs:592`), and its tile lives in
+  `.zen-essentials-container` (`ZenSpaceManager.mjs:375`). Its label is hidden
+  (`vertical-tabs.css:1237`), so clicking the tile itself is correct. The
+  ordinary Zen pinned click handler only handles middle-click (`:183`).
+- The existing overlay moves the child, not the Essential: it synchronizes
+  the child's workspace id and places it before the first normal tab in
+  `activeWorkspaceStrip` (`ZenGlanceManager.mjs:1821`, `:1833`). Neither
+  `onBeforeTabSelect` (`ZenSpaceManager.mjs:2607`) nor Essential container
+  switching explains keyboard success followed by this capture interception.
+  New browser assertions check both actual DOM sections and workspace ids.
+- `whimsy/tests/test_glance_expand.mjs:181` executes the real capture handlers
+  with the exact landed helper (verified equal to HEAD after stripping the new
+  handoff). With `parent.selected == false`, a click targeting the actual
+  Essential still stops propagation and invokes popover toggling, leaving the
+  child selected. The fixed case reaches native selection. The harness models
+  native selection and substitutes popover rendering; it is not live DOM proof.
+
+Product changes:
+
+- `WhimsyGlance.sys.mjs:64`: promotion hands the Essential child/parent pair to
+  the existing side-panel manager, synchronously before animation yields.
+- `WhimsySidePanel.sys.mjs:201`, `:1367`: retain that relationship with weak
+  references, without changing session data or the popover opt-out attribute.
+  Glances opened from a floating Essential retain their existing `finishGlance`
+  popover restoration and do not acquire this exception.
+- `WhimsySidePanel.sys.mjs:996`: while that promoted child is selected, a click
+  on its full-page Essential parent follows native selection. Other tiles and
+  clicks from unrelated pages keep the existing popover route. A parent already
+  floating still follows its popover controls. Pinned and normal parents do not
+  enter the handoff. No Zen/engine file or overlay rule needed another change.
+- `browser_whimsy_glance_expand_switch.js:64`: keep all original click, page,
+  Ctrl+Tab, and no-rename expectations. Explicitly enable side panels, log the
+  hit-test/selection/route/DOM state, assert the mouse hits the actual parent,
+  and check the expanded child's section and workspace. After the Essential
+  returns successfully, click it from an unrelated page to verify that its
+  default popover setting still works. No sleeps or extended deadlines.
+
+Validation: all 16 engine-free tests pass, including the landed failure,
+repeated child/parent switching, unrelated-page and floating-parent routing,
+and unchanged pinned/normal selection and MRU. JS syntax, TOML parsing, baseline
+source equality, and whitespace checks pass. Overlay check reports 0 problems /
+0 not applied. Precheck exits 1 only because this engine-less lane lacks imported
+Zen strings, and reports BUILD: faster. Browser rerun remains required; no new
+browser-green claim.
+Computer access was denied because the tool requires approval and the session
+approval policy is never; no workaround or app launch was attempted.
+
+In addition to the earlier consumer list below, the changed side-panel module
+requires the queued `browser_whimsy_side_panels.js`,
+`browser_whimsy_side_panel_any_tab.js`, `browser_whimsy_side_panel_pip.js`,
+`browser_whimsy_side_panel_pip_routes.js`,
+`browser_whimsy_side_panel_pip_resize.js`, and
+`browser_whimsy_side_panel_commands.js`. No consumer browser tests were run in
+this no-mach/no-build follow-up.
+
+## Original HEAD investigation (before the land)
 
 ## Findings and evidence
 
