@@ -1,6 +1,15 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1807",
+      "date": "2026-12-07",
+      "title": "Lighter tabs and quicker new windows",
+      "improved": [
+        "Cookie banner blocking uses less memory in each tab. Its full rules load only on pages that may show a consent popup, and its checks stop a minute after the page loads.",
+        "New windows paint sooner. Whimsy's feature strings and Library sections load after the window appears."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1795",
       "date": "2026-12-06",
       "title": "One extensions panel at a time",
