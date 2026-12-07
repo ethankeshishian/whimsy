@@ -869,6 +869,30 @@ supplied test-run.log.
 - Validation: py_compile and both --help commands; offline unittest regressions; replay of all 17 saved idle samples; comparison CLI against saved Whimsy/Firefox JSON with the handoff baseline; syntax parsing of six embedded JS snippets; git diff --check. No mach/build/verify, browser launch, import, commit or publish. Browser runtime validation remains with the owner.
 
 
+## 2026-12-07 — W33 newwin static audit (uncommitted; runtime checks unavailable)
+
+- Traced first-paint window lifecycle, Zen before-show restore, preloads,
+  DOMContentLoaded/load handlers, and all 177 Whimsy dispatcher steps.
+  Full audit, ranked candidates, proposed Zen-only HOTFIXes, feature gates,
+  consumer tests, and limitations: docs/whimsy/NEW-WINDOW-AUDIT.md.
+- Found the unconditional 426 KB Whimsy Fluent resource on the initial
+  synchronous layout-blocking localization path. Kept the existing Feedback
+  label in whimsy-startup.ftl and add the full bundle at Whimsy's existing
+  post-paint hook before any feature UI. Changed overlay hook/HOTFIX and
+  applied overlay.py; no Zen original hand edits or Zen performance changes.
+- Deferred Library section modules to the existing idle tier. All relevant
+  features off leaves only temporary pref observers; live enable loads once,
+  unload removes watchers, and section add/remove stays live.
+- Extended only browser_whimsy_lazy_init.js: bootstrap/full localization
+  timing, idle Library UI, disabled no-load, live enable once, and disable.
+- JS syntax, TOML, whitespace, 10-assertion Library VM harness, overlay
+  migration/idempotence fixtures, and resource no-duplicate check pass.
+  Overlay apply: 0 problems / 0 not applied. Precheck's remaining issue is
+  absent imported Zen strings (this worktree has no engine).
+- No mach, import, build, browser tests, benchmark, commit, or wait loop.
+  /tmp/w13/w24run.sh and /tmp/w13/mt.sh are absent; all consumer tests remain
+  unrun. Shared engine was read only for lifecycle/native API evidence.
+  No measured speedup or green lane claimed.
 ## 2026-12-07 — W33 local C/C++ PGO and ThinLTO
 
 - Added an idempotent, replaceable mozconfig block through `whimsy/overlay.py`: generation takes priority; otherwise a saved `~/.whimsy-pgo/merged.profdata` enables C/C++ thin LTO and PGO with an optional jarlog; no profile or `WHIMSY_NO_OPT=1` retains ordinary lane mode. Both optimized modes tune the aarch64 Mac for Apple M1, cap make/Cargo at two jobs, force ld64.lld with two threads and one ThinLTO backend, and override Gecko's separate release Rust `-Clto` with trailing `CARGO_RUSTCFLAGS=-Clto=off`. Added make exports as well as shell exports because Gecko only carries mk_add_options exports into `.mozconfig.mk`. No cross-language optimization. Guarded Zen's later x86_64 release LTO override through the overlay too. The two configs files changed only by `overlay.py apply`.

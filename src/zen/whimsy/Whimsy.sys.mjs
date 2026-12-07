@@ -467,6 +467,9 @@ const INIT_TIERS = {
   "app-icon": "idle",
   "ai-draft-reply": { when: "idle", triggers: COMMAND_BAR },
   "github-reviews": "idle",
+  // The Library's section classes are not part of the initial browser UI.
+  // Registry use (including an early Library command) flushes idle steps.
+  "library-sections": "idle",
   "update-channel": "idle",
   updates: "idle",
   "menu-bar-extra": "idle",
@@ -927,6 +930,11 @@ export const Whimsy = {
     // piece (undo, archive, private tabs, live folders, split restore)
     // stays above. Deferred parts run in their original order. W32 perf:
     // which parts wait is INIT_TIERS above.
+    // Zen calls us after browser-delayed-startup-finished, which follows
+    // the first MozAfterPaint. Keep the large feature bundle out of the
+    // initial layout-blocking translation, but add it before any feature
+    // can format a message (including synchronous command labels).
+    run("strings", () => win.document.l10n.addResourceIds(["browser/whimsy.ftl"]));
     run("stylesheet", () => {
       win.windowUtils.loadSheetUsingURIString(SURFACE_SHEET, win.windowUtils.AUTHOR_SHEET);
       win.windowUtils.loadSheetUsingURIString(BROWSER_SHEET, win.windowUtils.AUTHOR_SHEET);
