@@ -196,6 +196,9 @@ class SidePanel {
     this.lastPage = null;
     // Essentials this module made undiscardable, so only those are let go.
     this.keptAlive = new WeakSet();
+    // A promoted Glance can return to the Essential it left as a full page.
+    // Neither tab's lifetime nor the Essential's saved routing changes.
+    this.expandedGlanceParents = new WeakMap();
     this.pressed = null;
   }
 
@@ -990,6 +993,12 @@ class SidePanel {
     if (!tab || !this.routes(tab)) {
       return null;
     }
+    if (this.tab != tab &&
+        this.expandedGlanceParents.get(this.win.gBrowser.selectedTab)?.deref() == tab) {
+      // A click back from this expanded Glance means selecting its parent,
+      // just as keyboard selection does. Other tiles still open as popovers.
+      return null;
+    }
     if (target.closest(".tab-close-button, .tab-reset-button, .tab-reset-pin-button, .tab-icon-overlay, .tab-audio-button")) {
       return null;
     }
@@ -1353,6 +1362,16 @@ export const WhimsySidePanel = {
       managers.set(win, panel);
     }
     return panel;
+  },
+
+  onGlanceExpanded(win, tab, parent) {
+    const panel = managers.get(win);
+    // A Glance opened from a floating Essential already restores that popover
+    // in finishGlance; it has no full-page parent to return to.
+    if (panel && parent.hasAttribute("zen-essential") &&
+        panel.glanceSession?.tab != parent) {
+      panel.expandedGlanceParents.set(tab, new WeakRef(parent));
+    }
   },
 
   // For a page key Whimsy runs on keydown itself (WhimsyPage's ⇧⌘1):
