@@ -167,6 +167,8 @@ add_task(async function test_window_blur_and_refocus() {
   await BrowserTestUtils.withNewTab(PAGE, async browser => {
     await focusField(browser, "email");
     await TestUtils.waitForCondition(() => hasButton(browser), "The email field has its button");
+    // Zen's window sync mirrors the new window's tab into this one.
+    const tabsBefore = new Set(gBrowser.tabs);
     const otherWindow = await BrowserTestUtils.openNewBrowserWindow();
     try {
       await SimpleTest.promiseFocus(otherWindow);
@@ -196,6 +198,9 @@ add_task(async function test_window_blur_and_refocus() {
     } finally {
       await BrowserTestUtils.closeWindow(otherWindow);
       await SimpleTest.promiseFocus(window);
+      for (const tab of gBrowser.tabs.filter(t => !tabsBefore.has(t))) {
+        BrowserTestUtils.removeTab(tab);
+      }
     }
   });
 });
