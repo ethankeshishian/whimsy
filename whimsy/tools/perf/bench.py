@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from urllib.parse import parse_qs, urlsplit
 import uuid
 import zlib
@@ -70,7 +71,9 @@ ROWS = [
     ("memory_mb_20", "Memory, 20 tabs: footprint (MB)"),
     ("memory_mb_back_to_1", "Memory, back to 1 tab: footprint (MB)"),
     ("rss_mb_1", "Memory, 1 tab: RSS sum (MB)"),
+    ("rss_mb_10", "Memory, 10 tabs: RSS sum (MB)"),
     ("rss_mb_20", "Memory, 20 tabs: RSS sum (MB)"),
+    ("rss_mb_back_to_1", "Memory, back to 1 tab: RSS sum (MB)"),
     ("processes_20", "Processes at 20 tabs"),
     ("cold_launch_ms", "Cold launch, process start to first paint (ms)"),
     ("session_restored_ms", "Launch, spawn to session restored (ms)"),
@@ -212,7 +215,11 @@ function report(data) {
 }
 new PerformanceObserver((list, observer) => {
   const fcp = list.getEntries().find(e => e.name === 'first-contentful-paint');
-  if (fcp) { report({fcp_epoch_ms:performance.timeOrigin + fcp.startTime}); observer.disconnect(); }
+  if (fcp) {
+    report({fcp_start_ms:fcp.startTime, time_origin_ms:performance.timeOrigin,
+            content_clock_ms:performance.timeOrigin + performance.now()});
+    observer.disconnect();
+  }
 }).observe({type:'paint', buffered:true});
 addEventListener('load', () => report({loaded:true}), {once:true});
 </script>
@@ -234,10 +241,11 @@ section{padding:12px}img{width:640px;height:320px}a{color:#184fa0}</style>
     def wait(self, token, timeout=60):
         with self.condition:
             ok = self.condition.wait_for(lambda: self.records[token].get("loaded")
-                                          and "fcp_epoch_ms" in self.records[token], timeout)
+                                          and "fcp_start_ms" in self.records[token], timeout)
             record = self.records.pop(token)
-        if not ok:
+        if not ok and not record.get("loaded"):
             raise TimeoutError(f"page did not report load and FCP within {timeout}s: {record}")
+        record["paint_timeout"] = not ok
         return record
 
     def __exit__(self, *_):
@@ -246,11 +254,135 @@ section{padding:12px}img{width:640px;height:320px}a{color:#184fa0}</style>
         self.thread.join(timeout=2)
 
 
+# The content clock is navigation-relative; ChromeUtils.now() is process-relative.
+# A request/reply bracket aligns them without assuming process wall-clock origins
+# agree. HTTP report receipt time is never used as the FCP timestamp.
+OPEN_PAGE = r"""
+const [url, token] = arguments;
+const principal = Services.scriptSecurityManager.getSystemPrincipal();
+const start = ChromeUtils.now();
+const startEpoch = win.performance.timeOrigin + win.performance.now();
+const tab = gb.addTab(url, {triggeringPrincipal: principal});
+win.__whimsyPerf.tabs.push(tab);
+gb.selectedTab = tab;
+const mm = tab.linkedBrowser.messageManager;
+const name = 'WhimsyPerf:' + token;
+const state = {tab, mm, name, start, startEpoch, firstPaint: null};
+(win.__whimsyPerf.pages ??= {})[token] = state;
+state.listener = message => {
+  if (message.data.kind === 'paint' && state.firstPaint === null)
+    state.firstPaint = ChromeUtils.now();
+  if (message.data.kind === 'clock') state.clockReply?.(message.data);
+};
+mm.addMessageListener(name, state.listener);
+const frame = function(name, url) {
+  let painted = false;
+  function paint(event) {
+    if (painted || content.location.href !== url || event.target !== content) return;
+    painted = true;
+    sendAsyncMessage(name, {kind:'paint'});
+    removeEventListener('MozAfterPaint', paint, true);
+  }
+  function clock(message) {
+    if (content.location.href !== url) return;
+    const origin = content.performance.timeOrigin;
+    const now = content.performance.now();
+    sendAsyncMessage(name, {kind:'clock', sequence:message.data.sequence, time_origin_ms:origin,
+                           content_clock_ms:origin + now, content_now_ms:now});
+  }
+  function stop() {
+    removeEventListener('MozAfterPaint', paint, true);
+    removeMessageListener(name + ':clock', clock);
+    removeMessageListener(name + ':stop', stop);
+  }
+  addEventListener('MozAfterPaint', paint, true);
+  addMessageListener(name + ':clock', clock);
+  addMessageListener(name + ':stop', stop);
+};
+state.frameURL = 'data:application/javascript,' + encodeURIComponent(
+  '(' + frame.toString() + ')(' + JSON.stringify(name) + ',' + JSON.stringify(url) + ')');
+mm.loadFrameScript(state.frameURL, true);
+return true;
+"""
+
+PAGE_CLOCK = r"""
+const state = win.__whimsyPerf.pages[arguments[0]];
+const clocks = [];
+for (let i = 0; i < 3; i++) {
+  const sequence = i;
+  const reading = await new Promise(resolve => {
+    const timer = win.setTimeout(() => { state.clockReply = null; resolve(null); }, 2000);
+    state.clockReply = data => {
+      if (data.sequence !== sequence) return;
+      const end = ChromeUtils.now();
+      win.clearTimeout(timer); state.clockReply = null;
+      resolve({...data, parent_before_ms:begin, parent_after_ms:end});
+    };
+    const begin = ChromeUtils.now();
+    state.mm.sendAsyncMessage(state.name + ':clock', {sequence});
+  });
+  if (reading) clocks.push(reading);
+}
+return {parent_open_ms:state.start, parent_open_epoch_ms:state.startEpoch,
+        parent_observed_ms:ChromeUtils.now(), clocks,
+        parent_first_paint_ms:state.firstPaint};
+"""
+
+FINISH_PAGE = r"""
+const [token, remove] = arguments;
+const state = win.__whimsyPerf.pages[token];
+try {
+  state.mm.sendAsyncMessage(state.name + ':stop');
+  state.mm.removeMessageListener(state.name, state.listener);
+  state.mm.removeDelayedFrameScript(state.frameURL);
+} finally {
+  delete win.__whimsyPerf.pages[token];
+  if (remove) {
+    gb.removeTab(state.tab, {animate:false, skipPermitUnload:true});
+    win.__whimsyPerf.tabs = win.__whimsyPerf.tabs.filter(t => t.isConnected);
+  }
+}
+return true;
+"""
+
+
+def fcp_measurement(report, timing):
+    """Map the content navigation origin into the parent's monotonic clock."""
+    reason = "content clock unavailable or no FCP entry"
+    clocks = timing["clocks"]
+    if clocks and "fcp_start_ms" in report:
+        clock = min(clocks, key=lambda c: c["parent_after_ms"] - c["parent_before_ms"])
+        rtt = clock["parent_after_ms"] - clock["parent_before_ms"]
+        midpoint = (clock["parent_before_ms"] + clock["parent_after_ms"]) / 2
+        # The subtraction cancels the content's epoch offset (including any
+        # cross-process skew), leaving navigation age at the clock exchange.
+        navigation = midpoint - (clock["content_clock_ms"] - clock["time_origin_ms"])
+        delay = navigation - timing["parent_open_ms"]
+        elapsed = delay + report["fcp_start_ms"]
+        same_origin = abs(clock["time_origin_ms"] - report["time_origin_ms"]) <= 1
+        if (same_origin and 0 <= rtt <= 10 and delay >= 0
+                and math.isfinite(elapsed) and 0 < elapsed
+                <= timing["parent_observed_ms"] - timing["parent_open_ms"] + rtt / 2):
+            return {"ms": elapsed, "method": "content_fcp_parent_monotonic_alignment",
+                    "open_to_navigation_ms": delay, "fcp_start_ms": report["fcp_start_ms"],
+                    "clock_round_trip_ms": rtt, "clock_uncertainty_ms": rtt / 2}
+        reason = f"clock alignment rejected: round trip={rtt}, navigation delay={delay}, same origin={same_origin}"
+    paint = timing.get("parent_first_paint_ms")
+    if paint is not None:
+        elapsed = paint - timing["parent_open_ms"]
+        if math.isfinite(elapsed) and elapsed > 0:
+            return {"ms": elapsed, "method": "parent_content_moz_after_paint_receipt",
+                    "reason": reason}
+    raise RuntimeError(f"FCP unavailable and no browser-specific MozAfterPaint: {reason}")
+
+
 class Browser:
     def __init__(self, binary, prefs):
         self.binary, self.prefs = binary, prefs
         self.process = self.client = None
         self.profile = None
+        self.cleanup_errors = []
+        self.page_samples = []
 
     def __enter__(self):
         self.profile = Path(tempfile.mkdtemp(prefix="whimsy-perf-"))
@@ -269,6 +401,7 @@ class Browser:
                     [str(self.binary), "-no-remote", "--new-instance", "-profile", str(self.profile), "-marionette"],
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                     env={**os.environ, "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"})
+            self.initial_tree = process_tree(self.process.pid)
             deadline = time.monotonic() + 90
             last_error = None
             while time.monotonic() < deadline:
@@ -336,18 +469,34 @@ return true;
         return result
 
     def open_page(self, pages, index):
-        url, token = pages.target(index)
-        start = self.js("""
-const start = win.performance.timeOrigin + win.performance.now();
-const tab = gb.addTab(arguments[0], {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
-win.__whimsyPerf.tabs.push(tab); gb.selectedTab = tab;
-return start;
-""", [url])
-        report = pages.wait(token)
-        elapsed = report["fcp_epoch_ms"] - start
-        if not math.isfinite(elapsed) or elapsed <= 0:
-            raise RuntimeError(f"invalid cross-process FCP interval: {elapsed}")
-        return elapsed
+        attempts = []
+        sample = {"attempts": attempts}
+        self.page_samples.append(sample)
+        for attempt in range(2):
+            url, token = pages.target(index)
+            self.js(OPEN_PAGE, [url, token])
+            retry = False
+            try:
+                report = pages.wait(token)
+                timing = self.async_js(PAGE_CLOCK, [token], timeout=15000)
+                detail = {"report": report, **timing}
+                attempts.append(detail)
+                retry = report["paint_timeout"] and attempt == 0
+                if retry:
+                    detail["retry_reason"] = "loaded page did not report FCP within 60s"
+                    continue
+                sample.update(fcp_measurement(report, timing))
+                return sample
+            finally:
+                # A retried tab must not change the requested memory/idle tab count.
+                try:
+                    self.js(FINISH_PAGE, [token, retry])
+                except Exception as error:
+                    message = f"page observer cleanup: {type(error).__name__}: {error}"
+                    self.cleanup_errors.append(message)
+                    print("Teardown: " + message, file=sys.stderr)
+                    if retry:
+                        raise  # Cannot safely retry if the previous tab stayed open.
 
     def keep_tabs(self, count):
         self.js("""
@@ -360,119 +509,236 @@ return true;
 """, [count])
 
     def __exit__(self, *_):
-        try:
-            if self.client:
-                self.client.close()
-            if self.process:
-                # Even if the parent has exited, helpers may still belong to this group.
-                try:
-                    os.killpg(self.process.pid, signal.SIGTERM)
-                    deadline = time.monotonic() + 2
-                    while time.monotonic() < deadline:
-                        self.process.poll()
-                        try:
-                            os.killpg(self.process.pid, 0)
-                        except ProcessLookupError:
-                            break
-                        time.sleep(0.05)
-                    else:
-                        os.killpg(self.process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                finally:
-                    self.process.wait(timeout=10)
-        finally:
-            if self.profile:
-                shutil.rmtree(self.profile)
+        def cleanup(action, callback):
+            try:
+                callback()
+            except Exception as error:
+                message = f"{action}: {type(error).__name__}: {error}"
+                self.cleanup_errors.append(message)
+                print("Teardown: " + message, file=sys.stderr)
+
+        if self.client:
+            cleanup("close Marionette socket", self.client.close)
+        if self.process:
+            cleanup("terminate owned process tree", lambda: terminate_tree(
+                self.process, getattr(self, "initial_tree", {})))
+        if self.profile:
+            cleanup("remove temporary profile", lambda: shutil.rmtree(self.profile))
 
 
-def process_tree(root):
+def process_tree(root, missing_ok=False):
     rows = {}
-    for line in command(["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss=,time="]).splitlines():
-        fields = line.split()
-        if len(fields) == 5:
+    # -A includes helpers with a different process group; walk ppid recursively.
+    for line in command(["/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,rss=,time=,lstart="]).splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6:
             pid, parent, group, rss = map(int, fields[:4])
             days, separator, clock = fields[4].partition("-")
             pieces = (clock if separator else days).split(":")
             cpu = (int(days) * 86400 if separator else 0) + sum(
                 float(p) * 60**i for i, p in enumerate(reversed(pieces)))
-            rows[pid] = {"ppid": parent, "pgid": group, "rss_kb": rss, "cpu_s": cpu}
+            rows[pid] = {"ppid": parent, "pgid": group, "rss_kb": rss, "cpu_s": cpu,
+                         "started": fields[5]}
     owned = {pid for pid, row in rows.items() if pid == root or row["pgid"] == root}
     while True:
         more = {pid for pid, row in rows.items() if row["ppid"] in owned}
         if more <= owned:
             break
         owned |= more
-    if not owned:
+    if not owned and not missing_ok:
         raise RuntimeError("benchmark process tree disappeared")
     return {pid: rows[pid] for pid in sorted(owned)}
+
+
+def terminate_tree(process, initial):
+    """Signal individual owned PIDs, rechecking identity before each signal."""
+    errors = []
+    try:
+        tree = process_tree(process.pid, missing_ok=True)
+    except Exception as error:
+        tree = initial
+        errors.append(f"process snapshot: {error}")
+    if process.pid in tree and process.pid in initial:
+        if tree[process.pid]["started"] != initial[process.pid]["started"]:
+            raise RuntimeError("refusing teardown: launched PID was reused")
+
+    def same_process(pid, row):
+        result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="],
+                                capture_output=True, text=True, timeout=5)
+        return result.returncode == 0 and result.stdout.strip() == row["started"]
+
+    def send(pid, row, sig):
+        if pid <= 1 or pid == os.getpid():
+            return
+        try:
+            if not same_process(pid, row):
+                return
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError as error:
+            try:
+                alive = same_process(pid, row)
+            except Exception:
+                alive = True
+            if alive:
+                errors.append(f"PID {pid} signal {sig}: {error}")
+        except Exception as error:
+            errors.append(f"PID {pid} signal {sig}: {error}")
+
+    # Retain the snapshot so reparented helpers are still ours after TERM.
+    for pid, row in sorted(tree.items(), key=lambda item: item[0] == process.pid):
+        send(pid, row, signal.SIGTERM)
+    if process.pid not in tree:
+        # Popen checks/reaps its own child before signaling, so this remains safe
+        # even if ps was unavailable during startup or the child already exited.
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+        except PermissionError as error:
+            if process.poll() is None:
+                errors.append(f"terminate launched child: {error}")
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    for pid, row in tree.items():
+        send(pid, row, signal.SIGKILL)
+    if process.pid not in tree:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        except PermissionError as error:
+            if process.poll() is None:
+                errors.append(f"kill launched child: {error}")
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired as error:
+        errors.append(str(error))
+    if errors:
+        raise RuntimeError("; ".join(errors))
+
+
+def parse_footprints(raw, pids):
+    """Read current per-process ledgers, never peak or shared-memory TOTAL."""
+    pids = set(pids)
+    sections = {}
+    current = next(iter(pids)) if len(pids) == 1 else None
+    for line in raw.splitlines():
+        header = re.match(r"^.*\[(\d+)\]:", line)
+        if header:
+            current = int(header[1])
+        value = re.fullmatch(r"\s*phys_footprint\s*[:=]?\s+([\d,]+(?:\.\d+)?)\s*([KMGT]?i?B)?\s*",
+                             line, re.IGNORECASE)
+        if value and current in pids:
+            unit = (value[2] or "B").upper().replace("I", "")
+            amount = float(value[1].replace(",", "")) * 1024 ** ("B", "KB", "MB", "GB", "TB").index(unit)
+            if current in sections or not math.isfinite(amount):
+                raise ValueError(f"invalid/duplicate phys_footprint for PID {current}")
+            sections[current] = round(amount)
+    if sections.keys() != pids:
+        raise ValueError(f"missing phys_footprint ledger for PID(s) {sorted(pids - sections.keys())}")
+    return sections
 
 
 def memory(root):
     tree = process_tree(root)
     rss = sum(p["rss_kb"] for p in tree.values()) / 1024
-    result = {"pids": list(tree), "rss_mb": rss, "processes": len(tree)}
-    try:
-        # Per-PID queries avoid accidentally using footprint's deduplicated shared-memory TOTAL.
-        footprints = []
+    result = {"pids": list(tree), "rss_mb": rss, "processes": len(tree), "process_tree": tree,
+              "memory_mb": None, "method": "phys_footprint_error", "footprint_queries": []}
+
+    def query(pids):
+        args = ["/usr/bin/footprint", "-f", "bytes", "--noCategories"]
+        for pid in pids:
+            args += ["-p", str(pid)]
+        query_record = {"command": args}
+        result["footprint_queries"].append(query_record)
+        try:
+            query_record["raw"] = command(args)
+            return parse_footprints(query_record["raw"], pids)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+            query_record["error"] = f"{type(error).__name__}: {error}"
+            return None
+
+    # footprint's help permits repeated -p. Older variants may not emit separate
+    # ledgers in a batch, so retry individually if the output cannot be mapped.
+    footprints = query(list(tree))
+    if footprints is None and len(tree) > 1:
+        footprints = {}
         for pid in tree:
-            raw = command(["/usr/bin/footprint", "-p", str(pid), "-f", "bytes", "--noCategories"])
-            values = re.findall(r"(?m)^\s*phys_footprint\s*[:=]?\s+([\d,]+)\s*$", raw)
-            if len(values) != 1:
-                raise ValueError(f"expected one phys_footprint ledger value for PID {pid}")
-            footprints.append(int(values[0].replace(",", "")))
-        result.update(memory_mb=sum(footprints) / 2**20, method="phys_footprint_sum",
-                      per_pid_footprint_bytes=dict(zip(tree, footprints)))
-    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
-        result.update(memory_mb=rss, method="rss_sum_fallback", reason=str(error))
+            value = query([pid])
+            if value is not None:
+                footprints.update(value)
+    result["per_pid_footprint_bytes"] = footprints or {}
+    if footprints is not None and footprints.keys() == tree.keys():
+        result.update(memory_mb=sum(footprints.values()) / 2**20, method="phys_footprint_sum")
+    else:
+        result["error"] = "physical footprint unavailable: " + "; ".join(
+            q["error"] for q in result["footprint_queries"] if "error" in q)
     return result
+
+
+def parse_top_samples(raw):
+    samples = []
+    for line in raw.splitlines():
+        if re.match(r"^\s*PID\s+%?CPU\s+IDLEW\b", line):
+            samples.append({})
+        elif samples:
+            match = re.fullmatch(r"\s*(\d+)\s+([\d.]+)%?\s+(\d+)[+\-]?\s*", line)
+            if match:
+                pid, cpu, wakeups = match.groups()
+                samples[-1][int(pid)] = {"cpu_pct": float(cpu), "idlew": int(wakeups)}
+    return samples
 
 
 def idle(root):
     before = process_tree(root)
     started = time.monotonic()
+    # Sample all PIDs so newly spawned GPU/content descendants can be identified
+    # by the second ps snapshot, without a stale top -pid filter or row limit.
     args = ["/usr/bin/top", "-l", "2", "-s", "60", "-c", "d", "-ncols", "512",
-            "-n", str(len(before)), "-stats", "pid,cpu,idlew"]
-    for pid in before:
-        args += ["-pid", str(pid)]
+            "-n", "100000", "-stats", "pid,cpu,idlew"]
     reason = None
     raw = ""
+    samples = []
+    after = None
     try:
         raw = command(args, timeout=85)
-        samples = []
-        for line in raw.splitlines():
-            if re.match(r"^\s*PID\s+%?CPU\s+IDLEW\b", line):
-                samples.append({})
-            elif samples:
-                match = re.match(r"^\s*(\d+)\s+([\d.]+)\s+(\d+)[+\-]?\s*$", line)
-                if match:
-                    pid, cpu, wakeups = match.groups()
-                    if int(pid) in before:
-                        samples[-1][int(pid)] = (float(cpu), int(wakeups))
+        samples = parse_top_samples(raw)
         if len(samples) != 2 or not samples[-1]:
             raise ValueError("top did not return two PID/CPU/IDLEW samples")
-        if set(samples[-1]) != set(before):
-            raise ValueError("process tree changed during top sample")
         elapsed = time.monotonic() - started
         after = process_tree(root)
-        if set(after) != set(before):
+        per_pid = {pid: values for pid, values in samples[1].items() if pid in before or pid in after}
+        if not after.keys() <= per_pid.keys():
+            raise ValueError("top second sample is missing owned processes")
+        if (set(after) != set(before)
+                or any(after[p]["started"] != before[p]["started"] for p in before)):
             raise ValueError("process tree changed during top sample")
-        return {"idle_cpu_pct": sum(v[0] for v in samples[-1].values()),
-                "idle_wakeups_per_s": sum(v[1] for v in samples[-1].values()) / 60,
+        # man top: -c d already counts events since the previous sample.
+        # Do not difference IDLEW again, and divide the interval count just once.
+        return {"idle_cpu_pct": sum(v["cpu_pct"] for v in per_pid.values()),
+                "idle_wakeups_per_s": sum(v["idlew"] for v in per_pid.values()) / 60,
+                "per_pid": per_pid, "process_tree_before": before, "process_tree_after": after,
                 "method": "top_second_delta_sample", "sample_seconds": 60,
                 "wall_seconds": elapsed, "pids": list(before), "command": args,
                 "raw_top": raw}
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
         reason = str(error)
     time.sleep(max(0, 60 - (time.monotonic() - started)))
-    after = process_tree(root)
+    after = after if after is not None else process_tree(root)
     elapsed = time.monotonic() - started
-    common = before.keys() & after.keys()
+    common = {p for p in before.keys() & after.keys() if before[p]["started"] == after[p]["started"]}
     cpu_seconds = sum(max(0, after[p]["cpu_s"] - before[p]["cpu_s"]) for p in common)
     return {"idle_cpu_pct": cpu_seconds / elapsed * 100, "idle_wakeups_per_s": None,
             "method": "ps_cpu_time_delta_wakeups_unavailable", "reason": reason,
             "sample_seconds": elapsed, "pids_before": list(before), "pids_after": list(after),
-            "process_churn": set(before) != set(after), "raw_top": raw}
+            "process_churn": set(before) != set(after) or len(common) != len(before),
+            "process_tree_before": before, "process_tree_after": after,
+            "per_pid": {p: v for p, v in (samples[-1] if samples else {}).items() if p in before or p in after},
+            "command": args, "raw_top": raw}
 
 
 TAB_SWITCH = r"""
@@ -574,7 +840,12 @@ return Number.isFinite(score) && score > 0 ? {score, text} : null;
             time.sleep(5)
         raise TimeoutError("Speedometer did not finish within 15 minutes (network required)")
     finally:
-        client.set_context("chrome")
+        try:
+            client.set_context("chrome")
+        except Exception as error:
+            message = f"restore chrome context: {type(error).__name__}: {error}"
+            browser.cleanup_errors.append(message)
+            print("Teardown: " + message, file=sys.stderr)
 
 
 def run(browser, pages, selected, record):
@@ -591,7 +862,7 @@ def run(browser, pages, selected, record):
         browser.keep_tabs(1)
     if "new_tab_fcp_ms" in selected:
         samples = [browser.open_page(pages, i + 1) for i in range(5)]
-        values["new_tab_fcp_ms"] = statistics.median(samples)
+        values["new_tab_fcp_ms"] = statistics.median(s["ms"] for s in samples)
         details["new_tab_fcp_ms"] = samples
         browser.keep_tabs(1)
     if "tab_switch_ms" in selected:
@@ -628,6 +899,10 @@ def run(browser, pages, selected, record):
                 values[f"rss_mb_{label}"] = sample["rss_mb"]
                 if label == "20":
                     values["processes_20"] = sample["processes"]
+                if "error" in sample:
+                    error = f"memory_{label}: {sample['error']}"
+                    record.setdefault("errors", []).append(error)
+                    print(error, file=sys.stderr, flush=True)
             if idle_requested and label in ("1", "20"):
                 time.sleep(30)
                 sample = idle(browser.process.pid)
@@ -645,36 +920,26 @@ def summarize(records):
     for key, _ in ROWS:
         eligible = [r for r in records if isinstance(r["values"].get(key), (int, float))]
         method = None
-        fallback_count = 0
         if key.startswith("memory_mb_"):
             label = key.removeprefix("memory_mb_")
-            footprints = [r for r in eligible if r["details"][f"memory_{label}"]["method"] == "phys_footprint_sum"]
-            fallback_count = len(eligible) - len(footprints)
-            if footprints:
-                eligible, method = footprints, "phys_footprint_sum"
-            else:
-                method = "rss_sum_fallback"
+            eligible = [r for r in eligible if r["details"][f"memory_{label}"]["method"] == "phys_footprint_sum"]
+            method = "phys_footprint_sum"
         values = [r["values"][key] for r in eligible]
         if values:
             summary[key] = {"median": statistics.median(values), "min": min(values),
                             "max": max(values), "n": len(values)}
             if method:
-                summary[key].update(method=method, rss_fallback_runs=fallback_count)
+                summary[key].update(method=method)
     return summary
 
 
 def print_table(data):
-    print("\n| Metric | " + data["app_name"] + " |\n|---|---|")
+    print("\n| Metric | " + data.get("label", data["app_name"]).replace("|", "\\|") + " |\n|---|---|")
     for key, name in ROWS:
         summary = data["summary"].get(key)
         text = "—"
         if summary:
             text = f"{summary['median']:.1f} [{summary['min']:.1f}–{summary['max']:.1f}]"
-            if key.startswith("memory_mb_"):
-                if summary["method"] == "rss_sum_fallback":
-                    text = "RSS fallback: " + text
-                elif summary["rss_fallback_runs"]:
-                    text += f" (footprint n={summary['n']}; {summary['rss_fallback_runs']} RSS fallbacks excluded)"
         print(f"| {name} | {text} |")
     print(f"\nCompleted runs: {sum(r['status'] == 'ok' for r in data['runs'])}/{data['requested_runs']}. "
           "Ranges summarize per-run values; see JSON for sample counts, methods, and errors.")
@@ -685,6 +950,7 @@ def main():
         epilog="Metrics: " + ", ".join(METRICS) + "\nDefault: all except speedometer. Speedometer requires network access.")
     parser.add_argument("--app", type=Path, default=Path("/Applications/Whimsy.app"), help="app bundle (default: /Applications/Whimsy.app); also Zen/Firefox")
     parser.add_argument("--runs", type=int, default=5, help="fresh-profile runs (default: 5)")
+    parser.add_argument("--label", metavar="NAME", help="name for this app/configuration in tables and comparisons")
     parser.add_argument("--only", help="comma-separated metric names (default: all except speedometer)")
     parser.add_argument("--prefs", type=extra_prefs, default={}, metavar="K=V,...", help="extra user.js prefs; JSON booleans/integers or strings")
     parser.add_argument("--features-off", action="store_true", help="set every whimsy.feature.* in repo prefs/whimsy/*.yaml to false")
@@ -705,17 +971,18 @@ def main():
         parser.error("this benchmark kit targets macOS")
     prefs = feature_prefs() if options.features_off else {}
     prefs.update(options.prefs)  # Explicit overrides win over --features-off.
-    data = {"schema_version": 1, "created_utc": datetime.now(timezone.utc).isoformat(),
+    data = {"schema_version": 2, "created_utc": datetime.now(timezone.utc).isoformat(),
             "baseline": "2026-11-26", "app": str(app), "binary": str(binary),
             "app_name": app.stem + (" (features off)" if options.features_off else ""),
+            "label": options.label or app.stem + (" (features off)" if options.features_off else ""),
             "machine": {"platform": platform.platform(), "machine": platform.machine()},
             "metrics": sorted(selected), "requested_runs": options.runs, "prefs": {**QUIET_PREFS, **prefs},
             "methods": {"host": "perf.example.com mapped to loopback via network.dns.localDomains",
                         "launch": "startup firstPaint/sessionRestored minus process; literal spawn interval also retained",
-                        "fcp": "parent performance.timeOrigin+now at addTab/select to page PerformanceObserver FCP epoch; 5 samples/run",
+                        "fcp": "content FCP startTime + open-to-navigation delay calibrated to parent ChromeUtils.now; <=10ms clock round trip; browser-specific MozAfterPaint receipt fallback; retry loaded/no-FCP once; 5 samples/run",
                         "tab_switch": "2 loaded tabs, 10 switches, first MozAfterPaint with target layers shown; TabSwitchDone diagnostic only",
                         "window": "OpenBrowserWindow to domwindowopened window first MozAfterPaint; 3 samples/run",
-                        "memory": "10s settle, heap-minimize memory-pressure notification, 2s drain; sum footprint phys_footprint bytes / 2^20; RSS fallback explicitly labeled",
+                        "memory": "10s settle, heap-minimize memory-pressure notification, 2s drain; sum current per-PID phys_footprint / 2^20; errors recorded; RSS separate",
                         "idle": "30s settle then top -l 2 -s 60 -c d PID/CPU/IDLEW for owned tree; second CPU sum, IDLEW sum / 60; ps CPU-time fallback has no wakeup estimate",
                         "speedometer": "network required; public Speedometer3.1 startAutomatically; poll #summary.valid #result-number up to 15min"},
             "runs": [], "summary": {}}
@@ -740,14 +1007,19 @@ def main():
                 try:
                     with Browser(binary, prefs) as browser:
                         record["details"]["pid"] = browser.process.pid
+                        record["details"]["pages"] = browser.page_samples
+                        record["details"]["cleanup_errors"] = browser.cleanup_errors
                         record["details"]["marionette_port"] = browser.js('return Services.prefs.getIntPref("marionette.port");')
                         run(browser, pages, selected, record)
-                    record["status"] = "ok"
+                    record["status"] = "error" if record.get("errors") else "ok"
+                    if record.get("errors"):
+                        exit_code = 1
                 except KeyboardInterrupt:
                     record.update(status="interrupted", error="KeyboardInterrupt")
                     raise
                 except Exception as error:
-                    record.update(status="error", error=f"{type(error).__name__}: {error}")
+                    record.update(status="error", error=f"{type(error).__name__}: {error}",
+                                  traceback=traceback.format_exc())
                     print(record["error"], file=sys.stderr)
                     exit_code = 1
                 finally:

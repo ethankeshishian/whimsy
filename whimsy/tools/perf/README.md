@@ -5,7 +5,10 @@ Python 3.10+ standard library only, for macOS. Uses the system `ps`, `lsof`,
 rows from `~/Repos/whimsy-handoff/perf/baseline.md` (2026-11-26). The old scripts
 and exact page assets were lost, so compare newly measured browser/configuration
 pairs on this harness; historical values are context, not an identical workload.
-No browser has been launched to validate this reconstruction yet.
+Saved December 7 runs exposed measurement bugs corrected in schema version 2.
+The corrections have offline regression coverage; a new browser run is still
+needed to validate runtime behavior. Schema 1 footprint fallbacks are RSS, and
+its FCP samples can contain cross-process clock skew.
 
 Before each batch, run `sh whimsy/tools/queue.sh status`: there must be no running
 or pending tickets, and the Whimsy engine/build/verify/publish queue must be idle.
@@ -25,6 +28,10 @@ python3 whimsy/tools/perf/bench.py --only new_tab_fcp_ms,tab_switch_ms --runs 3 
 python3 whimsy/tools/perf/bench.py --prefs whimsy.feature.image-text=false --out whimsy/tools/perf/ocr-off.json
 python3 whimsy/tools/perf/bench.py --prefs 'whimsy.ai.enabled=true,example.string="a,b"' --out whimsy/tools/perf/ai.json
 python3 whimsy/tools/perf/bench.py --only speedometer --out whimsy/tools/perf/speedometer.json
+python3 whimsy/tools/perf/bench.py --label before --out /tmp/before.json
+python3 whimsy/tools/perf/bench.py --label after --out /tmp/after.json
+python3 whimsy/tools/perf/compare.py /tmp/before.json /tmp/after.json
+python3 whimsy/tools/perf/compare.py /tmp/before.json /tmp/after.json ~/Repos/whimsy-handoff/perf/baseline.md
 ```
 
 Default: five fresh-profile runs of everything except Speedometer. Allow 20+
@@ -46,13 +53,25 @@ AI's default-off state, unless explicitly overridden.
 For less drift, interleave app/configuration runs using `--runs 1` and a distinct
 output filename each time. Results are per app/configuration; no browsers are
 run concurrently by this script. The default JSON file is `results.json` beside
-`bench.py`; each invocation replaces its output file. Copy stdout's Markdown table
-columns side by side. JSON records raw samples, per-row median/min/max/n, prefs,
+`bench.py`; each invocation replaces its output file. `--label NAME` identifies
+the app/configuration in JSON and tables. `compare.py A.json B.json [baseline.md]`
+prints one Markdown table with metric, A, B, and B/A ratio (ratios use medians).
+An optional baseline adds historical reference rows for each app's matching
+column in the baseline's first comparison table. It uses app metadata rather
+than the custom label to match Whimsy/default, Whimsy/features-off, Zen, or Firefox.
+Unknown apps and missing/zero denominators produce —. RSS fallback values from
+old JSON are never compared as footprint. Historical rows remain a different
+workload and should not be treated as before/after samples.
+JSON records raw samples, per-row median/min/max/n, prefs,
 process IDs, tool methods/fallback reasons, and errors. It checkpoints atomically
 after every run, including failures/Ctrl-C. A failed run may retain completed
 metrics; check each row's `n` and run status. Exit codes: 0 completed, 1 run error,
 2 invalid arguments, 130 interrupted. An unavailable wakeup counter is null/—,
-not zero; inspect idle details even when a run completes.
+not zero; inspect idle details even when a run completes. Footprint failures are
+printed and recorded in each run's `errors` and memory details, leave the footprint
+row null, and set exit code 1 while allowing other metrics to finish. Teardown
+diagnostics are saved in `details.cleanup_errors` and never replace a completed
+measurement or its original exception; run exceptions also retain tracebacks.
 
 ## Profile and process isolation
 
@@ -68,9 +87,12 @@ MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1
 ```
 
 It never launches through `open`, attaches to a running browser, or sends any
-quit/kill command to a browser discovered by name. Cleanup sends TERM, then KILL
-if needed, only to the new process group, and removes only that run's temp
-profile. Before connecting, `lsof` must identify the listener as the launched
+quit/kill command to a browser discovered by name. Cleanup snapshots the new
+process group and all descendants, checks each PID's start identity, and sends
+TERM then KILL to individual owned PIDs. It never calls `killpg`; gone processes
+and permission errors after exit are harmless. Helpers remain tracked if the
+parent exits during cleanup. Only that run's temp profile is removed.
+Before connecting, `lsof` must identify the listener as the launched
 parent PID; the new session's `moz:processID` must also match. This covers
 normal completion, exceptions, and Ctrl-C (including startup
 failure). An uncatchable SIGKILL or machine crash cannot run Python cleanup.
@@ -96,11 +118,22 @@ from that reference's optional automation mode are used.
   row says "spawn" although its values use browser startup timestamps. JSON
   additionally records Python's actual pre-spawn epoch and literal
   `spawn_to_session_restored_ms`. Fresh profile does not mean cold disk cache.
-* **New tab FCP:** parent `performance.timeOrigin + performance.now()` immediately
-  before `gBrowser.addTab(url)` plus select, to the page's buffered paint
-  `PerformanceObserver` FCP (`timeOrigin + startTime`). The page reports that
-  epoch through the local server; HTTP arrival latency is excluded. Five samples
-  per run; the run value is their median. Pages must report both load and FCP.
+* **New tab FCP:** record parent `ChromeUtils.now()` immediately before
+  `gBrowser.addTab(url)` plus select. The page reports its buffered paint
+  `PerformanceObserver` FCP `startTime`, relative to navigation (`timeOrigin`).
+  Three browser-specific frame-message clock exchanges align content
+  `performance.timeOrigin + performance.now()` to the parent's monotonic clock.
+  The shortest exchange supplies the content navigation origin in parent time;
+  add the open-to-navigation delay to FCP `startTime`. Record the raw clock pairs,
+  method, round trip and half-round-trip uncertainty. No Date clock or HTTP
+  arrival timestamp enters this interval. Reject clock exchanges over 10 ms,
+  changed navigation origins, and impossible intervals; fall back to the parent
+  receipt time of that content window's first `MozAfterPaint`, explicitly labeled
+  `parent_content_moz_after_paint_receipt` (includes IPC delivery). A loaded page
+  without FCP after 60 seconds is closed and retried once; a second loaded/no-FCP
+  attempt may use the labeled paint fallback. A page that never loads or has
+  neither usable FCP nor paint still fails with diagnostics. Five samples per
+  run; the run value is their median. JSON retains each attempt and method.
 * **Tab switch:** ten switches between two loaded tabs. Arm listeners before
   assigning `gBrowser.selectedTab`; measure until the first `MozAfterPaint` with
   the target's layers displayed, excluding blank/spinner states. Cached-layer
@@ -121,18 +154,26 @@ from that reference's optional automation mode are used.
   settle, `Services.obs.notifyObservers(null,"memory-pressure","heap-minimize")`,
   then two seconds for asynchronous consumers. This is a GC/CC request, not a
   guarantee that every process has completed collection. Enumerate the spawned
-  process group and descendants through `ps`. Query `/usr/bin/footprint -p PID
-  -f bytes --noCategories` for each owned PID and sum the current
+  process group and all recursive descendants through `ps -A` PID/PPID data,
+  including helpers that use another process group. Query `/usr/bin/footprint
+  -p PID -p PID ... -f bytes --noCategories` in a batch, retrying per PID if the
+  tool cannot return individually attributable ledgers. Sum the current
   `phys_footprint` ledger, including GPU/helpers, rather than its deduplicated
-  shared-memory TOTAL. If denied/unparseable, sum `ps` RSS and explicitly mark
-  `rss_sum_fallback`. JSON always retains RSS and process count. Units labeled
-  MB match the baseline's conventional binary MB (MiB). Footprint and RSS are
-  never mixed in a summary; mixed batches summarize available footprint runs
-  only and report excluded fallback counts. All-fallback rows say **RSS fallback**.
+  shared-memory TOTAL or `phys_footprint_peak`. Accept bare bytes, B, KB, MB,
+  and binary-unit spellings, even if `-f bytes` is ignored. If denied/unparseable,
+  record the error and leave footprint null. JSON retains per-PID ledgers,
+  commands/output, the process tree, RSS and process count. RSS has separate
+  rows for all four tab counts. Units labeled MB match the baseline's
+  conventional binary MB (MiB). Footprint rows summarize only successful
+  footprint readings; they never substitute RSS.
 * **Idle:** at 1 and 20 tabs, wait 30 seconds, then run `top -l 2 -s 60 -c d
-  -stats pid,cpu,idlew` filtered to the owned PIDs. Sum the second sample's CPU
-  percentages (100% = one core) and idle wakeup deltas / 60. Raw top output and
-  PID snapshots are retained. If top is denied, lacks IDLEW, or the process tree
+  -stats pid,cpu,idlew`. Capture all rows, then filter to the process group and
+  all recursive descendants found through `ps -A`. Sum the second sample's CPU
+  percentages (100% = one core) and divide its IDLEW sum by 60 exactly once.
+  Per `man top`, delta mode already counts events relative to the previous
+  sample: do not subtract the first sample or divide by elapsed time again.
+  JSON retains per-PID second-sample CPU/IDLEW, raw top output and full before/
+  after process trees. If top is denied, lacks IDLEW, or the process tree
   changes, report CPU from before/after `ps` CPU-time deltas and mark wakeups
   unavailable. That fallback excludes processes which exit before the second
   snapshot; process churn is labeled. No polling of Marionette during sampling.
@@ -165,4 +206,6 @@ Static validation (does not launch a browser):
 ```sh
 python3 -m py_compile whimsy/tools/perf/*.py
 python3 whimsy/tools/perf/bench.py --help
+python3 whimsy/tools/perf/compare.py --help
+python3 -m unittest whimsy.tools.perf.test_bench
 ```
