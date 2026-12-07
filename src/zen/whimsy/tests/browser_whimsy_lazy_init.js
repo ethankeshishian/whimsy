@@ -34,7 +34,9 @@ add_task(async function test_only_startup_strings_block_first_paint() {
       initial = {
         fullBundle: !!doc.querySelector('link[rel="localization"][href="browser/whimsy.ftl"]'),
         startupBundle: !!doc.querySelector('link[rel="localization"][href="browser/whimsy-startup.ftl"]'),
-        feedback: doc.l10n.formatMessagesSync([{ id: "whimsy-library-footer-feedback-button" }])[0],
+        // Window localization is async; formatting before Whimsy adds
+        // whimsy.ftl shows the label comes from the startup bundle.
+        feedback: doc.l10n.formatMessages([{ id: "whimsy-library-footer-feedback-button" }]).then(([m]) => m),
       };
     }, { once: true });
   };
@@ -45,9 +47,10 @@ add_task(async function test_only_startup_strings_block_first_paint() {
     await initialized(win);
     ok(initial?.startupBundle, "The tiny startup bundle is in the initial browser document");
     ok(!initial?.fullBundle, "The full Whimsy bundle isn't in the initial layout-blocking translation");
-    ok(initial?.feedback?.attributes?.some(attr => attr.name == "label" && attr.value), "Feedback has its label before feature init");
-    const [command] = win.document.l10n.formatMessagesSync([{ id: "whimsy-action-split-glance" }]);
-    ok(command?.value, "Feature messages are available synchronously once Whimsy starts");
+    const feedback = await initial?.feedback;
+    ok(feedback?.attributes?.some(attr => attr.name == "label" && attr.value), "Feedback has its label before feature init");
+    const [command] = await win.document.l10n.formatMessages([{ id: "whimsy-action-split-glance" }]);
+    ok(command?.value, "Feature messages are available once Whimsy starts");
   } finally {
     // Also handles an open that failed before domwindowopened.
     try {
