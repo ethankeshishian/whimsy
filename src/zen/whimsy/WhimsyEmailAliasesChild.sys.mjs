@@ -69,6 +69,10 @@ export class WhimsyEmailAliasesChild extends JSWindowActorChild {
   }
 
   receiveMessage(message) {
+    if (message.name == "WhimsyEmailAliases:MenuClosed") {
+      this.#button.setMenuOpen(false);
+      return undefined;
+    }
     if (message.name == "WhimsyEmailAliases:Fill") {
       return this.#fill(message.data.address);
     }
@@ -109,6 +113,7 @@ export class WhimsyEmailAliasesChild extends JSWindowActorChild {
     }
     const rect = input.getBoundingClientRect();
     const win = input.ownerDocument.defaultView;
+    this.#button.setMenuOpen(true);
     this.sendAsyncMessage("WhimsyEmailAliases:OpenMenu", {
       screenX: win.mozInnerScreenX + rect.left,
       screenY: win.mozInnerScreenY + rect.bottom,
