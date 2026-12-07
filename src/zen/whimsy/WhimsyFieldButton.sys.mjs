@@ -81,6 +81,8 @@ export class WhimsyFieldButton {
   #label;
   #glyph;
   #onClick;
+  #menuOpen = false;
+  #recheckFocus = null;
 
   /**
    * @param {object} o
@@ -105,6 +107,14 @@ export class WhimsyFieldButton {
   /** Whether the button is showing for `input`. */
   isShownFor(input) {
     return this.#input?.deref() == input && !!this.#host?.isConnected;
+  }
+
+  /** Keep the button while its chrome menu owns focus. */
+  setMenuOpen(open) {
+    this.#menuOpen = open;
+    if (!open) {
+      this.#recheckFocus?.();
+    }
   }
 
   /** Remembers `input` as the field to fill, without a button. */
@@ -202,21 +212,42 @@ export class WhimsyFieldButton {
     const resize = new win.ResizeObserver(soon);
     resize.observe(input);
     const settle = [150, 600, 1500].map(ms => win.setTimeout(reposition, ms));
-    const onFocusOut = e => {
-      // Focus moving to something else in the page hides the button. Focus
-      // leaving the page (relatedTarget null) keeps it: that's the chrome
-      // menu opening.
-      if (e.target == input && e.relatedTarget && e.relatedTarget != host) {
-        this.remove();
+    let pendingFocus = null;
+    const recheckFocus = () => {
+      if (pendingFocus != null) {
+        return;
       }
+      // Blur/focusout can run before activeElement and hasFocus reflect
+      // the destination. A null relatedTarget also means a click on the
+      // body, so it cannot tell us whether focus left the page.
+      pendingFocus = win.setTimeout(() => {
+        pendingFocus = null;
+        if (this.#menuOpen || !doc.hasFocus()) {
+          return;
+        }
+        let active = doc.activeElement;
+        while (active?.openOrClosedShadowRoot?.activeElement) {
+          active = active.openOrClosedShadowRoot.activeElement;
+        }
+        if (active != input) {
+          this.remove();
+        }
+      }, 0);
     };
+    this.#recheckFocus = recheckFocus;
     win.addEventListener("scroll", reposition, { capture: true, passive: true });
     win.addEventListener("resize", reposition, { passive: true });
-    doc.addEventListener("focusout", onFocusOut, true);
+    doc.addEventListener("focusout", recheckFocus, true);
+    // A window/tab returning to the page need not focus a new element.
+    win.addEventListener("focus", recheckFocus, true);
+    win.addEventListener("blur", recheckFocus, true);
     this.#cleanup.push(() => {
       win.removeEventListener("scroll", reposition, { capture: true });
       win.removeEventListener("resize", reposition);
-      doc.removeEventListener("focusout", onFocusOut, true);
+      doc.removeEventListener("focusout", recheckFocus, true);
+      win.removeEventListener("focus", recheckFocus, true);
+      win.removeEventListener("blur", recheckFocus, true);
+      win.clearTimeout(pendingFocus);
       observer.disconnect();
       this.#observer = null;
       this.#watchedRoots = new WeakSet();
@@ -405,6 +436,8 @@ export class WhimsyFieldButton {
   }
 
   remove() {
+    this.#menuOpen = false;
+    this.#recheckFocus = null;
     for (const fn of this.#cleanup.splice(0)) {
       try {
         fn();
