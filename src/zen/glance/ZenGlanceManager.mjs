@@ -342,7 +342,7 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
     const newTabOptions = this.#createTabOptions(currentTab, data);
     const newUUID = gZenUIManager.generateUuidv4();
 
-    currentTab._selected = true;
+    // Whimsy: #setGlanceStates highlights the parent visually; keep logical selection unique.
     const newTab =
       existingTab ??
       gBrowser.addTab(Services.io.newURI(url).spec, newTabOptions);
@@ -1895,7 +1895,8 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
     this.#clearContainerStyles(this.browserWrapper);
     this.#currentTab.removeAttribute("glance-id");
     this.#currentParentTab.removeAttribute("glance-id");
-    gBrowser.selectedTab = this.#currentTab;
+    ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyGlance.sys.mjs")
+      .WhimsyGlance.selectExpandedTab(window, this.#currentTab, this.#currentParentTab);
 
     this.#currentParentTab.linkedBrowser
       .closest(".browserSidebarContainer")
