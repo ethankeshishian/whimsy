@@ -3543,7 +3543,68 @@ def apply_mozconfig(report, dry):
                'ac_add_options --disable-crashreporter\n')
     if "Whimsy: no crash reporter" not in new:
         new = new.rstrip("\n") + "\n" + nocrash
+    # Keep the choice at mozconfig evaluation time: applying the overlay must
+    # not bake this machine's profile availability into a tracked file.
+    opt = '''# Whimsy: local C/C++ PGO and ThinLTO (begin).
+# Override Zen's earlier release LTO and its later platform PGO defaults.
+export ZEN_DISABLE_LTO=1
+export ZEN_GA_DISABLE_PGO=1
+ac_add_options --disable-lto
+ac_add_options --disable-profile-generate
+ac_add_options --disable-profile-use
+
+if test -n "$WHIMSY_PGO_GENERATE"; then
+  ac_add_options --enable-profile-generate
+elif test -z "$WHIMSY_NO_OPT" -a -f "$HOME/.whimsy-pgo/merged.profdata"; then
+  ac_add_options --enable-lto=thin
+  ac_add_options --enable-profile-use
+  ac_add_options --with-pgo-profile-path="$HOME/.whimsy-pgo/merged.profdata"
+  if test -f "$HOME/.whimsy-pgo/en-US.log"; then
+    ac_add_options --with-pgo-jarlog="$HOME/.whimsy-pgo/en-US.log"
+  fi
+fi
+
+if test -n "$WHIMSY_PGO_GENERATE" || { test -z "$WHIMSY_NO_OPT" -a -f "$HOME/.whimsy-pgo/merged.profdata"; }; then
+  # Gecko forwards make's jobserver to Cargo; cap both at six jobs (16 GB Mac; the queue memory guard backs this up).
+  mk_add_options MOZ_MAKE_FLAGS="-j6"
+  export CARGO_BUILD_JOBS=4
+  mk_add_options "export CARGO_BUILD_JOBS=4"
+  # Gecko enables standalone Rust -Clto in release builds even without cross
+  # LTO. Its supported trailing Cargo flags override that memory-heavy step.
+  export CARGO_RUSTCFLAGS="$CARGO_RUSTCFLAGS -Clto=off"
+  mk_add_options "export CARGO_RUSTCFLAGS=$CARGO_RUSTCFLAGS"
+  if test "$(uname -s)" = Darwin; then
+    # lto-pgo.configure has no MOZ_LTO_JOBS knob. Use ld64.lld's real flags.
+    ac_add_options --enable-linker=lld
+    export LDFLAGS="$LDFLAGS -Wl,--threads=4 -Wl,--thinlto-jobs=4 -Wl,--thinlto-cache-dir=$HOME/.whimsy-pgo/thinlto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=3g"
+    if test "$SURFER_COMPAT" != x86_64; then
+      export CFLAGS="$CFLAGS -mcpu=apple-m1"
+      export CXXFLAGS="$CXXFLAGS -mcpu=apple-m1"
+    fi
+  fi
+fi
+# Whimsy: local C/C++ PGO and ThinLTO (end).
+'''
+    marker = r"# Whimsy: local C/C\+\+ PGO and ThinLTO \(begin\)\.\n.*?# Whimsy: local C/C\+\+ PGO and ThinLTO \(end\)\.\n?"
+    if re.search(marker, new, flags=re.S):
+        new = re.sub(marker, lambda _: opt, new, flags=re.S)
+    else:
+        new = new.rstrip("\n") + "\n\n" + opt
     if new != text:
+        if not dry:
+            write(rel, new)
+        report["overrides"].append({"file": rel, "status": "applied" if not dry else "missing"})
+
+    # Surfer concatenates common, then macos. Respect the common choice on
+    # x86_64 too instead of silently re-enabling Zen's cross-language LTO.
+    rel = "configs/macos/mozconfig"
+    text = read(rel)
+    old = 'if test "$ZEN_RELEASE"; then\n    # override LTO settings'
+    guarded = 'if test "$ZEN_RELEASE" -a -z "$ZEN_DISABLE_LTO"; then\n    # override LTO settings'
+    new = text.replace(old, guarded)
+    if guarded not in new:
+        report["problems"].append("macOS LTO: Zen's x86_64 override changed")
+    elif new != text:
         if not dry:
             write(rel, new)
         report["overrides"].append({"file": rel, "status": "applied" if not dry else "missing"})
