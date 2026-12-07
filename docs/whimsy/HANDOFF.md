@@ -38,6 +38,44 @@ The updater follows **release tags**, which sit on `dev`, and only moves forward
 - **Settings → About Whimsy:** shows status, pause/resume, check now, the log, and **Roll back**. Rolling back reopens the previous app and skips the version you left.
 - **After an install,** a one-time sidebar notice appears with Zen's release notes and a roll-back shortcut. Zen's own sweep animation plays too.
 
+## Local PGO and ThinLTO builds
+
+The overlay's common mozconfig selects C/C++ PGO plus thin LTO whenever
+`$HOME/.whimsy-pgo/merged.profdata` exists and `WHIMSY_NO_OPT` is empty.
+`en-US.log` in the same directory supplies optional jar ordering. Without a
+profile, ordinary lane settings apply. `WHIMSY_PGO_GENERATE=1` instead selects
+instrumentation, without LTO or profile use. The Apple Silicon target gets
+`-mcpu=apple-m1` in both optimized modes. Zen's platform defaults cannot restore
+cross-language optimization on the Mac.
+
+After landing, run `whimsy/tools/pgo.sh` from the clean main checkout to
+regenerate after a Zen version change or monthly. It queues itself through
+`lock.sh`, imports the current sources, builds instrumentation, stages a packed
+app without a DMG, runs Gecko's local training, merges profiles, removes its
+raw/staged/temporary output, and does a normal full optimized build. There is
+one objdir, `engine/obj-aarch64-apple-darwin`; do not use Gecko's automatic
+`MOZ_PGO=1` driver, which creates another. No publishing or installation occurs.
+See [the tooling instructions](../../whimsy/tools/README.md#train-pgo-and-enable-thinlto)
+for prerequisites, phase commands, failure recovery, and fallback.
+
+A stale compatible profile is safe but can optimize less effectively; a new
+compiler's profile format can require regeneration. On this 16 GB M1, both
+optimized modes default to two make/Cargo jobs and one ThinLTO backend with
+two linker threads. Rust's separate release LTO is disabled too, because just
+omitting `cross` does not disable it. The previous rustc peak was over 20 GB;
+the new peak remains unmeasured, so keep the queue memory guard. The script
+requires 12 GiB free before each full build; Cargo caches, raw profiles,
+bitcode/link intermediates, and swap still need several extra GiB. It allocates
+no second objdir or persistent ThinLTO cache.
+
+Set `WHIMSY_NO_OPT=1` for a queued normal full configure/build to fall back
+without deleting the profile, and retain that environment for following lane
+commands in fallback mode. A mode change costs a full rebuild once; keep a
+stable mode for fast `mach build faster` frontend lanes. On a failed PGO run,
+mozconfig stays normal because generation is only an environment variable,
+but the objdir may be instrumented/partial: retry training or finish a normal
+full configure/build before shipping.
+
 ## Not done yet
 
 - **Renaming leftovers:** wordmarks, `about-logo.svg`, `MacOSInstaller.svg` and the Linux/Flatpak metadata still say Zen.
