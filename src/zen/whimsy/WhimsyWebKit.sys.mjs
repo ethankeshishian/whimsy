@@ -17,6 +17,7 @@ import { WhimsyEngineTabs } from "resource:///modules/whimsy/WhimsyEngineTabs.sy
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
   PanelMultiView: "moz-src:///browser/components/customizableui/PanelMultiView.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   ReaderMode: "moz-src:///toolkit/components/reader/ReaderMode.sys.mjs",
@@ -1461,28 +1462,41 @@ export const WhimsyWebKit = {
     this.ensurePill(win);
     this.ensureExtensionsPanel(win);
 
-    // Wire the puzzle button (#unified-extensions-button) so clicking it
-    // renders and opens the unified extensions panel with the Engine rows.
+    // Intercept the same press events as Firefox before they reach its
+    // delegated toolbar handlers. Click/command are follow-ups, not toggles.
     const puzzleBtn = doc.getElementById("unified-extensions-button");
     const onPuzzleCommand = event => {
       if (win._whimsyQuickWindow || !this.engineUIAvailable(win)) {
         return;
       }
       if (
-        event.type == "mousedown" &&
-        (event.button != 0 || event.ctrlKey || event.metaKey)
+        (event.type == "mousedown" || event.type == "click") &&
+        (event.button != 0 ||
+          (lazy.AppConstants.platform == "macosx" && event.ctrlKey))
+      ) {
+        return;
+      }
+      if (
+        event.type == "keypress" &&
+        event.charCode != win.KeyEvent.DOM_VK_SPACE &&
+        event.keyCode != win.KeyEvent.DOM_VK_RETURN
       ) {
         return;
       }
       event.preventDefault();
-      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (event.type == "click" || event.type == "command") {
+        return;
+      }
       const panel = this.ensureExtensionsPanel(win);
-      if (panel?.state == "open") {
+      if (panel?.state == "open" || panel?.state == "showing") {
         panel.hidePopup();
       } else {
         this.openExtensionsPanel(win);
       }
     };
+    puzzleBtn?.addEventListener("mousedown", onPuzzleCommand, true);
+    puzzleBtn?.addEventListener("keypress", onPuzzleCommand, true);
     puzzleBtn?.addEventListener("command", onPuzzleCommand, true);
     puzzleBtn?.addEventListener("click", onPuzzleCommand, true);
 
@@ -1531,6 +1545,8 @@ export const WhimsyWebKit = {
         for (const pref of observed) {
           Services.prefs.removeObserver(pref, onPrefChange);
         }
+        puzzleBtn?.removeEventListener("mousedown", onPuzzleCommand, true);
+        puzzleBtn?.removeEventListener("keypress", onPuzzleCommand, true);
         puzzleBtn?.removeEventListener("command", onPuzzleCommand, true);
         puzzleBtn?.removeEventListener("click", onPuzzleCommand, true);
       },
