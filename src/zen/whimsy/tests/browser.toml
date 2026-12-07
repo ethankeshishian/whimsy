@@ -57,7 +57,7 @@ support-files = ["whimsy_image_drop.html", "whimsy_image_drop.sjs"]
 support-files = ["cookie_banner_unknown.html"]
 
 ["browser_whimsy_cookie_banners.js"]
-support-files = ["cookie_banner.html"]
+support-files = ["cookie_banner.html", "cookie_banner_none.html", "cookie_banner_frame.html"]
 
 ["browser_whimsy_background_mute.js"]
 support-files = ["whimsy_media.html", "whimsy_audio.ogg"]

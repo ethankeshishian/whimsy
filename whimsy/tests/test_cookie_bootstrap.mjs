@@ -1,0 +1,284 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Run from the repository root: node whimsy/tests/test_cookie_bootstrap.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
+const base = process.cwd() + '/src/zen/whimsy/cookie-banners/';
+const {bootstrapPlan, DYNAMIC_SIGNALS, groupSelectors} = await import(pathToFileURL(base + 'bootstrap-rules.mjs'));
+const {default: AutoConsent, decodeRules, encodeRules, filterCompactRules} = await import(pathToFileURL(base + 'autoconsent/autoconsent.mjs'));
+const all = JSON.parse(fs.readFileSync(base + 'autoconsent/compact-rules.json'));
+let checks = 0;
+const ok = (value, message) => { assert.ok(value, message); checks++; };
+const eq = (value, expected, message) => { assert.deepEqual(value, expected, message); checks++; };
+const holder = {rules: []};
+AutoConsent.prototype.addDynamicRules.call(holder);
+eq(holder.rules.map(r => r.name).sort(), Object.keys(DYNAMIC_SIGNALS).sort(), 'dynamic CMP signal audit');
+for (const mainFrame of [true, false]) {
+  const url = 'https://example.com/';
+  const compact = filterCompactRules(all, {url, mainFrame});
+  const plan = bootstrapPlan(compact, url, mainFrame);
+  eq(plan.eager, false, 'plain main/subframe does not load eagerly');
+  const visit = step => {
+    for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
+      if (step[key]) ok(plan.selectors.includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
+    }
+    if (step.if) visit(step.if);
+    for (const key of ['any','then','else']) step[key]?.forEach(visit);
+  };
+  for (const rule of decodeRules(compact)) {
+    const ctx = {main: true, frame: false, ...rule.runContext};
+    if (!(mainFrame ? ctx.main : ctx.frame)) continue;
+    rule.detectCmp.forEach(visit);
+    rule.detectPopup.forEach(visit);
+    for (const selector of rule.prehideSelectors) ok(plan.prehide.includes(selector), 'prehide retained');
+  }
+}
+// Audit all site-specific detectors too, independently of URL selection,
+// which is delegated unchanged to the vendored filter. Preserve frame flags.
+const everyContext = {...all, r:all.r.map(rule=>{const copy=rule.slice();copy[3]='';return copy})};
+for (const mainFrame of [true,false]) {
+ const plan=bootstrapPlan(everyContext,'https://example.com/',mainFrame);
+ function visit(step) {
+  for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
+   if(step[key])ok(plan.selectors.includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
+  }
+  if(step.if)visit(step.if);
+  for(const key of ['any','then','else'])step[key]?.forEach(visit);
+ }
+ for(const rule of decodeRules(everyContext)) {
+  const ctx={main:true,frame:false,...rule.runContext};
+  if(!(mainFrame?ctx.main:ctx.frame))continue;
+  rule.detectCmp.forEach(visit);rule.detectPopup.forEach(visit);
+  for(const selector of rule.prehideSelectors)ok(plan.prehide.includes(selector),'all-rules prehide retained');
+ }
+}
+eq(bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', false), null, 'empty frame short circuit');
+const custom = encodeRules([{name:'test',detectCmp:[{any:[{exists:['#host','.inner']},{exists:'xpath//div[@role="dialog"]'}]}],detectPopup:[{if:{exists:'#gate'},then:[{visible:'#then'}],else:[{exists:'#else'}]}],optOut:[],prehideSelectors:['#hidden']}]);
+const customPlan=bootstrapPlan(custom,'https://example.com/',true);
+for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#hidden']) ok(customPlan.selectors.includes(s),'chain/XPath/conditional signal retained');
+eq(customPlan.eager,false,'nested branches have positive signals');
+const noDOM = encodeRules([{name:'test',detectCmp:[{eval:'UNKNOWN_FUTURE_API'}],detectPopup:[],optOut:[]}]);
+eq(bootstrapPlan(noDOM,'https://example.com/',true).eager,true,'unknown non-DOM detector fails toward coverage');
+globalThis.document={createDocumentFragment:()=>({querySelector(s){if(s==='bad[')throw Error('invalid')}})};
+eq(groupSelectors(['#a','bad[','xpath//div','#b']),['#a,#b','xpath//div'],'one invalid CSS signal cannot invalidate others');
+
+const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
+function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
+  let now = 0, next = 1, full = false, style = null, observer, finishLoad;
+  let queries = 0, fullScans = 0, visits = 0;
+  const tasks = new Map(), requests = [], matches = new Set();
+  const docEvents = new Map(), winEvents = new Map(), messages = [];
+  const add = (map, n, f, options) => {
+    if (!map.has(n)) map.set(n, new Map());
+    map.get(n).set(f, options);
+  };
+  const remove = (map, n, f) => map.get(n)?.delete(f);
+  const emit = (map, n, event = {}) => {
+    for (const [f, options] of [...(map.get(n) || [])]) {
+      if (options?.once) remove(map, n, f);
+      f(event);
+    }
+  };
+  const node = (data = '', children = [], nodeName = '#text') => ({
+    nodeType: nodeName === '#text' ? 3 : 1, nodeName, data, children,
+    // Any accidental whole-node textContent read must fail this suite.
+    get textContent() { throw Error('unbounded textContent read'); },
+  });
+  const body = node('', [], 'BODY'), html = node('', [body], 'HTML');
+  const doc = {body, documentElement: html, head: null, readyState: 'loading',
+    createElement(name) {
+      const element = node('', [], name.toUpperCase());
+      Object.defineProperty(element, 'textContent', {set(data) {this.children = [node(data)];}});
+      element.remove = () => { html.children = html.children.filter(n => n !== element); if (style === element) style = null; };
+      return element;
+    },
+    createTreeWalker(root, what, filter) {
+      if (root === html) fullScans++;
+      const stack = [...root.children].reverse();
+      return {nextNode() {
+        while (stack.length) {
+          const current = stack.pop(); visits++;
+          if (filter?.acceptNode(current) === 2) continue;
+          stack.push(...current.children.toReversed());
+          return current;
+        }
+        return null;
+      }};
+    },
+    querySelector(s) { queries++; return matches.has(s) ? {} : null; },
+    evaluate(s) { queries++; return {singleNodeValue: matches.has('xpath/' + s) ? {} : null}; },
+    addEventListener: (n, f, o) => add(docEvents, n, f, o),
+    removeEventListener: (n, f) => remove(docEvents, n, f),
+  };
+  html.appendChild = element => {style = element; html.children.unshift(element);};
+  const win = {wrappedJSObject: {},
+    addEventListener: (n, f, o) => add(winEvents, n, f, o),
+    removeEventListener: (n, f) => remove(winEvents, n, f),
+  };
+  const context = {document: doc, window: win, Node: {TEXT_NODE: 3},
+    NodeFilter: {SHOW_ALL: -1, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
+    XPathResult: {FIRST_ORDERED_NODE_TYPE: 9},
+    setTimeout(f, ms) { const id = next++; tasks.set(id, {f, at: now + ms}); return id; },
+    clearTimeout: id => tasks.delete(id),
+    setInterval() { throw Error('polling forbidden'); },
+    MutationObserver: class {
+      constructor(f) {this.callback = f; observer = this;}
+      observe(target, options) {this.active = true; this.options = options;}
+      disconnect() {this.active = false;}
+    },
+    browser: {runtime: {
+      onMessage: {addListener: f => messages.push(f)},
+      async sendMessage(m) {
+        requests.push(m.type);
+        if (m.type === 'whimsyCookieBootstrap') return plan;
+        if (rejectLoad) throw Error('denied');
+        if (deferLoad) await new Promise(resolve => finishLoad = resolve);
+        full = true; return true;
+      },
+    }},
+  };
+  vm.runInNewContext(code, context);
+  const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
+  return {doc, win, node, matches, requests, tasks, flush, context,
+    style: () => style, full: () => full, observer: () => observer,
+    queries: () => queries, scans: () => fullScans, visits: () => visits,
+    listeners: () => [...docEvents, ...winEvents].filter(([, f]) => f.size).map(([n]) => n).sort(),
+    mutate(nodes = []) {if (observer?.active) observer.callback([{addedNodes: nodes}]);},
+    emitDoc(n) {if (n === 'DOMContentLoaded') doc.readyState = 'interactive'; emit(docEvents, n);},
+    emitWin(n, event) {if (n === 'load') doc.readyState = 'complete'; emit(winEvents, n, event);},
+    message: async m => {for (const f of messages) await f(m);},
+    finish: () => finishLoad?.(),
+    async advance(ms) {
+      const end = now + ms;
+      while (true) {
+        const due = [...tasks].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        const [id, t] = due; now = t.at; tasks.delete(id); t.f(); await flush();
+      }
+      now = end; await flush();
+    },
+  };
+}
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], apis: ['Cookiebot', 'GDPR_LC', '__cmp'], eager: false};
+{
+  const s = surface(p); await s.flush();
+  ok(s.style().children[0].data.includes('opacity: 0 !important; z-index: -1 !important; pointer-events: none !important;'), 'prehide declarations');
+  eq(JSON.stringify(s.observer().options), JSON.stringify({subtree: true, childList: true}), 'only childList observed');
+  s.emitDoc('DOMContentLoaded'); await s.advance(500); eq(s.scans(), 1, 'one full scan at DOM ready');
+  s.emitWin('load'); await s.advance(500); eq(s.scans(), 2, 'one full scan at load');
+  await s.advance(60000);
+  eq(s.full(), false, 'own prehide CSS never triggers the runner');
+  eq(s.tasks.size, 0, 'CMP-free page has zero pending timers after load + 60s');
+  eq(s.observer().active, false, 'observer disconnected at window end');
+  eq(s.listeners(), ['pageshow'], 'only pageshow remains after expiry');
+  const before = s.queries(); s.matches.add('#cmp'); s.mutate([s.node('cookies')]);
+  s.emitDoc('DOMContentLoaded'); s.emitWin('load'); await s.advance(5000);
+  eq(s.queries(), before, 'expired page does no checks'); eq(s.tasks.size, 0, 'expired events schedule nothing');
+  s.emitWin('pageshow', {persisted: false}); eq(s.observer().active, false, 'ordinary pageshow does not restart');
+  s.emitWin('pageshow', {persisted: true}); await s.advance(500);
+  eq(s.full(), true, 'BFCache restore restarts bounded detection'); eq(s.tasks.size, 0, 'successful handoff cancels timers');
+  eq(s.listeners(), [], 'successful handoff removes all listeners');
+}
+{
+  const s = surface(p); await s.flush(); s.emitWin('load');
+  await s.advance(500); eq(s.queries(), 1, 'initial load check');
+  await s.advance(999); eq(s.queries(), 1, 'first checkpoint waits for trailing edge');
+  await s.advance(1); eq(s.queries(), 2, '+1s checkpoint checked at +1.5s');
+  await s.advance(2000); eq(s.queries(), 3, '+3s checkpoint checked at +3.5s');
+  await s.advance(7000); eq(s.queries(), 4, '+10s checkpoint checked at +10.5s');
+  await s.advance(49499); eq(s.queries(), 4, 'no idle polling or other checks');
+  eq(s.observer().active, true, 'late mutation chance remains until +60s');
+  await s.advance(1); eq(s.tasks.size, 0, 'exact +60s expiry');
+}
+{
+  const s = surface(p); await s.flush(); s.emitWin('load'); await s.advance(11000);
+  s.matches.add('#cmp'); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'late mutation still loads during 60s window');
+}
+{
+  const s = surface(null); await s.flush(); eq(s.tasks.size, 0, 'empty plan no timers');
+  eq(s.listeners(), [], 'empty plan no listeners'); eq(s.observer(), undefined, 'empty plan no observer');
+}
+{
+  const s = surface(p, {deferLoad: true}); await s.flush(); s.matches.add('#cmp');
+  s.emitDoc('DOMContentLoaded'); s.mutate(); await s.advance(500); s.mutate(); await s.advance(500);
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 1, 'pending load coalesced');
+  s.finish(); await s.flush(); eq(s.full(), true, 'pending injection completes'); eq(s.tasks.size, 0, 'handoff cancels timers');
+}
+for (const api of p.apis) {
+  const s = surface(p); await s.flush(); s.emitWin('load'); await s.advance(500);
+  s.win.wrappedJSObject[api] = {}; await s.advance(999); eq(s.full(), false, api + ' has no polling');
+  await s.advance(1); eq(s.full(), true, api + ' found at load checkpoint');
+}
+{
+  const s = surface(p); await s.flush(); await s.advance(500);
+  s.doc.body.children.push(s.node('cookies')); s.mutate([s.node('ordinary update')]); await s.advance(500);
+  eq(s.full(), false, 'mutations never reread existing page text'); eq(s.scans(), 0, 'no full text scans on mutations');
+  s.mutate([s.node('This site uses cookies')]); await s.advance(499); eq(s.full(), false, '500ms trailing delay');
+  await s.advance(1); eq(s.full(), true, 'added fallback text triggers');
+}
+{
+  const s = surface(p); await s.flush(); await s.advance(500);
+  s.mutate([s.node('x'.repeat(20480) + ' cookies')]); await s.advance(500);
+  eq(s.full(), false, 'added text capped at 20 KiB');
+  const large = s.node('', Array.from({length: 2000}, () => s.node('', [], 'DIV')), 'DIV');
+  const before = s.visits(); s.mutate([large]); await s.advance(500);
+  ok(s.visits() - before <= 512, 'added subtree traversal bounded');
+}
+{
+  const s = surface(p); await s.flush(); await s.advance(500);
+  const before = s.queries();
+  for (let i = 0; i < 50; i++) {s.mutate([s.node('update')]); await s.advance(10);}
+  eq(s.queries() - before, 1, 'busy mutations check once per 500ms');
+}
+{
+  const s = surface({...p, selectors: ['xpath//div']}); await s.flush(); s.matches.add('xpath//div');
+  s.mutate(); await s.advance(500); eq(s.full(), true, 'XPath signal');
+}
+{
+  const s = surface(p, {rejectLoad: true}); await s.flush(); s.matches.add('#cmp'); s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'denied load does not claim success'); eq(s.style(), null, 'denied load fails open');
+  s.emitWin('pagehide'); eq(s.tasks.size, 0, 'pagehide cancels all timers');
+  eq(s.listeners(), ['pageshow'], 'pagehide retains only resume listener'); eq(s.observer().active, false, 'pagehide disconnects observer');
+}
+{
+  const s = surface(p); await s.flush(); s.emitWin('load'); s.emitWin('pagehide');
+  eq(s.tasks.size, 0, 'pagehide cancels prehide, throttle, checkpoints, and expiry');
+  eq(s.style(), null, 'pagehide removes unowned prehide CSS');
+  eq(s.observer().active, false, 'pagehide disconnects ordinary page observer');
+  eq(s.listeners(), ['pageshow'], 'ordinary pagehide keeps only BFCache resume');
+}
+for (const event of ['DOMContentLoaded', 'load']) {
+  const s = surface(p); await s.flush(); s.doc.body.children.push(s.node('This site uses cookies'));
+  if (event === 'load') s.emitWin(event); else s.emitDoc(event);
+  await s.advance(500); eq(s.full(), true, event + ' full text check finds existing fallback notice');
+}
+// Execute the actual browser-test instrumentation, including its test-only timing message.
+{
+  const test = fs.readFileSync('src/zen/whimsy/tests/browser_whimsy_cookie_banners.js', 'utf8');
+  const files = {'bootstrap.js': source};
+  vm.runInNewContext(test.slice(test.indexOf('  files["bootstrap.js"] ='), test.indexOf('  files["autoconsent/content.js"] =')), {files});
+  const s = surface(p, {code: files['bootstrap.js']}); await s.flush(); s.emitWin('load');
+  await s.message({type: 'testWatchTiming', checks: [100, 200, 300], end: 800}); await s.advance(800);
+  eq(s.tasks.size, 0, 'test timing override cancels real timers');
+  const snapshot = s.context.whimsyCookieWatchSnapshot();
+  eq(snapshot.pendingTimers, 0, 'browser probe reports no pending timers');
+  eq(snapshot.observing, false, 'browser probe reports native observer disconnected');
+  eq(snapshot.active, false, 'browser probe reports expired window');
+}
+// Run the real background module with an API stub to check document targeting.
+const sent=[],injected=[];let listener;
+globalThis.browser={runtime:{getURL:s=>'test:'+s,onMessage:{addListener:f=>listener=f},onConnect:{addListener(){}}},tabs:{async sendMessage(...args){sent.push(args)}},scripting:{async executeScript(args){injected.push(args);return[{result:true}]}}};
+globalThis.fetch=async()=>({json:async()=>all});
+let background=fs.readFileSync(base+'background.js','utf8').replace(/from "(\.\/[^\"]+)"/g,(_,path)=>'from '+JSON.stringify(pathToFileURL(base+path).href));
+await import('data:text/javascript;base64,'+Buffer.from(background).toString('base64'));
+const sender={tab:{id:12},frameId:3,documentId:'frame-document',url:'https://example.com/'};
+await listener({type:'whimsyCookieLoad'},sender);
+eq(injected[0].target,{tabId:12,documentIds:['frame-document']},'full scripts pinned to document, not reused frameId');
+eq(injected[0].files,['fallback.js','autoconsent/content.js'],'fallback precedes Autoconsent');eq(injected[0].injectImmediately,true,'early injection requested');
+for(const bad of [{...sender,documentId:undefined},{...sender,url:'about:blank'}]){await assert.rejects(listener({type:'whimsyCookieLoad'},bad));checks++;}
+console.log(`PASS ${checks} assertions: vendored signal coverage, lazy bootstrap, timers, fallback/API/XPath signals, and document-targeted injection`);
