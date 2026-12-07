@@ -43,6 +43,7 @@ const HIDDEN_TABS_PREF = "zen.library.hidden-tabs";
 const OLD_ARCHIVE_SECTION = "whimsy-archive";
 // Any of these puts Whimsy's History in place of Zen's.
 const HISTORY_FEATURES = ["space-history", "archive-view", "snooze-tab"];
+const waitingWindows = new WeakSet();
 
 // Keeps Whimsy's sections after Zen's own, in SECTIONS order, in the
 // (plain, ordered) sections object Zen holds. A section switched off and
@@ -128,16 +129,47 @@ export const WhimsyLibrarySection = {
   },
 
   initWindow(win) {
-    if (win._whimsyLibraryLoading) {
+    if (win.closed || win._whimsyLibraryLoading || waitingWindows.has(win)) {
       return;
     }
-    win._whimsyLibraryLoading = true;
-    // A module script uses the window loader, so Lit and customElements
-    // belong to this document rather than the documentless system global.
-    const script = win.document.createElementNS("http://www.w3.org/1999/xhtml", "script");
-    script.type = "module";
-    script.src = "chrome://browser/content/whimsy/whimsy-library-sections.mjs";
-    win.document.documentElement.append(script);
+    const enabled = () => this.historyFeatureOn || SECTIONS.some(entry =>
+      Services.prefs.getBoolPref(`whimsy.feature.${entry.feature}`, true) &&
+      !(entry.private === false && PrivateBrowsingUtils.isWindowPrivate(win))
+    );
+    const prefs = [...SECTIONS.map(entry => entry.feature), ...HISTORY_FEATURES]
+      .map(id => `whimsy.feature.${id}`);
+    const unwatch = () => {
+      if (waitingWindows.delete(win)) {
+        for (const pref of prefs) {
+          Services.prefs.removeObserver(pref, load);
+        }
+        win.removeEventListener("unload", unwatch);
+      }
+    };
+    const load = () => {
+      // Off means no per-window Lit/section module graph. Keep just the
+      // pref observers until a section is enabled in this same window.
+      if (win.closed || !enabled()) {
+        return;
+      }
+      unwatch();
+      win._whimsyLibraryLoading = true;
+      // A module script uses the window loader, so Lit and customElements
+      // belong to this document rather than the documentless system global.
+      const script = win.document.createElementNS("http://www.w3.org/1999/xhtml", "script");
+      script.type = "module";
+      script.src = "chrome://browser/content/whimsy/whimsy-library-sections.mjs";
+      win.document.documentElement.append(script);
+    };
+    if (enabled()) {
+      load();
+      return;
+    }
+    waitingWindows.add(win);
+    for (const pref of prefs) {
+      Services.prefs.addObserver(pref, load);
+    }
+    win.addEventListener("unload", unwatch, { once: true });
   },
 
   registerWindow(win, sections) {

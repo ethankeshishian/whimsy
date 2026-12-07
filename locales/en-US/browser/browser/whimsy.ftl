@@ -1232,11 +1232,6 @@ whimsy-changelog-anchor =
     .aria-label = Link to { $version }
     .title = Link to this build
 
-## home: Library footer (replaces Zen's donate button; see ZenLibrary.mjs)
-
-whimsy-library-footer-feedback-button =
-    .label = Feedback
-
 # home: changelog version heading. (W11-07: the homepage switch that sat
 # here is gone; Settings → Home and startup has the one control.)
 whimsy-changelog-unreleased = Unreleased

@@ -42,7 +42,7 @@ HOOKS = [
      "after"),
     ("browser-strings", "src/browser/base/content/zen-locales.inc.xhtml",
      r"^(\s*)</linkset>\s*$",
-     '{indent}<link rel="localization" href="browser/whimsy.ftl"/>',
+     '{indent}<link rel="localization" href="browser/whimsy-startup.ftl"/>',
      "before"),
     ("settings", "src/browser/components/preferences/zen-preferences-links.xhtml",
      r'^<link rel="localization" href="browser/preferences/zen-preferences\.ftl"/>',
@@ -86,6 +86,13 @@ HOOKS = [
 ]
 
 HOTFIXES = [
+    {
+        "id": "defer-whimsy-browser-strings",
+        "file": "src/browser/base/content/zen-locales.inc.xhtml",
+        "why": "Only the Library feedback label needs Whimsy strings before first paint. The full feature bundle is added by Whimsy.initWindow after paint; migrate the old Whimsy hook on existing checkouts.",
+        "old": '<link rel="localization" href="browser/whimsy.ftl"/>',
+        "new": '<!-- Whimsy feature strings are added after first paint by Whimsy.initWindow. -->',
+    },
     {
         "id": "bang-search-mode-heuristic",
         "file": "src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch",
