@@ -1046,6 +1046,86 @@ add_webkit_task(async function test_closed_overlays_leave_no_rectangle_on_the_pa
   }
 });
 
+add_webkit_task(async function test_puzzle_button_toggles_only_whimsys_panel() {
+  if (!requireWebKit()) {
+    return;
+  }
+  await BrowserTestUtils.openNewForegroundTab(gBrowser, gServer.url("/page1"));
+  Assert.ok(WhimsyWebKit.engineUIAvailable(window), "Engine UI is available");
+
+  const button = document.getElementById("unified-extensions-button");
+  const wasHidden = button.hidden;
+  const tabindex = button.getAttribute("tabindex");
+  // Toolbar buttons only take focus with a tabindex (Firefox's own tests
+  // force focus the same way), so keys reach the button.
+  const focusButton = () => {
+    button.setAttribute("tabindex", "-1");
+    button.focus();
+    Assert.equal(document.activeElement, button, "Puzzle button has focus");
+  };
+  const showing = button.getAttribute("showing");
+  const firefoxPanel = gUnifiedExtensions.panel;
+  const panel = WhimsyWebKit.ensureExtensionsPanel(window);
+  const assertFirefoxClosed = () => {
+    Assert.ok(
+      !["open", "showing"].includes(gUnifiedExtensions.panel.state),
+      "Firefox's extensions panel stays closed"
+    );
+  };
+  try {
+    button.hidden = false;
+    button.setAttribute("showing", "true");
+    await TestUtils.waitForCondition(() => {
+      const rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }, "Puzzle button is visible for real input");
+
+    const activations = [
+      ["Left click", () => EventUtils.synthesizeMouseAtCenter(button, {}, window)],
+      ["Space", () => {
+        focusButton();
+        EventUtils.synthesizeKey(" ", {}, window);
+      }],
+      ["Enter", () => {
+        focusButton();
+        EventUtils.synthesizeKey("KEY_Enter", {}, window);
+      }],
+    ];
+    for (const [name, activate] of activations) {
+      const shown = BrowserTestUtils.waitForEvent(panel, "popupshown");
+      activate();
+      await shown;
+      Assert.equal(panel.state, "open", `${name} opens Whimsy's panel once`);
+      assertFirefoxClosed();
+
+      const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
+      activate();
+      await hidden;
+      Assert.equal(panel.state, "closed", `Second ${name} closes Whimsy's panel`);
+      assertFirefoxClosed();
+    }
+  } finally {
+    for (const popup of new Set([panel, firefoxPanel])) {
+      if (popup.state != "closed") {
+        const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+        popup.hidePopup();
+        await hidden;
+      }
+    }
+    button.hidden = wasHidden;
+    if (tabindex === null) {
+      button.removeAttribute("tabindex");
+    } else {
+      button.setAttribute("tabindex", tabindex);
+    }
+    if (showing === null) {
+      button.removeAttribute("showing");
+    } else {
+      button.setAttribute("showing", showing);
+    }
+  }
+});
+
 add_webkit_task(async function test_both_engine_panels_and_contrast_with_screenshots() {
   if (!requireWebKit()) {
     return;

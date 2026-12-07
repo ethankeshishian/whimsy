@@ -836,3 +836,23 @@ supplied test-run.log.
 - Traced the owner's `20261205-154817/test-p1.log`: all 36 assertions pass and the final task leaves at 0:21.92 after `returnToCall()` selects the call tab. The file's cleanup then awaits `BrowserTestUtils.switchTab(gBrowser, call)` again. BrowserTestUtils installs a one-shot TabSwitched/TabSwitchDone listener even for the selected tab; selecting it again emits no switch event, so this exact await never resolves. The harness awaits cleanup functions without a per-cleanup timeout. The merge changed neither this test nor its shared head; no product window/state leak is established by this hang.
 - Removed the redundant cleanup switch; stopping capture and closing Document PiP works in the background too. Registered resource ownership before tab loading/capture, tracked every window opened during the fixture (including manual Document PiP and opening video players), and remove both tabs before closing remaining windows so the opener cannot recreate a player. Each cleanup action logs its phase, has a 10-second bound, reports failures, and continues releasing remaining resources. Window observer and timeout handles are removed on completion/failure.
 - `node --check` for the changed test and `git diff --check` pass. No builds, mach, imports, browser/app runs, or tests were run, per the owner. Only the Whimsy-owned regression and this log changed; runtime confirmation remains for the owner's harness.
+
+## 2026-12-06 — Puzzle button opens only Whimsy's extensions panel
+
+- Confirmed Firefox's delegated navigator-toolbox mousedown/keypress handlers
+  call gUnifiedExtensions.togglePanel before Whimsy's click/command handlers;
+  Whimsy's existing mousedown branch had no registered listener.
+- WhimsyWebKit now captures left mousedown and Space/Enter keypress, stops
+  Firefox's handlers, and toggles once. Follow-up click/command events are
+  consumed without toggling. Mouse exclusions match Firefox (non-left buttons
+  and Ctrl on macOS); unavailable engine UI passes through unchanged. Both
+  added listeners are removed on unload. No Zen or engine files were edited.
+- Added a browser regression with a real synthesized mouse click sequence,
+  repeated clicks, Space and Enter. It awaits popupshown/popuphidden, checks
+  Whimsy's open/closed state and Firefox's closed state, and restores the
+  button's visibility and popup state on cleanup.
+- Both changed JavaScript files pass node --check; git diff --check passes.
+  python3 whimsy/precheck.py checked the two code files and reported only
+  the expected worktree failure, "Zen strings are not in the engine (menus
+  will be blank): run npm run import:strings"; BUILD: faster.
+  No mach, builds, imports, browser tests, or commits, per owner instruction.
