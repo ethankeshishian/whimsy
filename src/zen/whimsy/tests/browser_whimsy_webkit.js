@@ -1055,6 +1055,14 @@ add_webkit_task(async function test_puzzle_button_toggles_only_whimsys_panel() {
 
   const button = document.getElementById("unified-extensions-button");
   const wasHidden = button.hidden;
+  const tabindex = button.getAttribute("tabindex");
+  // Toolbar buttons only take focus with a tabindex (Firefox's own tests
+  // force focus the same way), so keys reach the button.
+  const focusButton = () => {
+    button.setAttribute("tabindex", "-1");
+    button.focus();
+    Assert.equal(document.activeElement, button, "Puzzle button has focus");
+  };
   const showing = button.getAttribute("showing");
   const firefoxPanel = gUnifiedExtensions.panel;
   const panel = WhimsyWebKit.ensureExtensionsPanel(window);
@@ -1075,11 +1083,11 @@ add_webkit_task(async function test_puzzle_button_toggles_only_whimsys_panel() {
     const activations = [
       ["Left click", () => EventUtils.synthesizeMouseAtCenter(button, {}, window)],
       ["Space", () => {
-        button.focus();
+        focusButton();
         EventUtils.synthesizeKey(" ", {}, window);
       }],
       ["Enter", () => {
-        button.focus();
+        focusButton();
         EventUtils.synthesizeKey("KEY_Enter", {}, window);
       }],
     ];
@@ -1105,6 +1113,11 @@ add_webkit_task(async function test_puzzle_button_toggles_only_whimsys_panel() {
       }
     }
     button.hidden = wasHidden;
+    if (tabindex === null) {
+      button.removeAttribute("tabindex");
+    } else {
+      button.setAttribute("tabindex", tabindex);
+    }
     if (showing === null) {
       button.removeAttribute("showing");
     } else {
