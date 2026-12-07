@@ -48,6 +48,27 @@ export const WhimsyGlance = {
     }
   },
 
+  // Promotion changes a Glance's eligibility without necessarily changing
+  // gBrowser.selectedTab. Reconcile logical selection and MRU at that boundary,
+  // before the expansion animation can yield to keyboard or mouse input.
+  selectExpandedTab(win, tab, parent) {
+    const browser = win.gBrowser;
+    parent._selected = false;
+    if (browser.selectedTab != tab) {
+      // TabsBase.selectedItem ignores a tab whose selected attribute is set,
+      // even when gBrowser still points to a different tab.
+      tab._selected = false;
+    }
+    browser.tabContainer._invalidateCachedTabs();
+    browser.selectedTab = tab;
+    // No TabSelect fires when this was already the selected Glance. A history
+    // refresh excludes it while it has zen-glance-tab; waiting for a later
+    // TabSelect can then skip the parent on the very first Ctrl+Tab.
+    if (browser.selectedTab == tab && win.ctrlTab?._recentlyUsedTabs) {
+      win.ctrlTab.attachTab(tab, 0);
+    }
+  },
+
   initWindow(win) {
     const manager = win.gZenGlanceManager;
     if (!manager || installed.has(win)) {

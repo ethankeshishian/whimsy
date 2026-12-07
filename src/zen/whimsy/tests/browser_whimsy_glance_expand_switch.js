@@ -51,6 +51,149 @@ async function quickCtrlTab() {
   await onSelect;
 }
 
+async function heldCtrlTab() {
+  const shown = BrowserTestUtils.waitForPopupEvent(ctrlTab.panel, "shown");
+  EventUtils.synthesizeKey("VK_TAB", { ctrlKey: true });
+  await shown;
+  const onSelect = BrowserTestUtils.waitForEvent(gBrowser.tabContainer, "TabSelect");
+  EventUtils.synthesizeKey("VK_CONTROL", { type: "keyup" });
+  await onSelect;
+}
+
+// Unlike openGlanceOnTab, this exercises BrowserDOMWindow's existing-tab
+// external-link path for pins/Essentials, and the content actor for normal tabs.
+async function expandClickedLink(parent, externalLink, refreshMRU = false) {
+  await SpecialPowers.spawn(parent.linkedBrowser, [externalLink], external => {
+    const link = content.document.createElement("a");
+    link.id = "whimsy-expand-link";
+    link.href = "https://example.org/?expanded-glance";
+    link.textContent = "Open a link in Glance";
+    if (external) {
+      link.target = "_blank";
+    }
+    content.document.body.replaceChildren(link);
+  });
+  const opened = BrowserTestUtils.waitForEvent(gBrowser.tabContainer, "GlanceOpen");
+  await BrowserTestUtils.synthesizeMouseAtCenter(
+    "#whimsy-expand-link",
+    externalLink ? {} : { altKey: true },
+    parent.linkedBrowser
+  );
+  const tab = (await opened).target;
+  is(gBrowser.selectedTab, tab, "The clicked link's Glance is selected");
+  ok(!parent.selected, "The Glance parent is visually highlighted, not logically selected");
+  if (refreshMRU) {
+    // Space/session history refreshes deliberately exclude Glances. Promotion
+    // must make this tab eligible even if no further TabSelect is dispatched.
+    ctrlTab._initRecentlyUsedTabs();
+    ok(!ctrlTab.tabList.includes(tab), "An active Glance is excluded from refreshed MRU");
+  }
+  const expand = gZenGlanceManager.browserWrapper.querySelector(".zen-glance-sidebar-open");
+  await TestUtils.waitForCondition(() => BrowserTestUtils.isVisible(expand), "The expand button is visible");
+  EventUtils.synthesizeMouseAtCenter(expand, {});
+  // This must hold synchronously, before the animation's first await.
+  is(gBrowser.selectedTab, tab, "Clicking Expand immediately selects the expanded tab");
+  ok(tab.selected && !parent.selected, "Only the expanded tab is logically selected");
+  await TestUtils.waitForCondition(
+    () => !gZenGlanceManager.animatingFullOpen && !tab.hasAttribute("zen-glance-tab"),
+    "The expansion finishes"
+  );
+  return tab;
+}
+
+async function checkOwnerSteps(kind, refreshMRU = false) {
+  const originalTabs = new Set(gBrowser.tabs);
+  await SpecialPowers.pushPrefEnv({ set: [
+    ["browser.ctrlTab.sortByRecentlyUsed", true],
+    ["zen.ctrlTab.show-pending-tabs", true],
+    ["whimsy.feature.ctrl-tab", true],
+    ["zen.glance.enabled", true],
+    ["zen.glance.open-essential-external-links", true],
+    ["zen.glance.activation-method", "alt"],
+    ["zen.tabs.rename-tabs", true],
+    ["zen.view.sidebar-expanded", true],
+  ] });
+  const tabs = [];
+  try {
+    // Keep normal tabs in this same space, including more than two MRU entries
+    // so Ctrl+Tab takes the switcher path, not just its two-tab shortcut.
+    for (let i = 0; i < 2; i++) {
+      tabs.push(await BrowserTestUtils.openNewForegroundTab(gBrowser, `data:text/plain,normal${i}`));
+    }
+    const parent = await BrowserTestUtils.openNewForegroundTab(gBrowser, "https://example.com/");
+    tabs.push(parent);
+    if (kind == "pinned") {
+      gBrowser.pinTab(parent);
+    } else if (kind == "essential") {
+      gZenPinnedTabManager.addToEssentials(parent);
+    }
+    ok(tabs.slice(0, 2).every(t => !t.pinned && t.getAttribute("zen-workspace-id") == gZenWorkspaces.activeWorkspace),
+      `${kind}: normal tabs remain in the parent's space`);
+    const expanded = await expandClickedLink(parent, kind != "normal", refreshMRU);
+    tabs.push(expanded);
+    await assertShown(expanded, `${kind}: expanded from a real link`);
+    is(gZenGlanceManager.getTabOrGlanceChild(parent), parent, `${kind}: the parent no longer redirects to a Glance`);
+    ok(gBrowser.tabs.includes(expanded), `${kind}: expanded tab belongs to the strip`);
+    Assert.deepEqual(ctrlTab.tabList.slice(0, 2), [expanded, parent], `${kind}: expansion immediately records MRU`);
+
+    // The owner's first action: no intervening programmatic tab selection.
+    await quickCtrlTab();
+    await assertShown(parent, `${kind}: first Ctrl+Tab returns to the parent`);
+    await quickCtrlTab();
+    await assertShown(expanded, `${kind}: Ctrl+Tab returns to the expanded page`);
+    await heldCtrlTab();
+    await assertShown(parent, `${kind}: the visible MRU switcher returns to the parent`);
+    await quickCtrlTab();
+    await assertShown(expanded, `${kind}: back before clicking the parent`);
+
+    const target = kind == "essential" ? parent : parent.querySelector(".tab-label-container");
+    parent.scrollIntoView({ block: "nearest" });
+    await TestUtils.waitForCondition(() => BrowserTestUtils.isVisible(target), `${kind}: parent click target is visible`);
+    EventUtils.synthesizeMouseAtCenter(parent, {});
+    await assertShown(parent, `${kind}: clicking the parent selects it`);
+    ok(!document.getElementById("tab-label-input"), `${kind}: first parent click opens no rename editor`);
+    ok(!document.documentElement.hasAttribute("zen-renaming-tab"), `${kind}: no rename mode`);
+
+    // Verify the mouse route directly from a newly expanded Glance too.
+    const second = await expandClickedLink(parent, kind != "normal", refreshMRU);
+    tabs.push(second);
+    EventUtils.synthesizeMouseAtCenter(target, {});
+    await assertShown(parent, `${kind}: direct click after expanding selects the parent`);
+    ok(!document.getElementById("tab-label-input"), `${kind}: direct click opens no editor`);
+    ok(!document.documentElement.hasAttribute("zen-renaming-tab"), `${kind}: direct click leaves rename mode off`);
+  } finally {
+    EventUtils.synthesizeKey("VK_CONTROL", { type: "keyup" });
+    ctrlTab.close();
+    EventUtils.synthesizeKey("KEY_Escape", {});
+    // Include a tab whose opening/expansion failed before it could be recorded.
+    for (const tab of gBrowser.tabs.filter(t => !originalTabs.has(t)).reverse()) {
+      if (tab.hasAttribute("zen-essential")) {
+        gZenPinnedTabManager.removeEssentials(tab);
+      }
+      if (tab.isConnected) {
+        BrowserTestUtils.removeTab(tab);
+      }
+    }
+    await SpecialPowers.popPrefEnv();
+  }
+}
+
+add_task(async function owner_steps_from_pinned_with_normal_tabs() {
+  await checkOwnerSteps("pinned");
+});
+
+add_task(async function owner_steps_from_essential_with_normal_tabs() {
+  await checkOwnerSteps("essential");
+});
+
+add_task(async function owner_steps_from_normal_tab() {
+  await checkOwnerSteps("normal");
+});
+
+add_task(async function from_pinned_after_history_refresh_during_glance() {
+  await checkOwnerSteps("pinned", true);
+});
+
 async function checkSwitching(makeParent, cleanupParent, label, { onlyPinned = false } = {}) {
   await SpecialPowers.pushPrefEnv({ set: [["browser.ctrlTab.sortByRecentlyUsed", true]] });
   const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, "data:text/plain,other");

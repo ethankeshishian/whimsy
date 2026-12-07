@@ -1376,6 +1376,28 @@ HOTFIXES = [
         "old": '    this.#handleZenFolderPinning();\n    gBrowser.moveTabAfter(this.#currentTab, this.#currentParentTab);\n\n    if (this.#currentTab.hasAttribute("zen-workspace-id")) {\n      // the glance may have been opened in another space (e.g. from an essential,\n      // which is shared between spaces). the tab now lives in the current space,\n      // keep its id in sync\n      this.#currentTab.setAttribute(\n        "zen-workspace-id",\n        gZenWorkspaces.activeWorkspace\n      );\n    }\n',
         "new": '    if (this.#currentTab.hasAttribute("zen-workspace-id")) {\n      // the glance may have been opened in another space (e.g. from an essential,\n      // which is shared between spaces). the tab now lives in the current space,\n      // keep its id in sync\n      this.#currentTab.setAttribute(\n        "zen-workspace-id",\n        gZenWorkspaces.activeWorkspace\n      );\n    }\n\n    // Whimsy hotfix: a Glance from a pinned tab, a folder, or an Essential\n    // expands into a normal tab at the top of this space\'s tabs.\n    if (this.#currentParentTab.pinned) {\n      const strip = gZenWorkspaces.activeWorkspaceStrip;\n      const first = [...strip.children].find(\n        el =>\n          el !== this.#currentTab &&\n          el.matches("tab:not([zen-empty-tab], [zen-glance-tab]), tab-group, tab-split-view-wrapper")\n      );\n      if (first) {\n        gBrowser.moveTabBefore(this.#currentTab, first);\n      } else {\n        strip.insertBefore(this.#currentTab, strip.lastElementChild);\n        gBrowser.tabContainer._invalidateCachedTabs();\n      }\n    } else {\n      this.#handleZenFolderPinning();\n      gBrowser.moveTabAfter(this.#currentTab, this.#currentParentTab);\n    }\n',
     },
+    {
+        "id": "glance-parent-logical-selection",
+        "file": "src/zen/glance/ZenGlanceManager.mjs",
+        "why": "An external link can reuse an already-selected tab. Marking "
+               "its parent selected too survives the selectedTab no-op and "
+               "makes a later parent click look like a rename click.",
+        "old": "    currentTab._selected = true;\n    const newTab =\n",
+        "new": "    // Whimsy: #setGlanceStates highlights the parent visually; keep logical selection unique.\n"
+               "    const newTab =\n",
+    },
+    {
+        "id": "glance-expand-selection-and-mru",
+        "file": "src/zen/glance/ZenGlanceManager.mjs",
+        "why": "Promoting an already-selected Glance emits no TabSelect, "
+               "so register it in MRU immediately and reconcile the parent's "
+               "logical selection before any expansion animation awaits.",
+        "old": '    this.#currentParentTab.removeAttribute("glance-id");\n'
+               '    gBrowser.selectedTab = this.#currentTab;\n',
+        "new": '    this.#currentParentTab.removeAttribute("glance-id");\n'
+               '    ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyGlance.sys.mjs")\n'
+               '      .WhimsyGlance.selectExpandedTab(window, this.#currentTab, this.#currentParentTab);\n',
+    },
     # batch3glance: Glance size. Zen hard-codes 80% in the arc animation and
     # in the final width; both read Whimsy's chosen width instead.
     {
