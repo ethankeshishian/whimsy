@@ -1466,6 +1466,9 @@ export const WhimsyWebKit = {
     // delegated toolbar handlers. Click/command are follow-ups, not toggles.
     const puzzleBtn = doc.getElementById("unified-extensions-button");
     const onPuzzleCommand = event => {
+      if (event.currentTarget == win && event.target != puzzleBtn) {
+        return;
+      }
       if (win._whimsyQuickWindow || !this.engineUIAvailable(win)) {
         return;
       }
@@ -1496,7 +1499,12 @@ export const WhimsyWebKit = {
       }
     };
     puzzleBtn?.addEventListener("mousedown", onPuzzleCommand, true);
-    puzzleBtn?.addEventListener("keypress", onPuzzleCommand, true);
+    // Firefox takes toolbar keys in the capture phase on navigator-toolbox,
+    // which runs before the button's own listeners, so catch them on the
+    // window first.
+    if (puzzleBtn) {
+      win.addEventListener("keypress", onPuzzleCommand, true);
+    }
     puzzleBtn?.addEventListener("command", onPuzzleCommand, true);
     puzzleBtn?.addEventListener("click", onPuzzleCommand, true);
 
@@ -1546,7 +1554,7 @@ export const WhimsyWebKit = {
           Services.prefs.removeObserver(pref, onPrefChange);
         }
         puzzleBtn?.removeEventListener("mousedown", onPuzzleCommand, true);
-        puzzleBtn?.removeEventListener("keypress", onPuzzleCommand, true);
+        win.removeEventListener("keypress", onPuzzleCommand, true);
         puzzleBtn?.removeEventListener("command", onPuzzleCommand, true);
         puzzleBtn?.removeEventListener("click", onPuzzleCommand, true);
       },
