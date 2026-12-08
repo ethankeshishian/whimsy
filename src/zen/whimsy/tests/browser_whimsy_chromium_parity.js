@@ -28,6 +28,9 @@ const { TabUnloader } = ChromeUtils.importESModule(
 );
 
 requestLongerTimeout(4);
+Services.scriptloader.loadSubScript(
+  "chrome://mochikit/content/tests/SimpleTest/NativeKeyCodes.js", this
+);
 
 function svc() {
   return WhimsyChromiumSpike.service;
@@ -296,7 +299,7 @@ function add_parity_task(fn) {
       if (menu && (menu.state == "open" || menu.state == "showing")) {
         const hidden = BrowserTestUtils.waitForEvent(menu, "popuphidden");
         menu.hidePopup();
-        await hidden;
+        await shortcutStep(hidden, "Close the Chromium task context menu");
       }
       if (tabsBefore.has(selectedBefore) && selectedBefore.isConnected) {
         gBrowser.selectedTab = selectedBefore;
@@ -348,6 +351,30 @@ function nativeMouse(type, screenX, screenY, button = 0) {
       resolve
     )
   );
+}
+
+// Log names/ids explicitly: JSON.stringify(activeElement) only shows expandos.
+function chromeFocusSnapshot(tab) {
+  const active = document.activeElement;
+  return JSON.stringify({
+    activeElement: { tag: active?.localName, id: active?.id, class: active?.className },
+    activeIsURLBarInput: active == gURLBar.inputField,
+    browserVisibility: getComputedStyle(tab.linkedBrowser).visibility,
+    documentHasFocus: document.hasFocus(), activeWindow: Services.focus.activeWindow == window,
+    focused: gURLBar.focused, wrapperFocused: gURLBar.hasAttribute("focused"),
+    viewOpen: gURLBar.view.isOpen, popover: gURLBar.matches(":popover-open"),
+  });
+}
+
+function assertChromeReleasedForEngine() {
+  // WebKit's placeholder is deliberately visibility:hidden and cannot take
+  // DOM focus. Native firstResponder plus released chrome is the invariant.
+  Assert.notEqual(document.activeElement, gURLBar.inputField,
+    "Native page focus releases Gecko's URL-bar input");
+  Assert.ok(!gURLBar.focused, "The native page does not leave a focused URL-bar wrapper");
+  Assert.ok(!gURLBar.hasAttribute("focused"), "The URL-bar blur handler cleared its focused attribute");
+  Assert.ok(!gURLBar.view.isOpen, "Native page focus closes the URL-bar results view");
+  Assert.ok(!gURLBar.matches(":popover-open"), "Native page focus closes the URL-bar popover");
 }
 
 // The screen (CSS px) centre of an element in a Chromium page.
@@ -439,6 +466,358 @@ async function activate(popup, id) {
   }
   await hidden;
 }
+
+// ---------------------------------------------------------------------------
+// Native page-first shortcuts and the CEF unhandled-key callback.
+
+// A missing native callback/load/event must fail this step, not stall the task.
+async function shortcutStep(promise, message) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_resolve, reject) => {
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      timer = setTimeout(() => reject(new Error(`${message} timed out after 10 s`)), 10000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Async native evaluation can itself stall; cap the whole condition at 10 s,
+// and cancel polling on success, failure, or timeout (including in-flight checks).
+function shortcutCondition(condition, message) {
+  return new Promise((resolve, reject) => {
+    let pollTimer;
+    let finished = false;
+    const finish = error => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(pollTimer);
+      clearTimeout(deadline);
+      if (error) reject(error);
+      else resolve();
+    };
+    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+    const deadline = setTimeout(() => finish(new Error(`${message} timed out after 10 s`)), 10000);
+    const check = async () => {
+      try {
+        if (await condition()) {
+          finish();
+          return;
+        }
+      } catch (error) {
+        finish(error);
+        return;
+      }
+      if (!finished) {
+        // Poll the real condition, with one native evaluation in flight.
+        // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+        pollTimer = setTimeout(check, 100);
+      }
+    };
+    check();
+  });
+}
+
+add_parity_task(async function test_page_first_native_shortcuts() {
+  if (!requireChromium()) {
+    return;
+  }
+  const keyDown = (code, mods, chars) => shortcutStep(new Promise(resolve =>
+    EventUtils.synthesizeNativeKey(EventUtils.KEYBOARD_LAYOUT_EN_US,
+      code, mods, chars, chars, resolve)), `Chromium native key ${chars}`);
+  const tab = await shortcutStep(openChromiumTab(), "Open and load the Chromium shortcut tab");
+  const evaluate = script => shortcutStep(svc().evaluate(
+    WhimsyEngineTabs.stateOf(tab).id, script), "Evaluate in the Chromium shortcut tab");
+  const url = tab.linkedBrowser.currentURI.spec;
+  const commands = [];
+  const onCommand = event => commands.push(event.target.id);
+  document.addEventListener("command", onCommand, true);
+  await shortcutStep(SpecialPowers.pushPrefEnv({ set: [
+    ["whimsy.feature.copy", true], ["zen.urlbar.replace-newtab", false],
+  ] }), "Chromium shortcut preferences: SpecialPowers.pushPrefEnv");
+  try {
+    closeToasts(window);
+    await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Previous toasts closed");
+    await evaluate(`
+      document.body.innerHTML = '<input id="editor" value="Chromium editor copy">';
+      window.__keys = [];
+      window.__block = false;
+      addEventListener('keydown', e => {
+        __keys.push(e.key.toLowerCase());
+        if (__block && e.metaKey && ['a', 'b', 'c', 'k', 't', 'x', 'v', 'z'].includes(e.key.toLowerCase())) e.preventDefault();
+        if (__block && e.key.toLowerCase() == 'j') e.preventDefault();
+      }); true`);
+    WhimsyEngineTabs.focusTab(tab);
+    SpecialPowers.clipboardCopyString("");
+    await keyDown(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");
+    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url, "CEF's unhandled Cmd+Shift+C copies the real Chromium URL");
+    await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId.startsWith("whimsy-copy")), "Unhandled copy shows its toast");
+    Assert.equal(commands.filter(id => id == "cmd_zenCopyCurrentURL").length, 1, "CEF forwards the unhandled key exactly once");
+    Assert.ok(JSON.parse(await evaluate("JSON.stringify(__keys)")).includes("c"), "Chromium saw the shortcut first");
+    closeToasts(window);
+    await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Copy toast closed");
+
+    commands.length = 0;
+    await evaluate("window.__keys = []; window.__block = true; true");
+    SpecialPowers.clipboardCopyString("page-handled sentinel");
+    for (const [code, mods, chars] of [
+      [MAC_VK_ANSI_B, { metaKey: true }, "b"],
+      [MAC_VK_ANSI_K, { metaKey: true }, "k"],
+      [MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C"],
+      [MAC_VK_ANSI_C, { metaKey: true }, "c"],
+      [MAC_VK_ANSI_J, {}, "j"],
+    ]) {
+      await keyDown(code, mods, chars);
+    }
+    await TestUtils.waitForCondition(async () => {
+      const seen = JSON.parse(await evaluate("JSON.stringify(__keys)"));
+      return ["b", "k", "c", "j"].every(k => seen.includes(k)) &&
+        seen.filter(k => k == "c").length == 2;
+    }, "Chromium delivered all page-first keys to the preventDefault handler");
+    Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "Handled Chromium copy never reaches Gecko");
+    Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled copy leaves the clipboard alone");
+    Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled copy shows no toast");
+
+    // Prevented native editing must not queue a frame command, even with a
+    // real editable selection. Undo/redo are particularly sensitive to doubles.
+    await evaluate("editor.focus(); editor.setSelectionRange(2, 5); true");
+    WhimsyEngineTabs.focusTab(tab);
+    const blockedEditsBefore = stats().handlerCalls.QueueNativeEdit ?? 0;
+    for (const [code, mods, chars] of [
+      [MAC_VK_ANSI_A, { metaKey: true }, "a"],
+      [MAC_VK_ANSI_C, { metaKey: true }, "c"],
+      [MAC_VK_ANSI_X, { metaKey: true }, "x"],
+      [MAC_VK_ANSI_V, { metaKey: true }, "v"],
+      [MAC_VK_ANSI_Z, { metaKey: true }, "z"],
+      [MAC_VK_ANSI_Z, { metaKey: true, shiftKey: true }, "Z"],
+    ]) {
+      await keyDown(code, mods, chars);
+    }
+    await keyDown(MAC_VK_ANSI_J, {}, "j");
+    // The handler also prevents the barrier's text insertion into the field.
+    const blocked = JSON.parse(await evaluate("JSON.stringify({value: editor.value, start: editor.selectionStart, end: editor.selectionEnd})"));
+    Assert.equal(stats().handlerCalls.QueueNativeEdit ?? 0, blockedEditsBefore,
+      "preventDefault never queues a native edit command");
+    Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Prevented edit chords keep the clipboard");
+    Assert.deepEqual(blocked, { value: "Chromium editor copy", start: 2, end: 5 },
+      "Prevented editing preserves the field and its selection");
+    await evaluate("editor.blur(); true");
+
+    const reserved = WhimsyEngineTabs.reservedShortcutsOf(tab);
+    info(`Chromium reserved shortcuts sent to tab: ${JSON.stringify(reserved)}`);
+    info(`Chromium engine tab focused before Cmd+T: ${svc().isFocused(WhimsyEngineTabs.stateOf(tab).id)}`);
+    info(`Chromium keyboard callbacks before Cmd+T: ${JSON.stringify(stats().handlerCalls)}`);
+    Assert.ok(reserved.some(s => s.key == "t" && s.meta && !s.ctrl && !s.alt && !s.shift),
+      "The Chromium tab received the reserved accel+t binding");
+    Assert.ok(svc().isFocused(WhimsyEngineTabs.stateOf(tab).id), "CEF owns native focus before reserved Cmd+T");
+    // This assertion concerns TabOpen, not whether the new tab navigates.
+    // The about:blank mode resolves on TabOpen even for an unloaded new tab.
+    const opened = BrowserTestUtils.waitForNewTab(gBrowser, "about:blank");
+    const count = gBrowser.tabs.length;
+    let newTab;
+    try {
+      await keyDown(MAC_VK_ANSI_T, { metaKey: true }, "t");
+      newTab = await shortcutStep(opened, "Reserved Chromium Cmd+T must open a new tab");
+    } finally {
+      // Also emit on a timeout, to distinguish monitor/focus/CEF delivery
+      // from an opened tab whose navigation did not satisfy the old waiter.
+      info(`Chromium Cmd+T result: tabs=${gBrowser.tabs.length}, before=${count}, commands=${JSON.stringify(commands)}, callbacks=${JSON.stringify(stats().handlerCalls)}`);
+    }
+    Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens one tab");
+    Assert.ok(!JSON.parse(await evaluate("JSON.stringify(__keys)")).includes("t"), "Chromium never receives reserved Cmd+T");
+    BrowserTestUtils.removeTab(newTab);
+    gBrowser.selectedTab = tab;
+
+    await evaluate("window.__block = false; document.getElementById('editor').focus(); true");
+    WhimsyEngineTabs.focusTab(tab);
+    const callsBeforeSelect = { ...stats().handlerCalls };
+    await keyDown(MAC_VK_ANSI_A, { metaKey: true }, "a");
+    try {
+      await shortcutCondition(async () => JSON.parse(await evaluate(
+        "JSON.stringify(editor.selectionStart == 0 && editor.selectionEnd == editor.value.length)")),
+      "Plain Cmd+A selects the whole Chromium field");
+    } finally {
+      info(`Chromium after Cmd+A: ${await evaluate("JSON.stringify({ active: document.activeElement?.id, start: editor.selectionStart, end: editor.selectionEnd, keys: __keys })")}, callbacks before=${JSON.stringify(callsBeforeSelect)} after=${JSON.stringify(stats().handlerCalls)}, keyboard events=${JSON.stringify(stats().keyboardEvents)}`);
+    }
+    Assert.equal(stats().handlerCalls["NativeEdit.selectAll"] - (callsBeforeSelect["NativeEdit.selectAll"] ?? 0), 1,
+      "Declined Cmd+A runs one focused-frame Select All");
+    Assert.equal(stats().handlerCalls.QueueGeckoKey ?? 0, callsBeforeSelect.QueueGeckoKey ?? 0,
+      "A native edit is not also queued to Gecko");
+    const callsBeforeCopy = { ...stats().handlerCalls };
+    await keyDown(MAC_VK_ANSI_C, { metaKey: true }, "c");
+    try {
+      await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+    } finally {
+      info(`Chromium Cmd+C state: focused=${WhimsyEngineTabs.isTabFocused(tab)}, cmd_copy disabled=${document.getElementById("cmd_copy").getAttribute("disabled")}, clipboard=${JSON.stringify(SpecialPowers.getClipboardData("text/plain"))}, callbacks before=${JSON.stringify(callsBeforeCopy)} after=${JSON.stringify(stats().handlerCalls)}, keyboard events=${JSON.stringify(stats().keyboardEvents)}, page keys=${await evaluate("JSON.stringify(__keys)")}`);
+    }
+    Assert.equal(stats().handlerCalls["NativeEdit.copy"] - (callsBeforeCopy["NativeEdit.copy"] ?? 0), 1,
+      "Declined Cmd+C runs one focused-frame Copy");
+    Assert.equal(stats().handlerCalls.QueueGeckoKey ?? 0, callsBeforeCopy.QueueGeckoKey ?? 0,
+      "Cmd+C does not also queue key_copy/goDoCommand in Gecko");
+
+    // The Edit menu uses the same command entry point, without a key event.
+    SpecialPowers.clipboardCopyString("Chromium menu sentinel");
+    goUpdateCommand("cmd_copy");
+    Assert.ok(!document.getElementById("cmd_copy").hasAttribute("disabled"),
+      "The Edit-menu Copy command is enabled with Chromium native focus");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy",
+      "Edit-menu cmd_copy copies the focused Chromium selection");
+    SpecialPowers.clipboardCopyString("Chromium cut sentinel");
+    await keyDown(MAC_VK_ANSI_X, { metaKey: true }, "x");
+    await shortcutCondition(async () =>
+      SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy" &&
+      (await evaluate("document.getElementById('editor').value")) == "",
+    "Cmd+X cuts the Chromium selection to the clipboard");
+    await keyDown(MAC_VK_ANSI_V, { metaKey: true }, "v");
+    await shortcutCondition(async () =>
+      (await evaluate("document.getElementById('editor').value")) == "Chromium editor copy",
+    "Cmd+V restores the cut Chromium text");
+
+    const editCounts = { ...stats().handlerCalls };
+    await keyDown(MAC_VK_ANSI_Z, { metaKey: true }, "z");
+    await shortcutCondition(async () => (await evaluate("editor.value")) == "",
+      "Cmd+Z undoes the Chromium paste once");
+    await keyDown(MAC_VK_ANSI_Z, { metaKey: true, shiftKey: true }, "Z");
+    await shortcutCondition(async () => (await evaluate("editor.value")) == "Chromium editor copy",
+      "Cmd+Shift+Z redoes the Chromium paste once");
+    for (const command of ["undo", "redo"]) {
+      Assert.equal(stats().handlerCalls[`NativeEdit.${command}`] - (editCounts[`NativeEdit.${command}`] ?? 0), 1,
+        `One frame ${command} per native chord`);
+    }
+
+    // Typed text, not a scripted value: a scripted value keeps the page-URL
+    // state, and the URL bar then copies the page's URL instead.
+    gURLBar.focus();
+    gURLBar.select();
+    EventUtils.sendString("Chromium URL bar copy", window);
+    gURLBar.inputField.select();
+    Assert.ok(!WhimsyEngineTabs.isTabFocused(tab), "The URL bar released Chromium native focus");
+    SpecialPowers.clipboardCopyString("Chromium chrome sentinel");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium URL bar copy",
+      "cmd_copy with the URL bar focused copies Gecko chrome text");
+    Assert.equal(await evaluate("document.getElementById('editor').value"), "Chromium editor copy",
+      "Chrome copy leaves the Chromium editor intact");
+  } finally {
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    SpecialPowers.clipboardCopyString("");
+    document.removeEventListener("command", onCommand, true);
+    closeToasts(window);
+    await shortcutStep(SpecialPowers.popPrefEnv(), "Chromium shortcut preferences: SpecialPowers.popPrefEnv");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Shared overlay masks
+
+add_parity_task(async function test_chromium_rounded_toast_exits_clear_exclusions() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await shortcutStep(openChromiumTab(), "Open the Chromium toast tab");
+  const realService = svc();
+  const frames = [], sentSources = [];
+  const logFrame = phase => {
+    const sources = [];
+    const current = WhimsyEngineTabs.collectOverlayExclusions(window, sources);
+    info(`Chromium toast ${phase}: ${JSON.stringify({ frame: frames.at(-1),
+      sentSources: sentSources.at(-1), current, sources,
+      containerChildren: document.getElementById("zen-toast-container").children.length,
+      urlbarFocused: gURLBar.focused, urlbarOpen: gURLBar.view.isOpen })}`);
+  };
+  WhimsyChromiumSpike._service = new Proxy(Object.create(null), {
+    get(_target, key) {
+      if (key == "setFrame") {
+        return (...args) => {
+          frames.push(JSON.parse(args[6]));
+          const sources = [];
+          WhimsyEngineTabs.collectOverlayExclusions(window, sources);
+          sentSources.push(sources);
+          return realService.setFrame(...args);
+        };
+      }
+      const value = realService[key];
+      return typeof value == "function" ? value.bind(realService) : value;
+    },
+  });
+  try {
+    await SpecialPowers.pushPrefEnv({ set: [["ui.prefersReducedMotion", 0]] });
+    closeToasts(window);
+    await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length,
+      "Previous Chromium toasts closed");
+    for (const dark of [false, true]) {
+      await shortcutStep(whimsySetScheme(dark), "Apply the Chromium toast colour scheme");
+      try {
+        // Exercise both routes from a typed, open results view.
+        for (const route of ["focusTab", "native click"]) {
+          gURLBar.select();
+          EventUtils.sendString("Chromium focus reconciliation", window);
+          await TestUtils.waitForCondition(() => gURLBar.focused && gURLBar.view.isOpen &&
+            gURLBar.matches(":popover-open"), "Chromium starts with focused, open URL-bar results");
+          info(`Chromium before ${route}: ${chromeFocusSnapshot(tab)}`);
+          if (route == "focusTab") {
+            WhimsyEngineTabs.focusTab(tab);
+          } else {
+            await shortcutStep(realService.evaluate(WhimsyEngineTabs.stateOf(tab).id,
+              "window.focusClicks = 0; addEventListener('mousedown', () => ++window.focusClicks, { once: true }); true"),
+            "Install the Chromium focus-click observer");
+            const page = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+            const x = page.x + page.width * 0.8, y = page.y + page.height * 0.8;
+            Assert.equal(WhimsyEngineTabs.hitTestAtTab(tab, x, y), "chromium", "The focus click lands on the uncovered native page");
+            for (const type of ["mousemove", "mousedown", "mouseup"]) {
+              await shortcutStep(nativeMouse(type, window.mozInnerScreenX + x, window.mozInnerScreenY + y),
+                `Chromium focus ${type}`);
+            }
+            await shortcutCondition(async () => (await shortcutStep(realService.evaluate(
+              WhimsyEngineTabs.stateOf(tab).id, "window.focusClicks"), "Read Chromium focus clicks")) == 1,
+            "The focus click reaches Chromium once");
+          }
+          info(`Chromium after ${route}: ${chromeFocusSnapshot(tab)}`);
+          await TestUtils.waitForCondition(() => !gURLBar.focused && !gURLBar.view.isOpen &&
+            !gURLBar.matches(":popover-open"), "Chromium page focus releases and collapses the URL bar");
+          assertChromeReleasedForEngine();
+          Assert.ok(WhimsyEngineTabs.isTabFocused(tab), "Chromium retains native focus after the chrome handoff");
+        }
+        await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0,
+          "The collapsed URL bar leaves no Chromium paint exclusion");
+        const toast = gZenUIManager.toasts.open("whimsy-copy-toast", {
+          timeout: 0, l10nArgs: { count: 1, stripped: "no" },
+        });
+        try {
+          await shortcutStep(toast.shown, "Chromium toast entrance");
+          await TestUtils.waitForCondition(() => frames.at(-1)?.some(r => r[4] > 0),
+            "Chromium receives the rounded toast paint region automatically");
+          logFrame("shown");
+          Assert.ok(frames.at(-1).every(r => r[4] == "hit" || r[4] > 0),
+            "Chromium has no rectangular paint wrapper behind the toast");
+          await whimsyShot(`chromium-copy-toast-${dark ? "dark" : "light"}`);
+          await shortcutStep(toast.close(), "Chromium toast exit");
+          logFrame("exit finished");
+          try {
+            await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0,
+              "The final Chromium toast exit sends an empty native exclusion list");
+          } finally {
+            logFrame("final");
+          }
+          Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [],
+            "The empty toast container leaves no Chromium hole");
+        } finally {
+          await toast.close({ instant: true });
+        }
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
+    }
+  } finally {
+    WhimsyChromiumSpike._service = realService;
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    await SpecialPowers.popPrefEnv();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Discards

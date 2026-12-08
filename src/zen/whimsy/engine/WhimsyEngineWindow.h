@@ -36,11 +36,16 @@ nsresult SampleWindowColor(mozIDOMWindowProxy* aWindow, double aX, double aY,
 
 // One engine page shown below Gecko's view: its rounded rect in the
 // ChildView, and the in-window overlays Whimsy keeps above it.
+struct OverlayRect {
+  NSRect mRect = NSZeroRect;
+  CGFloat mRadius = 0;
+};
+
 struct EngineHole {
   NSRect mRect = NSZeroRect;
   CGFloat mRadius = 0;
   // Overlays Gecko draws and takes clicks for.
-  std::vector<NSRect> mExclusions;
+  std::vector<OverlayRect> mExclusions;
   // Areas Gecko takes clicks for but doesn't draw over the page: native
   // popup windows, or a tab-modal prompt's overlay, which makes the whole
   // page modal while the prompt's box (in mExclusions) is the only part drawn.
@@ -49,8 +54,8 @@ struct EngineHole {
 
 // Parses the exclusion list WhimsyEngineTabs sends with a page's frame:
 // [[x, y, width, height], ...] in ChildView coordinates, where an entry with
-// a fifth element "hit" is hit-test only.
-void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+// a fifth element "hit" is hit-test only, or a number is the corner radius.
+void ParseExclusions(const nsAString& aJson, std::vector<OverlayRect>& aDrawn,
                      std::vector<NSRect>& aHitOnly);
 
 // Sets the holes aOwner (one per engine service) has in aChildView, then
@@ -89,6 +94,25 @@ using FocusedEngineTabFinder =
 // shortcut pressed in a focused engine page goes to Gecko's ChildView
 // instead. The monitor is removed at shutdown.
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder);
+
+// Actual mouse downs delivered to an engine's native subtree bypass Gecko's
+// DOM focus handlers. Called after AppKit delivers the click, with its hit
+// view retained for that turn. The engine checks visibility/current native
+// focus and notifies its tab listener to reconcile chrome focus. Chrome
+// overlays/popups are excluded by the window's real native hit test.
+using EnginePageClickHandler = bool (*)(NSView* aHit);
+void EnsurePageClickMonitor(EnginePageClickHandler aHandler);
+
+// Engine callbacks can receive keys without the AppKit local monitor. Use
+// the same reservation policy, focus guard, and event-local dispatch marker.
+bool ForwardReservedKey(NSView* aChildView, NSView* aHost,
+                        const std::vector<ReservedShortcut>& aShortcuts,
+                        NSEvent* aEvent);
+
+// Only call after the engine declines a key. Dispatch directly to ChildView
+// once, without re-entering AppKit/the engine. Reject stale native focus.
+// Declined edit keys use the window's focus-gated engine command controller.
+bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent);
 
 // W32 gaps: macOS's spell checker, which both engines check spelling with.
 // The languages it has and the one it checks in, as JSON {list, current}

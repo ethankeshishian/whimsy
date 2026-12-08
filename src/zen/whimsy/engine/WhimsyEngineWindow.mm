@@ -124,6 +124,9 @@ static constexpr size_t kMaxKeyFinders = 4;
 static FocusedEngineTabFinder gKeyFinders[kMaxKeyFinders] = {};
 static size_t gKeyFinderCount = 0;
 static id gKeyMonitor = nil;
+static EnginePageClickHandler gPageClickHandlers[kMaxKeyFinders] = {};
+static size_t gPageClickHandlerCount = 0;
+static id gPageClickMonitor = nil;
 
 // The engine's view (a WKWebView) sits below Gecko's view, and Gecko paints
 // the window's backdrop (the space's theme gradient, the translucent dark
@@ -167,9 +170,12 @@ static void UpdateHoleMask(NSView* aChildView,
       } else {
         CGPathAddRect(path, nullptr, hole);
       }
-      for (const NSRect& excl : entry->mExclusions) {
+      for (const OverlayRect& excl : entry->mExclusions) {
         CALayer* keep = [CALayer layer];
-        keep.frame = [aChildView convertRectToLayer:excl];
+        keep.frame = [aChildView convertRectToLayer:excl.mRect];
+        keep.cornerRadius = std::min({excl.mRadius,
+                                      keep.bounds.size.width / 2,
+                                      keep.bounds.size.height / 2});
         keep.contentsScale = mask.contentsScale;
         keep.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         [mask addSublayer:keep];
@@ -366,8 +372,8 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
       }
       shown.push_back(&hole);
       std::vector<NSRect> pieces = {hole.mRect};
-      for (const NSRect& excl : hole.mExclusions) {
-        pieces = SubtractRect(pieces, excl);
+      for (const OverlayRect& excl : hole.mExclusions) {
+        pieces = SubtractRect(pieces, excl.mRect);
       }
       for (const NSRect& excl : hole.mHitOnly) {
         pieces = SubtractRect(pieces, excl);
@@ -385,7 +391,7 @@ void SetWindowHoles(NSView* aChildView, const void* aOwner,
   UpdateHoleMask(aChildView, shown);
 }
 
-void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
+void ParseExclusions(const nsAString& aJson, std::vector<OverlayRect>& aDrawn,
                      std::vector<NSRect>& aHitOnly) {
   aDrawn.clear();
   aHitOnly.clear();
@@ -413,7 +419,13 @@ void ParseExclusions(const nsAString& aJson, std::vector<NSRect>& aDrawn,
     }
     bool hitOnly = arr.count >= 5 && [arr[4] isKindOfClass:[NSString class]] &&
                    [(NSString*)arr[4] isEqualToString:@"hit"];
-    (hitOnly ? aHitOnly : aDrawn).push_back(r);
+    if (hitOnly) {
+      aHitOnly.push_back(r);
+    } else {
+      CGFloat radius = arr.count >= 5 && [arr[4] isKindOfClass:[NSNumber class]]
+                           ? std::max(0.0, [arr[4] doubleValue]) : 0;
+      aDrawn.push_back(OverlayRect{r, radius});
+    }
   }
 }
 
@@ -467,16 +479,21 @@ bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
   unsigned short keyCode = [aEvent keyCode];
   NSString* chars =
       [[aEvent charactersIgnoringModifiers] lowercaseString] ?: @"";
+  // Option can turn a bound letter into a composed character (e.g. ⌥C).
+  // Compare the keyset's letter in the active layout without modifiers.
+  NSString* bindingChars =
+      [[aEvent charactersByApplyingModifiers:0] lowercaseString] ?: chars;
   nsAutoString keyStr;
   nsCocoaUtils::GetStringForNSString(chars, keyStr);
+  nsAutoString bindingKeyStr;
+  nsCocoaUtils::GetStringForNSString(bindingChars, bindingKeyStr);
 
   // Ctrl+Tab and Ctrl+Shift+Tab are always reserved for Whimsy tab switching.
   if (ctrl && !cmd && !opt && keyCode == 48) {
     return true;
   }
 
-  // Dynamic reserved shortcuts discovered from the window's keysets (every
-  // Whimsy binding that uses Control, plus any explicit reserved bindings).
+  // Only the browser-first bindings collected from Gecko's live keysets.
   for (const auto& s : aShortcuts) {
     if (s.mCtrl != ctrl || s.mShift != shift || s.mAlt != opt ||
         s.mMeta != cmd) {
@@ -485,26 +502,60 @@ bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
     if (s.mKeyCode > 0 && s.mKeyCode == keyCode) {
       return true;
     }
-    if (!s.mKey.IsEmpty() && s.mKey.Equals(keyStr)) {
-      return true;
-    }
-  }
-
-  // Browser-level Cmd shortcuts (Cmd+L, Cmd+T, Cmd+W, Cmd+K, Cmd+R, Cmd+[,
-  // Cmd+], etc.), while leaving standard text-editing Cmd+C/V/X/A/Z to
-  // WKWebView when it holds focus.
-  if (cmd && !ctrl) {
-    bool isEditKey = !opt && ([chars isEqualToString:@"c"] ||
-                              [chars isEqualToString:@"v"] ||
-                              [chars isEqualToString:@"x"] ||
-                              [chars isEqualToString:@"a"] ||
-                              [chars isEqualToString:@"z"]);
-    if (!isEditKey) {
+    if (!s.mKey.IsEmpty() &&
+        (s.mKey.Equals(keyStr) || s.mKey.Equals(bindingKeyStr))) {
       return true;
     }
   }
 
   return false;
+}
+
+static bool CanForwardEngineKey(NSView* aChildView, NSView* aHost,
+                                NSEvent* aEvent) {
+  NSWindow* window = [aHost window];
+  NSResponder* first = [window firstResponder];
+  if (!aChildView || !window || [aChildView window] != window ||
+      [aEvent window] != window || [aEvent type] != NSEventTypeKeyDown ||
+      ![first isKindOfClass:[NSView class]] ||
+      ![(NSView*)first isDescendantOf:aHost]) {
+    return false;
+  }
+  return true;
+}
+
+static void DispatchEngineKey(NSView* aChildView, NSEvent* aEvent) {
+  // The AppKit monitor and engine callbacks can offer the same event.
+  // Mark before entering Gecko, whose command can re-enter native dispatch.
+  static const char kForwardedKey = 0;
+  if (objc_getAssociatedObject(aEvent, &kForwardedKey)) {
+    return;
+  }
+  objc_setAssociatedObject(aEvent, &kForwardedKey, @YES,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [aChildView keyDown:aEvent];
+}
+
+bool ForwardReservedKey(NSView* aChildView, NSView* aHost,
+                        const std::vector<ReservedShortcut>& aShortcuts,
+                        NSEvent* aEvent) {
+  if (!CanForwardEngineKey(aChildView, aHost, aEvent) ||
+      !MatchesReservedShortcut(aShortcuts, aEvent)) {
+    return false;
+  }
+  DispatchEngineKey(aChildView, aEvent);
+  return true;
+}
+
+bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
+  if (!CanForwardEngineKey(aChildView, aHost, aEvent)) {
+    return false;
+  }
+  // The page already declined this key. Standard edit keysets must reach the
+  // window's focus-gated engine controller too; Gecko's parked browser cannot
+  // edit the native firstResponder. Do not intercept before page dispatch.
+  DispatchEngineKey(aChildView, aEvent);
+  return true;
 }
 
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
@@ -541,7 +592,7 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
                                      }
                                      if (MatchesReservedShortcut(*shortcuts,
                                                                  aEvent)) {
-                                       [childView keyDown:aEvent];
+                                       DispatchEngineKey(childView, aEvent);
                                        return nil;
                                      }
                                      return aEvent;
@@ -553,6 +604,54 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
       gKeyMonitor = nil;
     }
     gKeyFinderCount = 0;
+  });
+}
+
+void EnsurePageClickMonitor(EnginePageClickHandler aHandler) {
+  if (aHandler &&
+      std::find(gPageClickHandlers,
+                gPageClickHandlers + gPageClickHandlerCount, aHandler) ==
+          gPageClickHandlers + gPageClickHandlerCount &&
+      gPageClickHandlerCount < kMaxKeyFinders) {
+    gPageClickHandlers[gPageClickHandlerCount++] = aHandler;
+  }
+  if (gPageClickMonitor) {
+    return;
+  }
+  gPageClickMonitor = [[NSEvent
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown |
+                                            NSEventMaskRightMouseDown |
+                                            NSEventMaskOtherMouseDown)
+      handler:^NSEvent*(NSEvent* aEvent) {
+        // Engine hosts can be siblings of the content ChildView. Start at
+        // its parent, as HitTestAt does, so a hole can reach that sibling.
+        NSView* content = aEvent.window.contentView;
+        NSView* root = content.superview ?: content;
+        NSPoint point = root.superview
+            ? [root.superview convertPoint:aEvent.locationInWindow fromView:nil]
+            : aEvent.locationInWindow;
+        NSView* hit = [root hitTest:point];
+        if (hit) {
+          // A copied ObjC block retains hit, not a TabEntry pointer. Do not
+          // move firstResponder during AppKit's mouse dispatch or from CEF's
+          // pump. Each handler re-finds the live entry and checks focus.
+          dispatch_async(dispatch_get_main_queue(), ^{
+            for (size_t i = 0; i < gPageClickHandlerCount; ++i) {
+              if (gPageClickHandlers[i](hit)) {
+                break;
+              }
+            }
+          });
+        }
+        return aEvent;
+      }] retain];
+  RunOnShutdown([] {
+    if (gPageClickMonitor) {
+      [NSEvent removeMonitor:gPageClickMonitor];
+      [gPageClickMonitor release];
+      gPageClickMonitor = nil;
+    }
+    gPageClickHandlerCount = 0;
   });
 }
 

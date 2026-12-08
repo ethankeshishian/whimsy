@@ -32,6 +32,36 @@ ChromeUtils.defineESModuleGetters(lazy, {
 // Marks the contentTitle getter _hookURI puts on an engine tab's browser.
 const ENGINE_TITLE = Symbol("whimsy-engine-title");
 
+const EDIT_COMMANDS = {
+  cmd_copy: "copy",
+  cmd_cut: "cut",
+  cmd_paste: "paste",
+  cmd_pasteNoFormatting: "pasteNoFormatting",
+  cmd_selectAll: "selectAll",
+  cmd_undo: "undo",
+  cmd_redo: "redo",
+  cmd_delete: "delete",
+};
+
+const OVERLAY_SELECTOR = [
+  "#urlbar",
+  "#zen-toast-container",
+  ".zen-toast",
+  ".whimsy-toast",
+  ".zen-glance-overlay",
+  "#zen-glance-sidebar-container",
+  ".zen-glance-background",
+  "findbar",
+  ".whimsy-find-card",
+  "#whimsy-find-card",
+  ".whimsy-surface",
+  ".whimsy-surface-sheet",
+  ".whimsy-side-panel",
+  "dialog",
+  ".dialogStack",
+  "panel",
+].join(", ");
+
 const MAC_KEYCODES = {
   VK_RETURN: 36,
   VK_TAB: 48,
@@ -723,13 +753,35 @@ export const WhimsyEngineTabs = {
   },
 
   focusTab(tab) {
-    const state = this._live(tab);
-    if (!state || !this._svc(state)) {
+    const state = this._engineShown(tab);
+    if (!state || state.win.gBrowser.selectedTab != tab || state.reconcilingFocus) {
       return;
     }
+    state.reconcilingFocus = true;
     try {
-      this._svc(state).focus(state.id);
+      // The parked WebKit browser is visibility:hidden (whimsy-browser.css),
+      // so browser.focus() is a no-op: nsFocusManager leaves the old element
+      // focused when nsIFrame::IsFocusable rejects a hidden target. Clear
+      // Gecko focus instead, then close/cancel the URL-bar query explicitly.
+      // Closing Zen's popover tries selectedBrowser.focus() again; guard its
+      // focusin re-entry for engines with a focusable placeholder (Chromium).
+      try {
+        Services.focus.clearFocus(state.win);
+      } catch {}
+      try {
+        state.win.gURLBar?.view.close();
+      } catch {}
+    } finally {
+      state.reconcilingFocus = false;
+    }
+    try {
+      // A native click may already have focused an editor/iframe. Preserve
+      // that responder unless Gecko's blur/close path moved it to ChildView.
+      if (!this.isTabFocused(tab)) {
+        this._svc(state).focus(state.id);
+      }
     } catch {}
+    this.syncLayout(state.win);
   },
 
   blurTab(tab) {
@@ -752,6 +804,55 @@ export const WhimsyEngineTabs = {
     } catch {
       return false;
     }
+  },
+
+  _installEditController(win) {
+    const focusedState = () => {
+      const tab = win.gBrowser.selectedTab;
+      return this._engineShown(tab) && this.isTabFocused(tab)
+        ? this._live(tab)
+        : null;
+    };
+    const supports = command =>
+      Object.hasOwn(EDIT_COMMANDS, command) && !!focusedState();
+    const controller = {
+      supportsCommand: supports,
+      isCommandEnabled: supports,
+      doCommand: command => {
+        const state = focusedState();
+        if (state && Object.hasOwn(EDIT_COMMANDS, command)) {
+          this._svc(state).editCommand(state.id, EDIT_COMMANDS[command], "");
+        }
+      },
+      onEvent() {},
+    };
+    win.controllers.insertControllerAt(0, controller);
+
+    // nsWindowRoot checks a focused remote browser's Controllers actor BEFORE
+    // window controllers. Gecko focus can remain on our parked browser even
+    // while AppKit's firstResponder is the native engine. Resolve the standard
+    // edit-command entry points here as well, ahead of that stale actor.
+    const originals = {};
+    for (const name of ["goDoCommand", "goUpdateCommand"]) {
+      originals[name] = win[name];
+      win[name] = function(command, ...args) {
+        if (!controller.supportsCommand(command)) {
+          return originals[name].call(this, command, ...args);
+        }
+        if (name == "goDoCommand") {
+          controller.doCommand(command);
+        } else {
+          win.goSetCommandEnabled(command, controller.isCommandEnabled(command));
+        }
+        return undefined;
+      };
+    }
+    return () => {
+      win.controllers.removeController(controller);
+      for (const [name, original] of Object.entries(originals)) {
+        win[name] = original;
+      }
+    };
   },
 
   goBack(tab) {
@@ -856,6 +957,16 @@ export const WhimsyEngineTabs = {
     }
 
     switch (type) {
+      case "page-focus": {
+        // Native page clicks bypass ChildView and therefore DOM focusin.
+        // The event is deferred until AppKit has delivered the click. Ignore
+        // one overtaken by a tab switch, a chrome click, or a destroyed view.
+        if (tab.selected && Services.focus.activeWindow == win &&
+            this._engineShown(tab) && this.isTabFocused(tab)) {
+          this.focusTab(tab);
+        }
+        break;
+      }
       case "title": {
         const title = data || state.uri?.asciiHost || state.url || "";
         state.title = title;
@@ -884,6 +995,7 @@ export const WhimsyEngineTabs = {
           }
           state.url = uri.spec;
           state.uri = uri;
+          this.syncReservedShortcuts(win, state);
           if (tab.selected) {
             this._syncAddressBar(win, tab);
             this.refreshUI(win);
@@ -2113,7 +2225,7 @@ export const WhimsyEngineTabs = {
   // -------------------------------------------------------------------------
   // Layout sync & overlay hole subtraction.
 
-  collectOverlayExclusions(win) {
+  collectOverlayExclusions(win, sources = null) {
     const doc = win?.document;
     if (!doc) {
       return [];
@@ -2121,7 +2233,7 @@ export const WhimsyEngineTabs = {
     const rects = [];
     // A rect marked "hit" takes clicks for Gecko without Gecko drawing over
     // the page there.
-    const addRect = (r, hitOnly = false) => {
+    const addRect = (r, hitOnly = false, radius = 0, el = null, selector = "") => {
       if (!r || r.width <= 1 || r.height <= 1) {
         return;
       }
@@ -2133,48 +2245,94 @@ export const WhimsyEngineTabs = {
       ];
       if (hitOnly) {
         rect.push("hit");
+      } else if (radius > 0) {
+        rect.push(radius);
       }
       rects.push(rect);
+      sources?.push({
+        rect: [...rect], selector,
+        element: el ? `${el.localName}#${el.id}.${el.getAttribute("class") ?? ""}` : "",
+      });
     };
     const isVisibleEl = el => {
       if (!el || !el.isConnected || el.hidden) {
         return false;
       }
-      const cs = win.getComputedStyle(el);
-      if (
-        !cs ||
-        cs.display == "none" ||
-        cs.visibility == "hidden" ||
-        parseFloat(cs.opacity || "1") <= 0.01
-      ) {
+      // checkVisibility also checks display/content-visibility and opacity
+      // on ancestors. A toast in a faded/closed container is not painted.
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
         return false;
       }
-      return true;
+      const r = el.getBoundingClientRect();
+      let left = Math.max(0, r.left);
+      let top = Math.max(0, r.top);
+      let right = Math.min(win.innerWidth, r.right);
+      let bottom = Math.min(win.innerHeight, r.bottom);
+      let opacity = 1;
+      for (let cur = el; cur; cur = cur.parentElement) {
+        const cs = win.getComputedStyle(cur);
+        opacity *= Number(cs.opacity || 1);
+        if (cur.hidden || cur.getAttribute("collapsed") == "true" || opacity <= 0.01) {
+          return false;
+        }
+        if (cur != el) {
+          const clip = cur.getBoundingClientRect();
+          if (["hidden", "clip", "scroll", "auto"].includes(cs.overflowX)) {
+            left = Math.max(left, clip.left);
+            right = Math.min(right, clip.right);
+          }
+          if (["hidden", "clip", "scroll", "auto"].includes(cs.overflowY)) {
+            top = Math.max(top, clip.top);
+            bottom = Math.min(bottom, clip.bottom);
+          }
+        }
+      }
+      return right - left > 1 && bottom - top > 1;
+    };
+    const addElement = (el, selector) => {
+      const r = el.getBoundingClientRect();
+      const cs = win.getComputedStyle(el);
+      // Uniform CSS corners, including the toast's 14px corners. Scale the
+      // radius with the current animated border box. Native masks otherwise
+      // reveal the window backdrop in the transparent corners of that box.
+      const corners = [cs.borderTopLeftRadius, cs.borderTopRightRadius,
+        cs.borderBottomLeftRadius, cs.borderBottomRightRadius];
+      const width = parseFloat(cs.width) + (cs.boxSizing == "border-box" ? 0 :
+        (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) +
+        (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0));
+      const height = parseFloat(cs.height) + (cs.boxSizing == "border-box" ? 0 :
+        (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) +
+        (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0));
+      const radius = corners.every(c => c == corners[0] && /^\d+(\.\d+)?px$/.test(c))
+        ? parseFloat(corners[0]) * Math.min(r.width / (width || r.width), r.height / (height || r.height))
+        : 0;
+      addRect(r, false, radius, el, selector);
     };
 
     // 1. Open command bar / URL bar view / floating URL bar.
     const urlbar = doc.getElementById("urlbar");
     if (
       urlbar &&
-      (urlbar.hasAttribute("open") ||
-        urlbar.hasAttribute("breakout-extend") ||
+      (urlbar.matches(":popover-open") ||
         win.gURLBar?.view?.isOpen)
     ) {
-      if (isVisibleEl(urlbar)) {
-        addRect(urlbar.getBoundingClientRect());
-      }
-      const view = urlbar.querySelector(".urlbarView");
-      if (isVisibleEl(view)) {
-        addRect(view.getBoundingClientRect());
+      // Zen's .urlbar-background paints the whole expanded bar, including
+      // results. The bar and .urlbarView are transparent layout wrappers;
+      // unmasking the latter's square border box exposes Gecko's backdrop.
+      // Legacy open/breakout attributes can outlive the actual popover.
+      const background = urlbar.querySelector(".urlbar-background");
+      if (isVisibleEl(background)) {
+        addElement(background, "#urlbar .urlbar-background");
       }
     }
 
-    // 2. Toasts (#zen-toast-container and individual toasts).
+    // 2. Toast paint surfaces only. The transparent stacking container never
+    // paints an exclusion; its last child's removal must leave no rectangle.
     for (const toast of doc.querySelectorAll(
-      "#zen-toast-container .zen-toast, .zen-toast, .whimsy-toast"
+      "#zen-toast-container .zen-toast, .zen-toast, .whimsy-toast, #zen-toast-container > .whimsy-toast-more"
     )) {
       if (isVisibleEl(toast)) {
-        addRect(toast.getBoundingClientRect());
+        addElement(toast, ".zen-toast, .whimsy-toast, #zen-toast-container > .whimsy-toast-more");
       }
     }
 
@@ -2183,7 +2341,7 @@ export const WhimsyEngineTabs = {
       ".zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background"
     )) {
       if (isVisibleEl(glance)) {
-        addRect(glance.getBoundingClientRect());
+        addElement(glance, ".zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background");
       }
     }
 
@@ -2192,7 +2350,7 @@ export const WhimsyEngineTabs = {
       "findbar:not([hidden]), .whimsy-find-card:not([hidden]), #whimsy-find-card:not([hidden])"
     )) {
       if (isVisibleEl(find)) {
-        addRect(find.getBoundingClientRect());
+        addElement(find, "findbar, .whimsy-find-card, #whimsy-find-card");
       }
     }
 
@@ -2204,7 +2362,7 @@ export const WhimsyEngineTabs = {
         continue;
       }
       if (isVisibleEl(surface)) {
-        addRect(surface.getBoundingClientRect());
+        addElement(surface, ".whimsy-surface, .whimsy-surface-sheet, .whimsy-side-panel, dialog[open]");
       }
     }
 
@@ -2217,8 +2375,8 @@ export const WhimsyEngineTabs = {
     )) {
       const box = overlay.querySelector(".dialogBox");
       if (isVisibleEl(box)) {
-        addRect(box.getBoundingClientRect());
-        addRect(overlay.getBoundingClientRect(), true);
+        addElement(box, ".dialogStack .dialogBox");
+        addRect(overlay.getBoundingClientRect(), true, 0, overlay, ".dialogOverlay");
       }
     }
 
@@ -2242,11 +2400,11 @@ export const WhimsyEngineTabs = {
             top: outer.top - win.mozInnerScreenY,
             width: outer.width,
             height: outer.height,
-          }, true);
+          }, true, 0, panel, "panel");
           continue;
         }
       } catch {}
-      addRect(panel.getBoundingClientRect(), true);
+      addRect(panel.getBoundingClientRect(), true, 0, panel, "panel");
     }
 
     return rects;
@@ -2300,10 +2458,11 @@ export const WhimsyEngineTabs = {
   },
 
   // -------------------------------------------------------------------------
-  // Reserved shortcuts (Ctrl+Tab, Ctrl+Shift+Tab, and every Whimsy binding
-  // that uses Control in the window's keysets).
+  // Browser-first shortcuts. Use Gecko's live <key reserved> declarations
+  // (GlobalKeyListener::IsReservedKey), not a list of Command/Option letters.
+  // Whimsy's Control bindings and Ctrl+Tab also remain browser-first.
 
-  collectReservedShortcuts(win) {
+  collectReservedShortcuts(win, tabState = null) {
     const doc = win?.document;
     const out = [
       {
@@ -2328,28 +2487,46 @@ export const WhimsyEngineTabs = {
     if (!doc) {
       return out;
     }
+    // GlobalKeyListener delegates the default (reserved="pref"/unset) to
+    // nsContentUtils::ShouldBlockReservedKeys: DENY on the "shortcuts"
+    // permission. Use the engine URL, since Gecko is parked on about:blank.
+    const state = tabState ?? this._live(win.gBrowser?.selectedTab);
+    let blockShortcuts = false;
+    if (state?.uri) {
+      try {
+        const principal = Services.scriptSecurityManager.createContentPrincipal(
+          state.uri, state.browser.contentPrincipal.originAttributes
+        );
+        blockShortcuts = Services.perms.testPermissionFromPrincipal(
+          principal, "shortcuts"
+        ) == Services.perms.DENY_ACTION;
+      } catch {}
+    }
     const seen = new Set(["48::1:0:0:0", "48::1:1:0:0"]);
     for (const keyEl of doc.querySelectorAll("keyset key, key")) {
       if (
         keyEl.getAttribute("disabled") == "true" ||
-        keyEl.hasAttribute("disabled")
+        (keyEl.getAttribute("internal") == "true" &&
+          keyEl.getAttribute("reserved") != "true")
       ) {
         continue;
       }
       const rawMods = (keyEl.getAttribute("modifiers") || "").toLowerCase();
-      if (!rawMods) {
-        continue;
-      }
+      const keycodeAttr = (keyEl.getAttribute("keycode") || "").toUpperCase();
       const tokens = rawMods.split(/[\s,]+/).filter(Boolean);
       const ctrl = tokens.includes("control");
-      if (!ctrl) {
+      const meta = tokens.includes("accel") || tokens.includes("meta");
+      const reserved = keyEl.getAttribute("reserved");
+      // Native editing commands must not be stolen, including Shift variants.
+      const command = keyEl.getAttribute("command") || "";
+      if ((!ctrl && reserved != "true" &&
+           !(reserved != "false" && blockShortcuts)) ||
+          /^cmd_(copy|cut|paste|pasteNoFormatting|selectAll|undo|redo)$/.test(command)) {
         continue;
       }
       const shift = tokens.includes("shift");
       const alt = tokens.includes("alt");
-      const meta = tokens.includes("accel") || tokens.includes("meta");
       const keyAttr = (keyEl.getAttribute("key") || "").toLowerCase();
-      const keycodeAttr = (keyEl.getAttribute("keycode") || "").toUpperCase();
       const keyCode = MAC_KEYCODES[keycodeAttr] || 0;
       if (!keyAttr && !keyCode) {
         continue;
@@ -2373,28 +2550,38 @@ export const WhimsyEngineTabs = {
     return out;
   },
 
+  // Return the last snapshot successfully sent to this native tab, rather
+  // than recollecting keys (which can hide a missed/failed synchronization).
+  reservedShortcutsOf(tab) {
+    const state = this._live(tab);
+    return state && state.reservedShortcuts?.id == state.id
+      ? state.reservedShortcuts.shortcuts.map(shortcut => ({ ...shortcut }))
+      : [];
+  },
+
   // W32: one tab's state, or (null) every live engine tab in the window.
   syncReservedShortcuts(win, tabState = null) {
     if (!win) {
       return [];
     }
-    const shortcuts = this.collectReservedShortcuts(win);
-    const json = JSON.stringify(shortcuts);
     if (tabState) {
+      const shortcuts = this.collectReservedShortcuts(win, tabState);
       try {
-        this._svc(tabState)?.setReservedShortcuts(tabState.id, json);
+        const svc = this._svc(tabState);
+        if (svc) {
+          svc.setReservedShortcuts(tabState.id, JSON.stringify(shortcuts));
+          tabState.reservedShortcuts = { id: tabState.id, shortcuts };
+        }
       } catch {}
       return shortcuts;
     }
     for (const tab of win.gBrowser?.tabs ?? []) {
       const state = this._live(tab);
       if (state) {
-        try {
-          this._svc(state).setReservedShortcuts(state.id, json);
-        } catch {}
+        this.syncReservedShortcuts(win, state);
       }
     }
-    return shortcuts;
+    return this.collectReservedShortcuts(win);
   },
 
   // Each engine's window UI, then the selected engine tab's address bar,
@@ -2423,6 +2610,7 @@ export const WhimsyEngineTabs = {
     }
     win._whimsyEngineTabsInitialized = true;
     const { gBrowser, document: doc } = win;
+    const removeEditController = this._installEditController(win);
 
     // Watch top-level navigations across tabs: an engine tab's parked Gecko
     // <browser> loads, and Firefox tabs each engine may take over (WebKit:
@@ -2731,7 +2919,29 @@ export const WhimsyEngineTabs = {
       ro.observe(watchEl);
     }
 
-    const mo = new win.MutationObserver(() => this.syncLayout(win));
+    // Motion uses Web Animations (which emit no CSS animationend), and
+    // spring fallbacks update inline style. Sample only while an overlay is
+    // moving; the final frame also clears an opacity-zero/leaving overlay.
+    let layoutFrame = 0;
+    let shortcutFrame = 0;
+    const scheduleLayout = () => {
+      if (layoutFrame || !this._engineShown(gBrowser.selectedTab)) {
+        return;
+      }
+      layoutFrame = win.requestAnimationFrame(() => {
+        layoutFrame = 0;
+        this.syncLayout(win);
+        if (doc.getAnimations().some(animation =>
+          animation.playState == "running" &&
+          animation.effect?.getComputedTiming().iterations != Infinity &&
+          animation.effect?.target?.closest?.(OVERLAY_SELECTOR)
+        )) {
+          scheduleLayout();
+        }
+      });
+    };
+    const mo = new win.MutationObserver(scheduleLayout);
+    gBrowser.tabContainer.addEventListener("TabSelect", scheduleLayout);
     for (const id of [
       "urlbar",
       "zen-toast-container",
@@ -2743,7 +2953,8 @@ export const WhimsyEngineTabs = {
         mo.observe(el, {
           attributes: true,
           childList: true,
-          subtree: id == "zen-toast-container",
+          subtree: true,
+          characterData: true,
           attributeFilter: [
             "open",
             "breakout-extend",
@@ -2751,11 +2962,61 @@ export const WhimsyEngineTabs = {
             "panelopen",
             "whimsy-open",
             "zen-glance-active",
+            "style",
+            "class",
+            "collapsed",
+            "stacked-away",
+            "popover-open",
+            "popover",
           ],
         });
       }
     }
 
+    const onMotion = event => {
+      if (event.target?.closest?.(OVERLAY_SELECTOR)) {
+        scheduleLayout();
+      }
+    };
+    const motionEvents = ["transitionrun", "transitionend", "transitioncancel",
+      "animationstart", "animationend", "animationcancel"];
+    for (const type of motionEvents) {
+      doc.addEventListener(type, onMotion, true);
+    }
+    // Keysets are extended/rebound after engine creation, too. Keep the
+    // native monitor's snapshot current without reading keys per keystroke.
+    const keyOptions = {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ["key", "keycode", "modifiers", "command", "disabled", "internal", "reserved"],
+    };
+    const keysObserver = new win.MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.localName == "keyset") {
+            keysObserver.observe(node, keyOptions);
+          }
+        }
+      }
+      if (!shortcutFrame) {
+        shortcutFrame = win.requestAnimationFrame(() => {
+          shortcutFrame = 0;
+          this.syncReservedShortcuts(win);
+        });
+      }
+    });
+    keysObserver.observe(doc.getElementById("mainKeyset")?.parentElement ?? doc.documentElement,
+      { childList: true });
+    for (const keyset of doc.querySelectorAll("keyset")) {
+      keysObserver.observe(keyset, keyOptions);
+    }
+
+    const onShortcutPermission = (subject, _topic, data) => {
+      if (data == "cleared" ||
+          subject?.QueryInterface(Ci.nsIPermission).type == "shortcuts") {
+        this.syncReservedShortcuts(win);
+      }
+    };
+    Services.obs.addObserver(onShortcutPermission, "perm-changed");
     const onPopupChange = () => this.syncLayout(win);
     doc.addEventListener("popupshown", onPopupChange, true);
     doc.addEventListener("popuphidden", onPopupChange, true);
@@ -2767,6 +3028,7 @@ export const WhimsyEngineTabs = {
     win.addEventListener(
       "unload",
       () => {
+        removeEditController();
         gBrowser.removeTabsProgressListener(tabsProgressListener);
         gBrowser.tabContainer.removeEventListener("TabSelect", onTabSelect);
         gBrowser.tabContainer.removeEventListener("TabClose", onTabClose);
@@ -2792,6 +3054,14 @@ export const WhimsyEngineTabs = {
         win.removeEventListener("resize", onPopupChange);
         ro.disconnect();
         mo.disconnect();
+        gBrowser.tabContainer.removeEventListener("TabSelect", scheduleLayout);
+        keysObserver.disconnect();
+        Services.obs.removeObserver(onShortcutPermission, "perm-changed");
+        win.cancelAnimationFrame(layoutFrame);
+        win.cancelAnimationFrame(shortcutFrame);
+        for (const type of motionEvents) {
+          doc.removeEventListener(type, onMotion, true);
+        }
         for (const tab of gBrowser.tabs) {
           if (this.isEngineTab(tab)) {
             this._destroyTabState(tab);

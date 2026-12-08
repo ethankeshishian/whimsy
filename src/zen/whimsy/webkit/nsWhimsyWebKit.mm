@@ -44,6 +44,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::EnsurePageClickMonitor;
 using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
@@ -152,6 +153,7 @@ static void EnsureViewHierarchyAcceptsFirstMouse(NSView* aView) {
 // browser card and accepts first-mouse clicks in an inactive window.
 @interface WhimsyWebKitHost : NSView
 @property(nonatomic, assign) CGFloat cornerRadius;
+@property(nonatomic, assign) NSView* childView;  // weak; owned by widget
 @end
 
 @implementation WhimsyWebKitHost
@@ -184,6 +186,26 @@ static void EnsureViewHierarchyAcceptsFirstMouse(NSView* aView) {
   return YES;
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent*)aEvent {
+  // WKWebView returns YES while WebCore/JS decides. For an unhandled key,
+  // WebViewImpl::doneWithKeyEvent re-sends the same NSEvent through NSApp;
+  // performKeyEquivalent then declines it instead of sending it to JS again.
+  // Let the subtree try first on BOTH passes; NO is the fallback signal.
+  if ([super performKeyEquivalent:aEvent]) {
+    return YES;
+  }
+  return whimsy::ForwardUnhandledKey(self.childView, self, aEvent);
+}
+
+- (void)keyDown:(NSEvent*)aEvent {
+  // WebKit's resent keyDown calls its superclass and bubbles to this host.
+  // Never use doCommandBySelector: here: WebKit also collects those commands
+  // BEFORE dispatching keydown to the page (IME/native editing bindings).
+  if (!whimsy::ForwardUnhandledKey(self.childView, self, aEvent)) {
+    [super keyDown:aEvent];
+  }
+}
+
 - (void)setCornerRadius:(CGFloat)aRadius {
   _cornerRadius = aRadius;
   self.layer.cornerRadius = aRadius;
@@ -199,7 +221,7 @@ struct TabEntry {
   bool mVisible = true;
   NSRect mHoleInChild = NSZeroRect;
   CGFloat mHoleRadius = 0;
-  std::vector<NSRect> mExclusionsInChild;
+  std::vector<whimsy::OverlayRect> mExclusionsInChild;
   std::vector<NSRect> mHitOnlyInChild;
   std::vector<ReservedShortcut> mReservedShortcuts;
   NSView* mChildView = nil;      // weak; owned by widget
@@ -2016,6 +2038,19 @@ static bool FindFocusedTab(NSWindow* aWindow, NSView** aChildView,
   return false;
 }
 
+static bool OnPageClick(NSView* aHit) {
+  if (gTabs) {
+    for (const auto& entry : *gTabs) {
+      if (entry.mVisible && entry.mHost &&
+          [aHit isDescendantOf:entry.mHost] && IsEntryFocused(entry)) {
+        NotifyListener(entry.mId, "page-focus");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 static void DestroyEntry(TabEntry& aEntry) {
   NSView* child = aEntry.mChildView;
   if (IsEntryFocused(aEntry) && child) {
@@ -2056,6 +2091,7 @@ static void DestroyEntry(TabEntry& aEntry) {
     aEntry.mWebView = nil;
   }
   if (aEntry.mHost) {
+    aEntry.mHost.childView = nil;
     [aEntry.mHost removeFromSuperview];
     [aEntry.mHost release];
     aEntry.mHost = nil;
@@ -2257,11 +2293,13 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
     });
   }
   EnsureKeyMonitor(FindFocusedTab);
+  EnsurePageClickMonitor(OnPageClick);
 
   bool below = aLayerMode.EqualsLiteral("below");
   NSRect initial = NSMakeRect(0, 0, 10, 10);
   WhimsyWebKitHost* host =
       [[WhimsyWebKitHost alloc] initWithFrame:initial];
+  host.childView = childView;
   host.autoresizingMask = NSViewNotSizable;
 
   Class configClass = NSClassFromString(@"WKWebViewConfiguration");

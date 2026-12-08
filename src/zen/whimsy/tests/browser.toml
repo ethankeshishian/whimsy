@@ -1730,9 +1730,11 @@ skip-if = ["headless"] # needs a real WKWebView; the runners run whimsy-headed f
 ["browser_whimsy_webkit_drm.js"]
 
 # W33 webkit-overlay: a closed panel isn't counted as an overlay over a
-# WebKit page when the page's layout sync runs on popuphidden. No WKWebView
-# needed, so it runs headless.
+# WebKit page, native copy keys, animated rounded toasts, and hidden ancestors.
 ["browser_whimsy_webkit_overlays.js"]
+run-if = ["os == 'mac'"]
+tags = "whimsy-headed"
+skip-if = ["headless"]
 
 # W32 webkit-gaps: a WebKit tab in SessionStore and closed tabs, the tab
 # unloader's criteria, Gecko's network error page, the Save dialog for

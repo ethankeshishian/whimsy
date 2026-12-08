@@ -754,8 +754,8 @@ export const WhimsyEngineContextMenu = {
     const id = event.target?.id;
     const menu = win.gContextMenu;
     if (EDIT_COMMANDS[id]) {
-      // Only the rows of this menu: the Edit menu and shortcuts edit what
-      // has focus, as before.
+      // Only the rows of this menu. WhimsyEngineTabs routes the Edit menu and
+      // shortcuts separately, gated on the native engine holding focus.
       const source = event.sourceEvent?.target;
       if (!source?.closest?.("#contentAreaContextMenu")) {
         return false;
