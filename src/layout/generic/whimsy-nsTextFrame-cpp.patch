@@ -1,0 +1,14 @@
+diff --git a/layout/generic/nsTextFrame.cpp b/layout/generic/nsTextFrame.cpp
+--- a/layout/generic/nsTextFrame.cpp
++++ b/layout/generic/nsTextFrame.cpp
+@@ -6447,8 +6447,8 @@
+       params.style =
+           computedStyleFromPseudo->StyleTextReset()->mTextDecorationStyle;
+       params.color =
+-          computedStyleFromPseudo->StyleTextReset()
+-              ->mTextDecorationColor.CalcColor(*computedStyleFromPseudo, this);
++          computedStyleFromPseudo->GetVisitedDependentColor(
++              &nsStyleTextReset::mTextDecorationColor, this);
+       params.decoration =
+           computedStyleFromPseudo->StyleTextReset()->mTextDecorationLine;
+       params.descentLimit = -1.f;

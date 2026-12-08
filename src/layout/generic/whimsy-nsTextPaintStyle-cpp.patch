@@ -1,0 +1,12 @@
+diff --git a/layout/generic/nsTextPaintStyle.cpp b/layout/generic/nsTextPaintStyle.cpp
+--- a/layout/generic/nsTextPaintStyle.cpp
++++ b/layout/generic/nsTextPaintStyle.cpp
+@@ -678,7 +678,7 @@
+   if (mFrame->IsInSVGTextSubtree()) {
+     return 0;
+   }
+-  return mFrame->StyleText()->mWebkitTextStrokeColor.CalcColor(mFrame);
++  return mFrame->GetVisitedDependentColor(&nsStyleText::mWebkitTextStrokeColor);
+ }
+ 
+ float nsTextPaintStyle::GetWebkitTextStrokeWidth() {

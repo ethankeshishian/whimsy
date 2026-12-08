@@ -15,7 +15,7 @@ diff --git a/layout/painting/nsCSSRenderingGradients.h b/layout/painting/nsCSSRe
        const StyleColorInterpolationMethod& aStyleColorInterpolationMethod,
 -      bool aExtend, const nsIFrame* aFrame)
 +      bool aExtend, const nsIFrame* aFrame,
-+      whimsy::DarkColorRole aRole = whimsy::DarkColorRole::Foreground)
++      whimsy::DarkColorRole aRole = whimsy::DarkColorRole::Line)
        : mStyleColorInterpolationMethod(aStyleColorInterpolationMethod),
          mStops(aStops),
          mExtend(aExtend),

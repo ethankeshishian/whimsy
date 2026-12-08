@@ -14,6 +14,16 @@
   #border-gradient { border: 8px solid transparent; border-image: linear-gradient(to right, black, #303030) 1; }
   #current { color: #222222; background: currentColor; }
   #current span { color: white; }
+  #menu-stroke { display: block; width: 120px; height: 24px; }
+  #svg-page { position: absolute; right: 16px; top: 220px; height: 200px; padding: 0; }
+  #svg-page > svg { display: block; }
+  #svg-page > span { position: absolute; top: 12px; left: 20px; background: transparent; color: black; }
+  #svg-page > [data-text-paint] { font-size: 20px; line-height: 28px; }
+  #svg-page > #text-fill { top: 52px; color: #eeeeee; -webkit-text-fill-color: currentColor; }
+  #svg-page > #text-stroke { top: 88px; -webkit-text-fill-color: transparent; -webkit-text-stroke: 2px #eeeeee; }
+  #svg-page > #text-decoration { top: 124px; -webkit-text-fill-color: transparent; text-decoration: underline solid #eeeeee 3px; text-underline-offset: 1px; }
+  #svg-page > #text-emphasis { top: 160px; -webkit-text-fill-color: transparent; text-emphasis: filled circle #eeeeee; text-emphasis-position: under; }
+  #card { position: absolute; right: 16px; top: 432px; width: 300px; height: 60px; border: 6px dashed #e5e5e5; }
 </style>
 <header id="banner" data-case="banner"><span>Black banner</span></header>
 <main>
@@ -24,4 +34,14 @@
   <div id="border-gradient" data-case="border-gradient"><span>Border gradient</span></div>
   <div id="current" data-case="current"><span>Current colour</span></div>
 </main>
-<aside id="menu" data-case="menu"><span>Floating menu</span></aside>
+<aside id="menu" data-case="menu"><span>Floating menu</span><svg id="menu-stroke" viewBox="0 0 120 24"><path d="M 8 12 H 112" fill="none" stroke="#dddddd" stroke-width="8"/></svg></aside>
+<!-- A Docs-like white SVG page underneath transparent HTML text. -->
+<div id="svg-page" data-case="svg-page">
+  <svg width="300" height="200"><rect width="300" height="200" fill="white"/><text x="200" y="190" fill="#eeeeee" font-size="20" data-text-paint="svg-text">SVG</text></svg>
+  <span>Transparent text</span>
+  <span id="text-fill" data-text-paint="fill">Text fill</span>
+  <span id="text-stroke" data-text-paint="stroke">Text stroke</span>
+  <span id="text-decoration" data-text-paint="decoration">Decoration</span>
+  <span id="text-emphasis" data-text-paint="emphasis">Emphasis</span>
+</div>
+<div id="card"></div>
