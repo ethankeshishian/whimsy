@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <updates>
-  <update type="minor" displayVersion="1.24b-w3-dev.1807" appVersion="1.24b" platformVersion="159.0" buildID="20261207131420" detailsURL="https://github.com/ethankeshishian/whimsy/releases/tag/v1.24b-w3-dev.1807">
-    <patch type="complete" URL="https://github.com/ethankeshishian/whimsy/releases/download/v1.24b-w3-dev.1807/whimsy-macos-arm64.mar" hashFunction="sha512" hashValue="4fb10ed7733280d170af38238600a8af29935c4a6ae0a7da8a2c68a5ec19055f5911cc153dc76662fc12007cc6de7bd233d139bb2b11d164dc335048a72dd888" size="103030115"/>
+  <update type="minor" displayVersion="1.24b-w3-dev.1825" appVersion="1.24b" platformVersion="159.0" buildID="20261207193144" detailsURL="https://github.com/ethankeshishian/whimsy/releases/tag/v1.24b-w3-dev.1825">
+    <patch type="complete" URL="https://github.com/ethankeshishian/whimsy/releases/download/v1.24b-w3-dev.1825/whimsy-macos-arm64.mar" hashFunction="sha512" hashValue="f0ea822124f831a3ddc68e69a494ee4b69ac5ca17fe81d0a8c5556b854a471ebfdd502d47ff153830fba4f3fa59951ef3701daedf49bee480cb4f1dcae84a0cc" size="103034163"/>
   </update>
 </updates>
