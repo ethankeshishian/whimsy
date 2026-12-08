@@ -6,7 +6,7 @@ diff --git a/layout/painting/nsCSSRenderingBorders.cpp b/layout/painting/nsCSSRe
        nsCSSGradientRenderer renderer = nsCSSGradientRenderer::Create(
            aForFrame->PresContext(), aForFrame->Style(), aForFrame, gradient,
 -          mImageSize);
-+          mImageSize, whimsy::DarkColorRole::Foreground);
++          mImageSize, whimsy::DarkColorRole::Line);
  
        wr::ExtendMode extendMode;
        nsTArray<wr::GradientStop> stops;

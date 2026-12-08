@@ -8,12 +8,17 @@
 #include <array>
 #include <cmath>
 
+#include "mozilla/StyleColorInlines.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/Element.h"
 #include "mozilla/nsZenBoostsBackend.h"
 #include "mozilla/whimsy/WhimsyEmoji.h"
+#include "nsGenericHTMLElement.h"
 #include "nsIFrame.h"
+#include "nsIFrameInlines.h"
 #include "nsPresContext.h"
+#include "nsStyleStruct.h"
 
 namespace mozilla::whimsy {
 
@@ -24,6 +29,10 @@ namespace {
 // 5:1 on any inverted bright button; large enough that colours Zen already
 // inverts well keep their exact values.
 constexpr int kTolerance = 24;
+
+constexpr float kAuthoredDarkLuminance = 0.2f;
+constexpr uint8_t kSurfaceAlpha = 128;
+constexpr uint32_t kMaxSurfaceAncestors = 32;
 
 // sRGB level (0..255) -> linear light, increasing.
 const std::array<float, 256>& LinearTable() {
@@ -58,6 +67,58 @@ float Luminance(int aR, int aG, int aB) {
   return 0.2126f * table[aR] + 0.7152f * table[aG] + 0.0722f * table[aB];
 }
 
+// Read the authored background, including currentColor, without re-entering
+// the frame-aware mapper. No paint cache: style/ancestor changes apply at once.
+nscolor AuthoredBackground(const nsIFrame* aFrame) {
+  return aFrame->StyleBackground()->mBackgroundColor.CalcColor(
+      *aFrame->Style(), nullptr);
+}
+
+bool IsDarkSurface(nscolor aColor) {
+  return Luminance(NS_GET_R(aColor), NS_GET_G(aColor), NS_GET_B(aColor)) <
+         kAuthoredDarkLuminance;
+}
+
+bool AuthoredCanvasIsDark(const dom::Document* aDoc) {
+  // Match the canvas fallback: root background first, then the HTML body.
+  for (const dom::Element* element :
+       {aDoc->GetRootElement(), static_cast<dom::Element*>(aDoc->GetBody())}) {
+    const nsIFrame* frame = element ? element->GetPrimaryFrame() : nullptr;
+    if (frame) {
+      const nscolor color = AuthoredBackground(frame);
+      if (NS_GET_A(color) >= kSurfaceAlpha) {
+        return IsDarkSurface(color);
+      }
+    }
+  }
+  return false;
+}
+
+bool OnAuthoredDarkSurface(const nsIFrame* aFrame) {
+  const dom::Document* doc = aFrame->PresContext()->Document();
+  const nsIFrame* frame = aFrame;
+  if (frame->IsSVGFrame() || frame->IsInSVGTextSubtree()) {
+    // Shapes paint on the surrounding HTML surface, starting at the outer SVG.
+    // A shape's fill is never itself a background for this decision.
+    for (uint32_t i = 0;
+         frame && !frame->IsSVGOuterSVGFrame() && i < kMaxSurfaceAncestors;
+         ++i) {
+      frame = frame->GetParent();
+    }
+    if (!frame || !frame->IsSVGOuterSVGFrame()) {
+      return AuthoredCanvasIsDark(doc);
+    }
+  }
+  for (uint32_t i = 0; frame && i < kMaxSurfaceAncestors;
+       ++i, frame = frame->GetParent()) {
+    const nscolor color = AuthoredBackground(frame);
+    if (NS_GET_A(color) >= kSurfaceAlpha) {
+      return IsDarkSurface(color);
+    }
+  }
+  return AuthoredCanvasIsDark(doc);
+}
+
 }  // namespace
 
 nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
@@ -75,6 +136,9 @@ nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
   const dom::BrowsingContext* bc = doc->GetBrowsingContext();
   if (aRole == DarkColorRole::Image || doc->IsBeingUsedAsImage() || !bc ||
       !bc->Top()->IsZenBoostsInverted()) {
+    return mapped;
+  }
+  if (aRole == DarkColorRole::Line && !OnAuthoredDarkSurface(aFrame)) {
     return mapped;
   }
   const float originalLight =

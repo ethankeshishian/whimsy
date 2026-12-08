@@ -17,7 +17,7 @@ diff --git a/layout/painting/nsImageRenderer.cpp b/layout/painting/nsImageRender
        nsCSSGradientRenderer renderer = nsCSSGradientRenderer::Create(
 -          aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize);
 +          aPresContext, mForFrame->Style(), mForFrame, *mGradientData, mSize,
-+          aIsBorderImage ? whimsy::DarkColorRole::Foreground
++          aIsBorderImage ? whimsy::DarkColorRole::Line
 +                         : whimsy::DarkColorRole::Background);
  
        renderer.Paint(*ctx, aDest, aFill, aRepeatSize, aSrc, aDirtyRect,
