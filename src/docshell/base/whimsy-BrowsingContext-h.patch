@@ -1,0 +1,26 @@
+diff --git a/docshell/base/BrowsingContext.h b/docshell/base/BrowsingContext.h
+--- a/docshell/base/BrowsingContext.h
++++ b/docshell/base/BrowsingContext.h
+@@ -317,6 +317,7 @@
+   FIELD(ZenBoostsComplementaryRotation, float,                                 \
+         {.mCanSet = CanSet::Unrestricted})                                     \
+   FIELD(IsZenBoostsInverted, bool, {.mCanSet = CanSet::Unrestricted})          \
++  FIELD(IsWhimsyAdaptiveDark, bool, {.mCanSet = CanSet::Unrestricted})         \
+   /* Whether we can execute scripts in this BrowsingContext. Has no effect     \
+    * unless scripts are also allowed in the parent WindowContext. */           \
+   FIELD(AllowJavascript, bool,                                                 \
+@@ -742,5 +743,6 @@
+     return GetZenBoostsComplementaryRotation();
+   }
+   auto IsZenBoostsInverted() const { return GetIsZenBoostsInverted(); }
++  bool IsWhimsyAdaptiveDark() const { return GetIsWhimsyAdaptiveDark(); }
+   float FullZoom() const { return GetFullZoom(); }
+   float TextZoom() const { return GetTextZoom(); }
+@@ -1372,6 +1374,7 @@
+   void DidSet(FieldIndex<IDX_ZenBoostsData>, nscolor aOldValue);
+   void DidSet(FieldIndex<IDX_ZenBoostsComplementaryRotation>, float aOldValue);
+   void DidSet(FieldIndex<IDX_IsZenBoostsInverted>, bool aOldValue);
++  void DidSet(FieldIndex<IDX_IsWhimsyAdaptiveDark>, bool aOldValue);
+ 
+   // Ensure that opener is in the same BrowsingContextGroup.
+   bool CanSet(FieldIndex<IDX_OpenerId>, const uint64_t& aValue,

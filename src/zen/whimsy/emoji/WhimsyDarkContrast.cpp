@@ -79,7 +79,12 @@ bool IsDarkSurface(nscolor aColor) {
          kAuthoredDarkLuminance;
 }
 
-bool AuthoredCanvasIsDark(const dom::Document* aDoc) {
+nscolor AuthoredCanvas(const dom::Document* aDoc,
+                       const nsIFrame** aSurfaceFrame = nullptr) {
+  if (aSurfaceFrame) {
+    const auto* root = aDoc->GetRootElement();
+    *aSurfaceFrame = root ? root->GetPrimaryFrame() : nullptr;
+  }
   // Match the canvas fallback: root background first, then the HTML body.
   for (const dom::Element* element :
        {aDoc->GetRootElement(), static_cast<dom::Element*>(aDoc->GetBody())}) {
@@ -87,14 +92,18 @@ bool AuthoredCanvasIsDark(const dom::Document* aDoc) {
     if (frame) {
       const nscolor color = AuthoredBackground(frame);
       if (NS_GET_A(color) >= kSurfaceAlpha) {
-        return IsDarkSurface(color);
+        if (aSurfaceFrame) {
+          *aSurfaceFrame = frame;
+        }
+        return color;
       }
     }
   }
-  return false;
+  return NS_RGB(255, 255, 255);
 }
 
-bool OnAuthoredDarkSurface(const nsIFrame* aFrame) {
+nscolor AuthoredSurface(const nsIFrame* aFrame,
+                        const nsIFrame** aSurfaceFrame = nullptr) {
   const dom::Document* doc = aFrame->PresContext()->Document();
   const nsIFrame* frame = aFrame;
   if (frame->IsSVGFrame() || frame->IsInSVGTextSubtree()) {
@@ -106,20 +115,36 @@ bool OnAuthoredDarkSurface(const nsIFrame* aFrame) {
       frame = frame->GetParent();
     }
     if (!frame || !frame->IsSVGOuterSVGFrame()) {
-      return AuthoredCanvasIsDark(doc);
+      return AuthoredCanvas(doc, aSurfaceFrame);
     }
   }
   for (uint32_t i = 0; frame && i < kMaxSurfaceAncestors;
        ++i, frame = frame->GetParent()) {
     const nscolor color = AuthoredBackground(frame);
     if (NS_GET_A(color) >= kSurfaceAlpha) {
-      return IsDarkSurface(color);
+      if (aSurfaceFrame) {
+        *aSurfaceFrame = frame;
+      }
+      return color;
     }
   }
-  return AuthoredCanvasIsDark(doc);
+  return AuthoredCanvas(doc, aSurfaceFrame);
 }
 
 }  // namespace
+
+bool IsOnAdaptedLightSurface(const nsIFrame* aFrame) {
+  if (!aFrame) {
+    return false;
+  }
+  const nsIFrame* surface = nullptr;
+  const nscolor authored = AuthoredSurface(aFrame, &surface);
+  // Map the frame that owns the surface. An image's SVG siblings can be
+  // colourful artwork, but that doesn't preserve its surrounding HTML white.
+  return !IsDarkSurface(authored) &&
+         IsDarkSurface(MapDarkStyleColor(authored, surface ? surface : aFrame,
+                                         DarkColorRole::Background));
+}
 
 nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
                          DarkColorRole aRole) {
@@ -138,7 +163,7 @@ nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
       !bc->Top()->IsZenBoostsInverted()) {
     return mapped;
   }
-  if (aRole == DarkColorRole::Line && !OnAuthoredDarkSurface(aFrame)) {
+  if (aRole == DarkColorRole::Line && !IsDarkSurface(AuthoredSurface(aFrame))) {
     return mapped;
   }
   const float originalLight =

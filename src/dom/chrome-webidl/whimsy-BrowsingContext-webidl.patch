@@ -1,0 +1,12 @@
+diff --git a/dom/chrome-webidl/BrowsingContext.webidl b/dom/chrome-webidl/BrowsingContext.webidl
+--- a/dom/chrome-webidl/BrowsingContext.webidl
++++ b/dom/chrome-webidl/BrowsingContext.webidl
+@@ -182,6 +182,8 @@
+   [SetterThrows] attribute long zenBoostsData;
+   [SetterThrows] attribute float zenBoostsComplementaryRotation;
+   [SetterThrows] attribute boolean isZenBoostsInverted;
++  // Generated dark pages only; separate from an authored Zen Boost.
++  [SetterThrows] attribute boolean isWhimsyAdaptiveDark;
+ 
+   // Override the dots-per-CSS-pixel scaling factor in this BrowsingContext
+   // and all of its descendants. May only be set on the top BC, and should

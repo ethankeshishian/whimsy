@@ -16,6 +16,7 @@
 #include "mozilla/dom/HTMLCanvasElement.h"
 #include "mozilla/gfx/2D.h"
 #include "mozilla/nsZenBoostsBackend.h"
+#include "mozilla/whimsy/WhimsyDarkContrast.h"
 #include "mozilla/whimsy/WhimsyEmoji.h"
 #include "imgIContainer.h"
 #include "imgIRequest.h"
@@ -191,16 +192,57 @@ nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
   return DarkShadowColor(aMapped, aAuthored, aFrame);
 }
 
-// Images larger than this are photos or illustrations, not logos, and aren't
-// looked at.
-static constexpr int64_t kGlyphMaxPixels = 1024 * 1024;
+// Bound each copy to 64 MiB, allowing full-width/retina lettering and line art.
+// Beyond the original logo size only predominantly neutral ink may qualify.
+static constexpr int64_t kLogoMaxPixels = 1024 * 1024;
+static constexpr int64_t kGlyphMaxPixels = 16 * 1024 * 1024;
+// At most 65,536 stratified samples, once per complete static image, regardless
+// of dimensions. All pixels of small icons are visited. Jitter within cells
+// avoids regularly spaced thin lettering falling between every grid point.
+static constexpr int32_t kGlyphSampleAxis = 256;
+// Clear ignores unreliable unpremultiplication; solid ignores antialias edges.
+static constexpr uint8_t kGlyphClearAlpha = 8;
+static constexpr uint8_t kGlyphSolidAlpha = 128;
+// Ink is dark below sRGB luma 96, with channel spread <=48 AND HSV saturation
+// <=25%, so dark saturated blue/red illustration details are never neutral.
+static constexpr uint32_t kGlyphDarkLuma = 96;
+static constexpr uint32_t kGlyphMaxDarkChannel = 140;
+static constexpr uint32_t kGlyphNeutralSpread = 48;
+static constexpr uint32_t kGlyphSaturationDenominator = 4;
+// Large art must be mostly clear and overwhelmingly neutral dark ink, without
+// light/mid-tone details. Accept sparse handwriting down to 0.1% solid samples
+// (at least 16); the old 2% logo floor misses fine lines on large canvases.
+static constexpr uint32_t kInkClearPercent = 50;
+static constexpr uint32_t kInkDarkPercent = 95;
+static constexpr uint32_t kInkMaxPalePercent = 2;
+static constexpr uint32_t kInkSolidPermille = 1;
+static constexpr uint32_t kInkMinSolidSamples = 16;
+// Preserve the established small-logo/mixed-lockup thresholds.
+static constexpr uint32_t kLogoClearPercent = 20;
+static constexpr uint32_t kLogoSolidPercent = 2;
+static constexpr uint32_t kLogoDarkPercent = 90;
+static constexpr uint32_t kLogoNeutralPercent = 10;
+static constexpr uint32_t kLogoMaxPalePercent = 10;
+static constexpr int kLogoColourTolerance = 32;
 
-// Both negative classifications and recoloured pixels ride on the immutable
-// decoded source. The container holds only the copy, never the source, so this
-// ownership has no cycle. A new decoded surface gets a new classification.
-struct DarkGlyphData {
+// What a transparent image's ink allows: nothing, its dark greys only (a
+// colour mark beside a grey word), or every dark pixel (a one-colour icon,
+// whatever its hue).
+enum class DarkGlyph { None, Neutral, All };
+
+// Classify the request's stable imgIContainer once. CSS image-orientation:none
+// may make a temporary wrapper on every paint; keep that variant on the same
+// owner as well. Orientation doesn't change the ink classification. Never
+// retain the owner, source, or request in this data, so there is no cycle.
+struct DarkGlyphPaint {
+  bool mReady = false;
   RefPtr<gfx::SourceSurface> mSurface;
   RefPtr<layers::ImageContainer> mImage;
+};
+struct DarkGlyphData {
+  DarkGlyph mKind = DarkGlyph::None;
+  DarkGlyphPaint mNormal;
+  DarkGlyphPaint mUnoriented;
 };
 static gfx::UserDataKey sDarkGlyphKey;
 
@@ -216,8 +258,10 @@ static bool IsDarkNeutral(const uint8_t* aPixel) {
   const uint32_t b = aPixel[0], g = aPixel[1], r = aPixel[2];
   const uint32_t hi = std::max({r, g, b});
   const uint32_t spread = hi - std::min({r, g, b});
-  return a >= 8 && (54 * r + 183 * g + 19 * b) * 255 < 96 * 256 * a &&
-         spread * 255 <= 48 * a && spread * 4 <= hi;
+  return a >= kGlyphClearAlpha &&
+         (54 * r + 183 * g + 19 * b) * 255 < kGlyphDarkLuma * 256 * a &&
+         spread * 255 <= kGlyphNeutralSpread * a &&
+         spread * kGlyphSaturationDenominator <= hi;
 }
 
 // Any hue, luma <96 and no channel above 140: the ink of a one-colour dark
@@ -225,16 +269,11 @@ static bool IsDarkNeutral(const uint8_t* aPixel) {
 static bool IsDark(const uint8_t* aPixel) {
   const uint32_t a = aPixel[3];
   const uint32_t hi = std::max({aPixel[0], aPixel[1], aPixel[2]});
-  return a >= 8 &&
+  return a >= kGlyphClearAlpha &&
          (54 * aPixel[2] + 183 * aPixel[1] + 19 * aPixel[0]) * 255 <
-             96 * 256 * a &&
-         hi * 255 <= 140 * a;
+             kGlyphDarkLuma * 256 * a &&
+         hi * 255 <= kGlyphMaxDarkChannel * a;
 }
-
-// What a transparent image's ink allows: nothing, its dark greys only (a
-// colour mark beside a grey word), or every dark pixel (a one-colour icon,
-// whatever its hue).
-enum class DarkGlyph { None, Neutral, All };
 
 static already_AddRefed<gfx::SourceSurface> LightenDarkGlyph(
     gfx::SourceSurface* aSurface, DarkGlyph aKind);
@@ -249,21 +288,33 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   if (!map.IsMapped() || size.IsEmpty()) {
     return DarkGlyph::None;
   }
-  uint64_t total = uint64_t(size.width) * size.height;
-  if (total > kGlyphMaxPixels) {
+  const uint64_t pixels = uint64_t(size.width) * size.height;
+  if (pixels > kGlyphMaxPixels) {
     return DarkGlyph::None;
   }
+  const int32_t columns = std::min(size.width, kGlyphSampleAxis);
+  const int32_t rows = std::min(size.height, kGlyphSampleAxis);
+  const uint64_t total = uint64_t(columns) * rows;
   uint64_t clear = 0, solid = 0, dark = 0, anyDark = 0, paleNeutral = 0;
   ArtworkPalette palette;
   int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
   gfx::IntRect colourBounds, darkBounds;
-  for (int32_t y = 0; y < size.height; y++) {
-    const uint8_t* px = map.GetData() + y * map.GetStride();
-    for (int32_t x = 0; x < size.width; x++, px += 4) {
+  for (int32_t row = 0; row < rows; row++) {
+    const int32_t top = int64_t(row) * size.height / rows;
+    const int32_t bottom = int64_t(row + 1) * size.height / rows;
+    for (int32_t column = 0; column < columns; column++) {
+      const int32_t left = int64_t(column) * size.width / columns;
+      const int32_t right = int64_t(column + 1) * size.width / columns;
+      uint32_t hash = (uint32_t(row) * 0x9e3779b9u) ^
+                      (uint32_t(column) * 0x85ebca6bu);
+      hash ^= hash >> 16;
+      const int32_t x = left + hash % (right - left);
+      const int32_t y = top + (hash >> 8) % (bottom - top);
+      const uint8_t* px = map.GetData() + y * map.GetStride() + x * 4;
       const uint32_t a = px[3];
-      if (a < 8) {
+      if (a < kGlyphClearAlpha) {
         clear++;
-      } else if (a >= 128) {
+      } else if (a >= kGlyphSolidAlpha) {
         solid++;
         const int r8 = px[2] * 255 / a, g8 = px[1] * 255 / a,
                   b8 = px[0] * 255 / a;
@@ -288,7 +339,7 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
         }
         const uint32_t b = px[0], g = px[1], r = px[2];
         const uint32_t spread = std::max({r, g, b}) - std::min({r, g, b});
-        if (spread * 255 <= 48 * a) {
+        if (spread * 255 <= kGlyphNeutralSpread * a) {
           paleNeutral++;
         }
       }
@@ -298,14 +349,29 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   // image must read as flat ink: a real share of dark neutral pixels, and
   // almost no light or mid greys. Cut-out photos and black-and-white badges
   // have plenty of those, and flipping only their darks would wreck them.
-  if (clear * 5 < total || solid * 50 < total || palette.HasLightDetails()) {
+  if (palette.HasLightDetails()) {
+    return DarkGlyph::None;
+  }
+  // This is the extension for sparse line art and variable dark lettering.
+  // Keep coloured illustrations out even if most samples happen to be black.
+  if (clear * 100 >= total * kInkClearPercent &&
+      solid >= kInkMinSolidSamples &&
+      solid * 1000 >= total * kInkSolidPermille &&
+      dark * 100 >= solid * kInkDarkPercent && !palette.mColour &&
+      paleNeutral * 100 <= solid * kInkMaxPalePercent) {
+    return DarkGlyph::Neutral;
+  }
+  if (pixels > kLogoMaxPixels ||
+      clear * 100 < total * kLogoClearPercent ||
+      solid * 100 < total * kLogoSolidPercent) {
     return DarkGlyph::None;
   }
   // The old 90%-dark rule also took dark multicolour artwork. Only a
   // genuinely single ink colour may lighten all hues. Alpha edges have the
   // same unpremultiplied colour, within decode rounding.
-  if (anyDark * 10 >= solid * 9 && !palette.mMultipleHues && maxR - minR <= 32 &&
-      maxG - minG <= 32 && maxB - minB <= 32) {
+  if (anyDark * 100 >= solid * kLogoDarkPercent && !palette.mMultipleHues &&
+      maxR - minR <= kLogoColourTolerance &&
+      maxG - minG <= kLogoColourTolerance && maxB - minB <= kLogoColourTolerance) {
     return DarkGlyph::All;
   }
   // A separate grey word beside a colour mark still lightens (Mail), while
@@ -313,28 +379,71 @@ static DarkGlyph ClassifyDarkGlyph(gfx::SourceSurface* aSurface) {
   if (!colourBounds.IsEmpty() && colourBounds.Intersects(darkBounds)) {
     return DarkGlyph::None;
   }
-  return dark * 10 >= solid && paleNeutral * 10 <= solid ? DarkGlyph::Neutral
-                                                          : DarkGlyph::None;
+  return dark * 100 >= solid * kLogoNeutralPercent &&
+                 paleNeutral * 100 <= solid * kLogoMaxPalePercent
+             ? DarkGlyph::Neutral
+             : DarkGlyph::None;
 }
 
-static DarkGlyphData* GetDarkGlyphData(imgIRequest* aRequest,
-                                       imgIContainer* aImage,
-                                       const nsIFrame* aFrame) {
-  if (!aRequest || !aImage || !aFrame ||
-      !IsDarkInverted(aFrame->PresContext()->Document()) ||
-      IsEmojiPicture(aFrame->GetContent())) {
+static DarkGlyphPaint* GetDarkGlyphData(imgIRequest* aRequest,
+                                      imgIContainer* aImage,
+                                      const nsIFrame* aFrame) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!aRequest || !aImage || !aFrame) {
     return nullptr;
+  }
+  const dom::Document* doc = aFrame->PresContext()->Document();
+  const dom::BrowsingContext* bc = doc->GetBrowsingContext();
+  // Eligibility belongs to this use of the image, not its shared cache. The
+  // same decoded request can paint on both authored-light and dark surfaces.
+  if (!bc || !bc->GetIsWhimsyAdaptiveDark() || !IsDarkInverted(doc) ||
+      IsEmojiPicture(aFrame->GetContent()) || IsInSvgEmoji(aFrame) ||
+      !IsOnAdaptedLightSurface(aFrame)) {
+    return nullptr;
+  }
+  nsCOMPtr<imgIContainer> owner;
+  if (NS_FAILED(aRequest->GetImage(getter_AddRefs(owner))) || !owner) {
+    return nullptr;
+  }
+  // Refuse a stale request or unrelated wrapper rather than borrowing its
+  // classification. All callers pass either the request image or its CSS
+  // unorientation wrapper; clipped/masked images retain their normal path.
+  const bool unoriented = owner != aImage;
+  if (unoriented) {
+    nsCOMPtr<imgIContainer> original = owner->Unwrap();
+    nsCOMPtr<imgIContainer> drawn = aImage->Unwrap();
+    if (original != drawn) {
+      return nullptr;
+    }
+  }
+  auto* data = static_cast<DarkGlyphData*>(
+      owner->GetWhimsyDarkGlyphData(&sDarkGlyphKey));
+  if (data) {
+    DarkGlyphPaint& paint = unoriented ? data->mUnoriented : data->mNormal;
+    if (paint.mReady || data->mKind == DarkGlyph::None) {
+      return &paint;
+    }
+    // A second orientation needs a copy once, never another pixel analysis.
+    RefPtr<gfx::SourceSurface> surface = aImage->GetFrame(
+        imgIContainer::FRAME_FIRST, imgIContainer::FLAG_ASYNC_NOTIFY);
+    if (!surface) {
+      return nullptr;
+    }
+    paint.mSurface = LightenDarkGlyph(surface, data->mKind);
+    paint.mReady = true;
+    return &paint;
   }
   uint32_t status = 0;
   if (NS_FAILED(aRequest->GetImageStatus(&status)) ||
       !(status & imgIRequest::STATUS_FRAME_COMPLETE) ||
-      (status & imgIRequest::STATUS_ERROR) ||
-      aImage->GetType() != imgIContainer::TYPE_RASTER) {
+      !(status & imgIRequest::STATUS_LOAD_COMPLETE) ||
+      (status & (imgIRequest::STATUS_ERROR | imgIRequest::STATUS_IS_ANIMATED)) ||
+      owner->GetType() != imgIContainer::TYPE_RASTER) {
     return nullptr;
   }
   bool animated = false;
-  if (NS_FAILED(aImage->GetAnimated(&animated)) || animated ||
-      aImage->WillDrawOpaqueNow()) {
+  if (NS_FAILED(owner->GetAnimated(&animated)) || animated ||
+      owner->WillDrawOpaqueNow()) {
     return nullptr;
   }
   int32_t width = 0, height = 0;
@@ -343,27 +452,27 @@ static DarkGlyphData* GetDarkGlyphData(imgIRequest* aRequest,
       int64_t(width) * height > kGlyphMaxPixels) {
     return nullptr;
   }
-  RefPtr<gfx::SourceSurface> surface = aImage->GetFrame(
+  RefPtr<gfx::SourceSurface> surface = owner->GetFrame(
       imgIContainer::FRAME_FIRST, imgIContainer::FLAG_ASYNC_NOTIFY);
   if (!surface) {
     return nullptr;
   }
-  if (auto* kept =
-          static_cast<DarkGlyphData*>(surface->GetUserData(&sDarkGlyphKey))) {
-    return kept;
+  data = new DarkGlyphData;
+  data->mKind = ClassifyDarkGlyph(surface);
+  if (data->mKind != DarkGlyph::None) {
+    data->mNormal.mSurface = LightenDarkGlyph(surface, data->mKind);
   }
-  auto* data = new DarkGlyphData;
-  if (DarkGlyph kind = ClassifyDarkGlyph(surface); kind != DarkGlyph::None) {
-    data->mSurface = LightenDarkGlyph(surface, kind);
-  }
-  surface->AddUserData(&sDarkGlyphKey, data, ReleaseDarkGlyph);
-  return data;
+  data->mNormal.mReady = true;
+  owner->SetWhimsyDarkGlyphData(&sDarkGlyphKey, data, ReleaseDarkGlyph);
+  // Re-enter only to prepare the alternate orientation, if it was requested.
+  return unoriented ? GetDarkGlyphData(aRequest, aImage, aFrame)
+                    : &data->mNormal;
 }
 
 already_AddRefed<gfx::SourceSurface> DarkGlyphSurface(imgIRequest* aRequest,
                                                       imgIContainer* aImage,
                                                       const nsIFrame* aFrame) {
-  DarkGlyphData* data = GetDarkGlyphData(aRequest, aImage, aFrame);
+  DarkGlyphPaint* data = GetDarkGlyphData(aRequest, aImage, aFrame);
   if (!data) {
     return nullptr;
   }
@@ -372,7 +481,7 @@ already_AddRefed<gfx::SourceSurface> DarkGlyphSurface(imgIRequest* aRequest,
 
 already_AddRefed<layers::ImageContainer> DarkGlyphImage(
     imgIRequest* aRequest, imgIContainer* aImage, const nsIFrame* aFrame) {
-  DarkGlyphData* data = GetDarkGlyphData(aRequest, aImage, aFrame);
+  DarkGlyphPaint* data = GetDarkGlyphData(aRequest, aImage, aFrame);
   if (!data || !data->mSurface) {
     return nullptr;
   }

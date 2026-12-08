@@ -1550,6 +1550,18 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_canvas_budget.html"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_emoji.html", "whimsy_dark_emoji/1f605.svg"]
 
 # W31: multicolour logos keep their colours, shadows stay dark shadows, an already-dark page is left alone.
+["browser_whimsy_dark_pages_ink.js"]
+support-files = [
+  "head_whimsy_dark_pages.js",
+  "whimsy_dark_pages_ink.html",
+  "whimsy_dark_ink/README.txt",
+  "whimsy_dark_ink/ink.png",
+  "whimsy_dark_ink/ink.webp",
+  "whimsy_dark_ink/ink-retina.png",
+  "whimsy_dark_ink/colour.png",
+  "whimsy_dark_ink/photo.png",
+]
+
 ["browser_whimsy_dark_pages_logo.js"]
 support-files = [
   "head_whimsy_dark_pages.js",

@@ -24,6 +24,10 @@ enum class DarkColorRole { Background, Foreground, Line, Image };
 nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
                          DarkColorRole aRole);
 
+// Same authored-surface walk as CSS contrast, including root/body canvas
+// propagation. True only when the light surface actually maps to dark.
+bool IsOnAdaptedLightSurface(const nsIFrame* aFrame);
+
 // W33 dark contrast. Zen Boosts' inversion (zenInvertColorChannel, which
 // adaptive dark pages use) flips HSL lightness and keeps hue and saturation.
 // HSL lightness is not how bright a colour looks: a bright yellow (#FFD814)

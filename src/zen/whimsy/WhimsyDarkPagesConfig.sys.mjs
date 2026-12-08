@@ -26,6 +26,11 @@ export function setAdaptiveDarkPage(record, active) {
     return;
   }
   record.active = active;
+  // Native image paints need to distinguish generation from a user's Boost.
+  // Set this before inversion changes invalidate the document's display items.
+  if (!record.context.isDiscarded && record.context.isWhimsyAdaptiveDark != active) {
+    record.context.isWhimsyAdaptiveDark = active;
+  }
   const value = active || record.original;
   if (!record.context.isDiscarded && record.context.isZenBoostsInverted != value) {
     record.context.isZenBoostsInverted = value;

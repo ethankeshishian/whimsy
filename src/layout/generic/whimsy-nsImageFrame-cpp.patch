@@ -25,9 +25,9 @@ diff --git a/layout/generic/nsImageFrame.cpp b/layout/generic/nsImageFrame.cpp
      flags |= imgIContainer::FLAG_SYNC_DECODE;
    }
  
-+  // Whimsy: lighten only dark neutral ink in a small transparent raster.
-+  // The original decoded surface owns the cached copy; coloured marks keep
-+  // their pixels, and SVG continues through its existing paint path.
++  // Whimsy: share the cached copy for eligible transparent raster ink.
++  // The request image owns classification and pixels; coloured artwork keeps
++  // its pixels, and SVG documents continue through their existing paint path.
 +  nsCOMPtr<imgIRequest> request = frame->GetCurrentRequest();
 +  nsCOMPtr<imgIContainer> whimsyRecoloured;
 +  if (RefPtr<gfx::SourceSurface> surface =

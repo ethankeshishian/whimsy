@@ -1,0 +1,25 @@
+diff --git a/docshell/base/BrowsingContext.cpp b/docshell/base/BrowsingContext.cpp
+--- a/docshell/base/BrowsingContext.cpp
++++ b/docshell/base/BrowsingContext.cpp
+@@ -3217,6 +3217,21 @@
+   });
+ }
+ 
++// Adaptive image paints also change when an authored Boost keeps inversion on.
++// Invalidate display items even when IsZenBoostsInverted itself didn't change.
++void BrowsingContext::DidSet(FieldIndex<IDX_IsWhimsyAdaptiveDark>,
++                             bool aOldValue) {
++  if (GetIsWhimsyAdaptiveDark() == aOldValue) {
++    return;
++  }
++  WalkPresContexts([&](nsPresContext* aPc) {
++    aPc->MediaFeatureValuesChanged(
++        {mozilla::RestyleHint::RecascadeSubtree(), NS_STYLE_HINT_VISUAL,
++         MediaFeatureChangeReason::PreferenceChange},
++        MediaFeatureChangePropagation::JustThisDocument);
++  });
++}
++
+ void BrowsingContext::PresContextAffectingFieldChanged() {
+   WalkPresContexts([&](nsPresContext* aPc) {
+     aPc->RecomputeBrowsingContextDependentData();
