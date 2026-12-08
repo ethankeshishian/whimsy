@@ -1,16 +1,19 @@
 {
   "groups": [
     {
-      "version": "1.24b-w3-dev.1816",
+      "version": "1.24b-w3-dev.1825",
       "date": "2026-12-07",
-      "title": "Back to the tab you came from",
+      "title": "Editing and dark pages in every engine",
       "improved": [
         "The email alias button shows only while its email field is focused, like a password manager's. Clicking elsewhere on the page hides it."
       ],
       "fixed": [
         "After expanding a Glance opened from a pinned tab or a full-page Essential, Ctrl+Tab and clicking that tab take you back to it. Clicking the pinned tab no longer starts renaming it.",
-        "Cmd+Shift+C copies the page's address on WebKit and Chromium tabs. A page's own shortcuts still reach it first, as in Firefox tabs.",
-        "Toasts over WebKit and Chromium tabs no longer show a square behind them."
+        "Cut, copy, paste, select all, undo, and redo work in WebKit and Chromium tabs, from the keyboard and the Edit menu.",
+        "Cmd+Shift+C copies the page's address on WebKit and Chromium tabs, and Cmd+T opens a new tab even when the page uses that shortcut. A page's own shortcuts still reach it first, as in Firefox tabs.",
+        "Toasts over WebKit and Chromium tabs no longer show a square behind them.",
+        "Clicking into a WebKit or Chromium page closes the address bar's results.",
+        "Automatic dark mode shows the text on Google Docs again, and light borders on light pages turn dark instead of staying bright."
       ]
     },
     {
