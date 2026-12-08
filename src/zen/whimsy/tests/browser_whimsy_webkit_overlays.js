@@ -315,8 +315,11 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       (await evaluate("document.getElementById('editor').value")) == "Native editor copy",
     "Cmd+V restores the cut WebKit text");
 
+    // Typed text, not a scripted value: a scripted value keeps the page-URL
+    // state, and the URL bar then copies the page's URL instead.
     gURLBar.focus();
-    gURLBar.value = "WebKit URL bar copy";
+    gURLBar.select();
+    EventUtils.sendString("WebKit URL bar copy", window);
     gURLBar.inputField.select();
     Assert.ok(!WhimsyEngineTabs.isTabFocused(tab), "The URL bar released WebKit native focus");
     SpecialPowers.clipboardCopyString("WebKit chrome sentinel");

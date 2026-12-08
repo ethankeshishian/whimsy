@@ -582,8 +582,14 @@ add_parity_task(async function test_page_first_native_shortcuts() {
     await evaluate("window.__block = false; document.getElementById('editor').focus(); true");
     WhimsyEngineTabs.focusTab(tab);
     await keyDown(MAC_VK_ANSI_A, { metaKey: true }, "a");
+    info(`Chromium after Cmd+A: ${await evaluate("JSON.stringify({ active: document.activeElement?.id, start: document.getElementById('editor').selectionStart, end: document.getElementById('editor').selectionEnd, keys: __keys })")}`);
+    const callsBeforeCopy = JSON.stringify(stats().handlerCalls);
     await keyDown(MAC_VK_ANSI_C, { metaKey: true }, "c");
-    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+    try {
+      await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+    } finally {
+      info(`Chromium Cmd+C state: focused=${WhimsyEngineTabs.isTabFocused(tab)}, cmd_copy disabled=${document.getElementById("cmd_copy").getAttribute("disabled")}, clipboard=${JSON.stringify(SpecialPowers.getClipboardData("text/plain"))}, callbacks before=${callsBeforeCopy} after=${JSON.stringify(stats().handlerCalls)}, page keys=${await evaluate("JSON.stringify(__keys)")}`);
+    }
 
     // The Edit menu uses the same command entry point, without a key event.
     SpecialPowers.clipboardCopyString("Chromium menu sentinel");
@@ -604,8 +610,11 @@ add_parity_task(async function test_page_first_native_shortcuts() {
       (await evaluate("document.getElementById('editor').value")) == "Chromium editor copy",
     "Cmd+V restores the cut Chromium text");
 
+    // Typed text, not a scripted value: a scripted value keeps the page-URL
+    // state, and the URL bar then copies the page's URL instead.
     gURLBar.focus();
-    gURLBar.value = "Chromium URL bar copy";
+    gURLBar.select();
+    EventUtils.sendString("Chromium URL bar copy", window);
     gURLBar.inputField.select();
     Assert.ok(!WhimsyEngineTabs.isTabFocused(tab), "The URL bar released Chromium native focus");
     SpecialPowers.clipboardCopyString("Chromium chrome sentinel");
