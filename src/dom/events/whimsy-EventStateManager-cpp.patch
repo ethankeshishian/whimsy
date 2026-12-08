@@ -1,0 +1,68 @@
+diff --git a/dom/events/EventStateManager.cpp b/dom/events/EventStateManager.cpp
+--- a/dom/events/EventStateManager.cpp
++++ b/dom/events/EventStateManager.cpp
+@@ -5661,9 +5661,64 @@
+   }
+ }
+ 
++// Whimsy's interactive video overlay is document-level native anonymous
++// content, not a descendant of the player. Keep boundary events and :hover
++// on the content below it; button/key dispatch still uses the real target.
++// Only browser-owned NAC may opt in. An attribute in a page has no effect.
++static bool WhimsyHoverThroughOverlay(nsIContent* aContent) {
++  for (nsIContent* content = aContent;
++       content && content->IsInNativeAnonymousSubtree();
++       content = content->GetFlattenedTreeParent()) {
++    if (content->IsElement() &&
++        content->AsElement()->HasAttribute(u"whimsy-hover-through"_ns)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++static nsIContent* WhimsyBoundaryTarget(WidgetMouseEvent* aEvent,
++                                      nsIContent* aTarget,
++                                      nsPresContext* aPresContext) {
++  if (!WhimsyHoverThroughOverlay(aTarget)) {
++    return aTarget;
++  }
++  nsIFrame* root = aPresContext->PresShell()->GetRootFrame();
++  if (!root) {
++    return aTarget;
++  }
++  RelativeTo relativeTo{root};
++  const nsPoint point =
++      nsLayoutUtils::GetEventCoordinatesRelativeTo(aEvent, relativeTo);
++  AutoTArray<nsIFrame*, 16> frames;
++  // Use the regular event-delivery hit test (transforms, clips, scroll, and
++  // pointer-events included). Skip only opted-in overlays, not other NAC
++  // such as the video's UA-widget controls. Stay in this document/ESM.
++  nsLayoutUtils::GetFramesForArea(
++      relativeTo, nsRect(point, nsSize(1, 1)), frames,
++      {nsLayoutUtils::FrameForPointOption::IgnoreCrossDoc});
++  for (nsIFrame* frame : frames) {
++    nsIContent* target = frame->GetExplicitEventTargetContent(aEvent);
++    if (target && !WhimsyHoverThroughOverlay(target)) {
++      return target;
++    }
++  }
++  // Captured movement can already be outside the viewport. Do not put
++  // the overlay back into the wrapper when there is no underlying frame.
++  nsIContent* documentRoot = aTarget->OwnerDoc()->GetRootElement();
++  return documentRoot ? documentRoot : aTarget;
++}
++
+ void EventStateManager::NotifyMouseOver(WidgetMouseEvent* aMouseEvent,
+                                         nsIContent* aContent) {
+   NS_ASSERTION(aContent, "Mouse must be over something");
++
++  // Save the underlying target in the normal over/out wrapper. Thus the
++  // real widget exit dispatches trusted out/leave events to that target and
++  // its ancestors even if the last mousemove was on an overlay button.
++  nsCOMPtr<nsIContent> boundaryTarget =
++      WhimsyBoundaryTarget(aMouseEvent, aContent, mPresContext);
++  aContent = boundaryTarget;
+ 
+   const bool isPointer = aMouseEvent->mClass == ePointerEventClass;
+   LogModule* const logModule =

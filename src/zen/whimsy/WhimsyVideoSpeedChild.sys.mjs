@@ -210,8 +210,14 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
         this.onPointer(event);
         break;
       case "mouseout":
-        if (!event.relatedTarget && !this.busy) {
-          this.scheduleHide(LEAVE_MS);
+        if (!event.relatedTarget) {
+          // A move queued just before a widget exit must not re-show the
+          // plates from its stale coordinates on the next animation frame.
+          this.pointer = null;
+          this.hoverControl(null);
+          if (!this.busy) {
+            this.scheduleHide(LEAVE_MS);
+          }
         }
         break;
       case "scroll":
@@ -781,7 +787,20 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     }
   }
 
+  // Gecko keeps :hover and boundary events on the player underneath our
+  // NAC. Preserve the existing button highlight using the real move target.
+  hoverControl(target) {
+    const element = target?.nodeType == 1 ? target : target?.parentElement;
+    const button = this.inControl(element) ? element.closest?.("button") : null;
+    if (button != this.hoveredButton) {
+      this.hoveredButton?.removeAttribute("data-hover");
+      button?.setAttribute("data-hover", "");
+      this.hoveredButton = button;
+    }
+  }
+
   onPointer(event) {
+    this.hoverControl(event.originalTarget);
     if (this._captions?.dragging) {
       this._captions.drag(event);
       return;
@@ -926,6 +945,7 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
   }
 
   hide() {
+    this.hoverControl(null);
     this.clearTimers();
     if (!this.anon) {
       return;
@@ -1226,6 +1246,10 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     const template = doc.importNode(parsed.querySelector("template"), true);
     anon.root.appendChild(template.content.cloneNode(true));
     const root = anon.root;
+    // Opt this browser-owned NAC into Gecko's underlying boundary routing.
+    // Mouse/button/key dispatch still targets our real controls; no DOM
+    // MouseEvents are synthesized or exposed to the page by this actor.
+    root.host.setAttribute("whimsy-hover-through", "");
     this.anon = anon;
     this.els = {
       bar: root.getElementById("bar"),
