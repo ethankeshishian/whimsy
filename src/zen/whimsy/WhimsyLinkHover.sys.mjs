@@ -28,6 +28,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   WhimsyHoverCards: "resource:///modules/whimsy/WhimsyHoverCards.sys.mjs",
   WhimsyPeople: "resource:///modules/whimsy/WhimsyPeople.sys.mjs",
+  WhimsyTabEvents: "resource:///modules/whimsy/WhimsyTabEvents.sys.mjs",
 });
 
 const HTML = "http://www.w3.org/1999/xhtml";
@@ -93,6 +94,25 @@ class LinkHover {
     this.pending = null;
     this.overPanel = false;
     this.closedAt = 0;
+    this.navigating = new WeakMap();
+    // Parent-side cleanup survives pagehide IPC being lost on process
+    // switches. Reject late Show messages from a document being unloaded.
+    this.offProgress = lazy.WhimsyTabEvents.on(win, {
+      events: ["StateChange", "LocationChange"],
+      topLevel: true,
+      handler: ({ browser, stateFlags }) => {
+        if (stateFlags === undefined) {
+          this.dismiss(browser);
+        } else if (stateFlags & Ci.nsIWebProgressListener.STATE_IS_DOCUMENT) {
+          if (stateFlags & Ci.nsIWebProgressListener.STATE_START) {
+            this.navigating.set(browser, browser.browsingContext?.currentWindowGlobal);
+            this.dismiss(browser);
+          } else if (stateFlags & Ci.nsIWebProgressListener.STATE_STOP) {
+            this.navigating.delete(browser);
+          }
+        }
+      },
+    });
     this.onKey = event => {
       // Keys (Esc above all) close it; modifiers alone don't.
       if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
@@ -118,6 +138,11 @@ class LinkHover {
     return !!this.panel && this.panel.state != "closed" && this.panel.hasAttribute(OPEN_ATTR);
   }
 
+  isNavigating(browser) {
+    return this.navigating.has(browser) &&
+      this.navigating.get(browser) == browser.browsingContext?.currentWindowGlobal;
+  }
+
   /**
    * A pointer arrived on a link.
    *
@@ -135,7 +160,7 @@ class LinkHover {
    */
   enter(req) {
     const { browser, url } = req;
-    if (!browser || !WhimsyLinkHover.isWebAddress(url)) {
+    if (!browser || this.isNavigating(browser) || !WhimsyLinkHover.isWebAddress(url)) {
       return;
     }
     const key = keyOf(url);
@@ -152,11 +177,17 @@ class LinkHover {
       this.cancelPending();
       this.win.clearTimeout(target.leaveTimer);
       target.title ||= req.title;
+      if (req.actor) {
+        target.actors.add(req.actor);
+      }
       return;
     }
     const pending = this.pending;
     if (pending && pending.key == key && pending.browser == browser) {
       pending.title ||= req.title;
+      if (req.actor) {
+        pending.actors.add(req.actor);
+      }
       return;
     }
     this.cancelPending();
@@ -164,6 +195,8 @@ class LinkHover {
       ...req,
       key,
       kind,
+      actors: new Set(req.actor ? [req.actor] : []),
+      windowGlobal: browser.browsingContext?.currentWindowGlobal,
       controller: new AbortController(),
       shown: false,
       // Decided during the delay, so the card opens with its description's
@@ -213,6 +246,18 @@ class LinkHover {
       this.pending = null;
       this.win.clearTimeout(pending.enterTimer);
       pending.controller.abort();
+    }
+  }
+
+  // A click/navigation is final for this hover, with no leave grace or
+  // People bridge. Actor teardown only owns targets it helped create: an
+  // old frame must not close a newer document's card in the same browser.
+  dismiss(browser, actor = null) {
+    const matches = target => target?.browser == browser && (!actor || target.actors.has(actor));
+    if (matches(this.target)) {
+      this.hide({ animate: false });
+    } else if (matches(this.pending)) {
+      this.cancelPending();
     }
   }
 
@@ -276,7 +321,9 @@ class LinkHover {
         return;
       }
     }
-    if (target.browser != this.win.gBrowser.selectedBrowser) {
+    if (target.browser != this.win.gBrowser.selectedBrowser || this.isNavigating(target.browser) ||
+        target.windowGlobal != target.browser.browsingContext?.currentWindowGlobal) {
+      this.hide({ animate: false });
       return;
     }
     target.shown = true;
@@ -492,6 +539,7 @@ class LinkHover {
   }
 
   destroy() {
+    this.offProgress();
     this.cancelPending();
     this.hide({ animate: false });
     this.win.removeEventListener("keydown", this.onKey, true);

@@ -23,10 +23,17 @@ export class WhimsyPeopleParent extends JSWindowActorParent {
     if (!win?.gBrowser || win.gBrowser.selectedBrowser != browser) {
       return;
     }
+    if (this.manager != this.browsingContext.currentWindowGlobal) {
+      return;
+    }
     // wave7/ux: People cards are the first card of the link hover host
     // (WhimsyLinkHover), which owns the delay, the lookup and placement, and
     // stacks the AI summary beneath when that's on.
     const host = lazy.WhimsyLinkHover.forWindow(win);
+    if (name == "Whimsy:PersonDismiss") {
+      host.dismiss(browser);
+      return;
+    }
     if (name == "Whimsy:PersonLeave") {
       host.leave(browser);
       return;
@@ -44,8 +51,11 @@ export class WhimsyPeopleParent extends JSWindowActorParent {
     try {
       pageHost = this.manager.documentURI?.host ?? null;
     } catch {}
+    this.hoverHost = host;
+    this.hoverBrowser = browser;
     host.enter({
       source: "people",
+      actor: this,
       browser,
       url: data.url,
       how: "hover",
@@ -56,14 +66,7 @@ export class WhimsyPeopleParent extends JSWindowActorParent {
   }
 
   didDestroy() {
-    let browser;
-    try {
-      browser = this.#browser;
-    } catch {
-      return; // The browsing context is already gone.
-    }
-    if (browser?.documentGlobal?.gBrowser) {
-      lazy.WhimsyLinkHover.forWindow(browser.documentGlobal).leave(browser);
-    }
+    this.hoverHost?.dismiss(this.hoverBrowser, this);
+    this.hoverHost = this.hoverBrowser = null;
   }
 }

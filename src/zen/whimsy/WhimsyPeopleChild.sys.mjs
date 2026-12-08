@@ -17,9 +17,28 @@ ChromeUtils.defineESModuleGetters(lazy, {
 const HOSTS = /^(?:www\.|mobile\.)?(?:github\.com|linkedin\.com|x\.com|twitter\.com)$/i;
 
 export class WhimsyPeopleChild extends JSWindowActorChild {
+  link = null;
+  clickedLink = null;
+
   handleEvent(event) {
     const link = event.target.closest?.("a[href]");
     if (!link || link.contains(event.relatedTarget)) {
+      return;
+    }
+    if (event.type == "mousedown") {
+      if (link == this.link) {
+        this.clickedLink = link;
+        this.hoverConnect?.out(link);
+        this.sendAsyncMessage("Whimsy:PersonDismiss");
+      }
+      return;
+    }
+    if (event.type == "mouseout") {
+      if (this.clickedLink == link) {
+        this.clickedLink = null;
+      }
+      this.link = null;
+    } else if (link == this.clickedLink) {
       return;
     }
     this.#warm(event.type, link);
@@ -33,6 +52,7 @@ export class WhimsyPeopleChild extends JSWindowActorChild {
       return;
     }
     if (event.type == "mouseover") {
+      this.link = link;
       // wave7/ux: the link's own box too, so the hover host can place its
       // cards beside the link without covering it.
       const win = this.contentWindow;

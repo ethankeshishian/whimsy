@@ -732,8 +732,9 @@ support-files = ["whimsy_media.html", "whimsy_audio.ogg"]
 # wave7/ux: private page copy
 ["browser_whimsy_private_page_copy.js"]
 
-# wave7/ux, W25: one hover host for links (People card or the hover card, never stacked)
+# wave7/ux, W25; W33: one hover host, click cancellation and navigation/actor teardown.
 ["browser_whimsy_link_hover.js"]
+support-files = ["whimsy_ai_page.html"]
 
 # wave7/ux: the pinned/normal separator sits below expanded folder children
 ["browser_whimsy_folder_separator.js"]

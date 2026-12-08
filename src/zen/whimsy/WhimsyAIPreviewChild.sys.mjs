@@ -20,6 +20,8 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
   scrollWatch = null;
   // A link a scroll took the card from, while the pointer is still on it.
   rearm = null;
+  // A click consumes this hover, even when the page prevents navigation.
+  clickedLink = null;
 
   get enabled() {
     return Services.prefs.getBoolPref(PREF, true);
@@ -31,6 +33,9 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
         this.onOver(event);
         break;
       case "mouseout":
+        if (this.clickedLink && !this.clickedLink.contains(event.relatedTarget)) {
+          this.clickedLink = null;
+        }
         if (this.link && !this.link.contains(event.relatedTarget)) {
           this.leave();
         }
@@ -38,9 +43,24 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
           this.watchRearm(null);
         }
         break;
+      case "mousedown": {
+        const link = this.link ?? this.rearm?.link;
+        if (link?.contains(event.target)) {
+          this.clickedLink = link;
+          this.link = null;
+          this.shown = false;
+          this.watchScroll(false);
+          this.watchRearm(null);
+          // Any button/modifier, even if the page handles the event.
+          // Unlike Leave this bypasses the People hover bridge.
+          this.sendAsyncMessage("WhimsyAIPreview:Dismiss");
+        }
+        break;
+      }
       case "pagehide":
         this.leave();
         this.watchRearm(null);
+        this.clickedLink = null;
         break;
     }
   }
@@ -341,7 +361,7 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
 
   onOver(event) {
     const link = event.target?.closest?.("a[href]");
-    if (link == this.link) {
+    if (link == this.link || (link && link == this.clickedLink)) {
       return;
     }
     if (this.link) {
