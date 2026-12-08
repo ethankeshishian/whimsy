@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Transparent ink artwork on light and dark surfaces</title>
+<style>
+  html, body { margin: 0; background: white; color: black; }
+  body { display: grid; grid-template-columns: repeat(3, 208.4px); gap: 4px; padding: 4px; }
+  [data-ink] { display: block; width: 208.4px; height: 79.8px; image-rendering: pixelated;
+    background-size: 100% 100%; background-repeat: no-repeat; }
+  .authored-dark { background-color: #202020; }
+  @media (prefers-color-scheme: dark) {
+    html.css-dark, html.css-dark body { background-color: #202020; color: white; }
+  }
+</style>
+<script>
+  if (location.search.includes("native")) document.documentElement.classList.add("css-dark");
+</script>
+<img data-ink="png" src="whimsy_dark_ink/ink.png" alt="Tea illustration and lettering">
+<img data-ink="webp" src="whimsy_dark_ink/ink.webp" alt="Who are we?">
+<img data-ink="retina" src="whimsy_dark_ink/ink-retina.png" alt="We want tea">
+<div data-ink="background" data-src="ink.webp"></div>
+<svg data-ink="svg-image" viewBox="0 0 1042 399"><image href="whimsy_dark_ink/ink.png" width="1042" height="399"/></svg>
+<svg data-ink="svg-colour-neighbour" viewBox="0 0 1042 399"><image href="whimsy_dark_ink/ink.png" width="1042" height="399"/><rect x="900" y="300" width="40" height="40" fill="#ee0044"/><rect x="950" y="300" width="40" height="40" fill="#0044ee"/></svg>
+<picture><source srcset="whimsy_dark_ink/ink.webp" type="image/webp"><img data-ink="picture" src="whimsy_dark_ink/ink.png" alt="Tea picture"></picture>
+<div class="authored-dark"><img data-ink="dark-img" src="whimsy_dark_ink/ink.png" alt="Ink inside an authored-dark box"></div>
+<div class="authored-dark" data-ink="dark-background" data-src="ink.webp"></div>
+<svg class="authored-dark" data-ink="dark-svg" viewBox="0 0 1042 399"><image href="whimsy_dark_ink/ink.png" width="1042" height="399"/></svg>
+<img data-ink="photo" src="whimsy_dark_ink/photo.png" alt="Photograph control">
+<img data-ink="colour" src="whimsy_dark_ink/colour.png" alt="Colourful illustration">
+<div data-ink="colour-background" data-src="colour.png"></div>
+<img class="emoji" data-ink="emoji" src="whimsy_dark_ink/ink.png" alt=":tea:">
+<img data-ink="cross-img" data-cross data-src="ink.webp" alt="Cross-origin tea">
+<div data-ink="cross-background" data-cross data-src="ink.png"></div>
+<svg data-ink="cross-svg" viewBox="0 0 1042 399"><image data-cross data-src="ink.webp" width="1042" height="399"/></svg>
+<picture><source id="cross-source" type="image/webp"><img data-ink="cross-picture" id="cross-picture" alt="Cross-origin picture"></picture>
+<script>
+  const cross = file => {
+    const url = new URL(`whimsy_dark_ink/${file}`, location);
+    url.hostname = "example.org";
+    return url.href;
+  };
+  document.getElementById("cross-source").srcset = cross("ink.webp");
+  document.getElementById("cross-picture").src = cross("ink.png");
+  const urls = new Set();
+  for (const el of document.querySelectorAll("[data-src]")) {
+    const url = el.hasAttribute("data-cross") ? cross(el.dataset.src) : new URL(`whimsy_dark_ink/${el.dataset.src}`, location).href;
+    if (el.localName == "img") el.src = url;
+    else if (el.localName == "image") el.setAttribute("href", url);
+    else el.style.backgroundImage = `url("${url}")`;
+    urls.add(url);
+  }
+  for (const img of document.images) urls.add(img.currentSrc || img.src);
+  for (const image of document.querySelectorAll("image")) urls.add(new URL(image.getAttribute("href"), location).href);
+  window.imagesReady = Promise.all([
+    ...[...document.images].map(img => img.decode()),
+    ...[...urls].map(url => {
+      const img = new Image();
+      img.src = url;
+      return img.decode();
+    }),
+  ]);
+  // Run in the page's own realm/principal, to check readback and CORS remain
+  // unchanged by the native display-only copy. No product page-canvas analysis.
+  window.sourcePixels = id => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1042;
+    canvas.height = 399;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(document.querySelector(`[data-ink="${id}"]`), 0, 0, 1042, 399);
+    try {
+      return [...ctx.getImageData(100, 100, 1, 1).data];
+    } catch (error) {
+      return error.name;
+    }
+  };
+</script>

@@ -72,21 +72,22 @@ nscolor DarkShadowColor(nscolor aMapped, nscolor aAuthored,
 nscolor DarkScrimColor(nscolor aMapped, nscolor aAuthored,
                        const nsIFrame* aFrame);
 
-// W33 raster logos on a recoloured page. Lighten one-colour dark ink of any
-// hue, or separate near-neutral lettering beside a colour mark. Preserve alpha.
-// Requires a complete, static raster of at most 1M pixels, >=20% clear pixels
-// and >=2% solid pixels. Artwork with its own light details is excluded;
-// mixed lockups qualify only when the dark ink sits outside the colour mark.
-// Opaque images, animations, emoji, and SVG are excluded.
-// aImage is the oriented image used for painting aRequest. Classification
-// (including rejection) and the recoloured copy are cached on its first-frame
-// surface; null means paint the original. Never changes the source pixels.
+// W33 raster logos and transparent ink artwork, in generated dark only and
+// only over an authored-light surface mapped to dark. Extend the established
+// logo classifier with sparse neutral ink up to 16M pixels, sampling at most
+// 256x256 pixels once. Small one-colour icons and mixed lockups retain their
+// existing rules. Opaque images, animations, emoji, colourful artwork, and
+// vector image documents are excluded. Alpha and original pixels are unchanged.
+// aImage is the oriented image used for painting aRequest. Rejection and both
+// orientation copies are cached on the request's imgIContainer; later paints
+// do no pixel analysis. Native-only analysis includes cross-origin images; nothing is
+// exposed to page canvas/readback. Null means paint the original.
 already_AddRefed<gfx::SourceSurface> DarkGlyphSurface(imgIRequest* aRequest,
                                                       imgIContainer* aImage,
                                                       const nsIFrame* aFrame);
 
 // The same cached pixels in a synchronous image container for WebRender.
-// Created once per source surface, lazily when WebRender needs it.
+// Created once per image container, lazily when WebRender needs it.
 already_AddRefed<layers::ImageContainer> DarkGlyphImage(imgIRequest* aRequest,
                                                         imgIContainer* aImage,
                                                         const nsIFrame* aFrame);

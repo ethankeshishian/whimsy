@@ -1,0 +1,59 @@
+diff --git a/layout/svg/SVGImageFrame.cpp b/layout/svg/SVGImageFrame.cpp
+--- a/layout/svg/SVGImageFrame.cpp
++++ b/layout/svg/SVGImageFrame.cpp
+@@ -5,9 +5,11 @@
+ #include "SVGImageFrame.h"
+ 
+ // Keep in (case-insensitive) order:
++#include "ImageOps.h"
+ #include "ImageRegion.h"
+ #include "SVGGeometryProperty.h"
+ #include "gfxContext.h"
++#include "gfxDrawable.h"
+ #include "gfxPlatform.h"
+ #include "imgIContainer.h"
+ #include "imgINotificationObserver.h"
+@@ -24,6 +26,7 @@
+ #include "mozilla/image/WebRenderImageProvider.h"
+ #include "mozilla/layers/RenderRootStateManager.h"
+ #include "mozilla/layers/WebRenderLayerManager.h"
++#include "mozilla/whimsy/WhimsyDarkCanvas.h"
+ #include "nsContainerFrame.h"
+ #include "nsIImageLoadingContent.h"
+ #include "nsIMutationObserver.h"
+@@ -400,8 +403,16 @@
+           nsLayoutUtils::GetSamplingFilterForFrame(this), destRect, destRect,
+           context, flags);
+     } else {  // mImageContainer->GetType() == TYPE_RASTER
++      nsCOMPtr<imgIContainer> image = mImageContainer;
++      nsCOMPtr<imgIRequest> request = GetCurrentRequest();
++      if (RefPtr<SourceSurface> surface =
++              whimsy::DarkGlyphSurface(request, mImageContainer, this)) {
++        RefPtr<gfxDrawable> drawable =
++            new gfxSurfaceDrawable(surface, surface->GetSize());
++        image = ImageOps::CreateFromDrawable(drawable);
++      }
+       aImgParams.result &= nsLayoutUtils::DrawSingleUnscaledImage(
+-          aContext, PresContext(), mImageContainer,
++          aContext, PresContext(), image,
+           nsLayoutUtils::GetSamplingFilterForFrame(this), nsPoint(0, 0),
+           nullptr, SVGImageContext(), flags);
+     }
+@@ -642,6 +653,17 @@
+         rectRelativeToSelf);
+   }
+ 
++  // Share the decoded-raster classifier and copy with HTML/CSS images.
++  nsCOMPtr<imgIRequest> request = GetCurrentRequest();
++  if (RefPtr<layers::ImageContainer> image =
++          whimsy::DarkGlyphImage(request, mImageContainer, this)) {
++    if (!aDryRun) {
++      aManager->CommandBuilder().PushImage(aItem, image, aBuilder, aResources,
++                                          aSc, destRect, clipRect);
++    }
++    return Ok();
++  }
++
+   RefPtr<image::WebRenderImageProvider> provider;
+   ImgDrawResult drawResult = mImageContainer->GetImageProvider(
+       aManager->LayerManager(), decodeSize, svgContext, region, flags,

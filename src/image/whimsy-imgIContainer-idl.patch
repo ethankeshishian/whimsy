@@ -1,0 +1,33 @@
+diff --git a/image/imgIContainer.idl b/image/imgIContainer.idl
+--- a/image/imgIContainer.idl
++++ b/image/imgIContainer.idl
+@@ -10,6 +10,7 @@
+ #include "ImgDrawResult.h"
+ #include "gfxPoint.h"
+ #include "mozilla/gfx/Types.h"
++#include "mozilla/gfx/UserData.h"
+ #include "mozilla/AspectRatio.h"
+ #include "mozilla/Maybe.h"
+ #include "mozilla/RefPtr.h"
+@@ -106,6 +107,21 @@
+ [scriptable, builtinclass, uuid(a8dbee24-ff86-4755-b40e-51175caf31af)]
+ interface imgIContainer : nsISupports
+ {
++%{C++
++  // Main-thread-only adaptive artwork cache, including negative results.
++  // This is native storage, deliberately absent from the script interface.
++  void* GetWhimsyDarkGlyphData(mozilla::gfx::UserDataKey* aKey) const {
++    return mWhimsyDarkGlyphData.Get(aKey);
++  }
++  void SetWhimsyDarkGlyphData(mozilla::gfx::UserDataKey* aKey, void* aData,
++                             void (*aDestroy)(void*)) {
++    mWhimsyDarkGlyphData.Add(aKey, aData, aDestroy);
++  }
++ private:
++  mozilla::gfx::UserData mWhimsyDarkGlyphData;
++ public:
++%}
++
+   /**
+    * The width of the container rectangle.  In the case of any error,
+    * zero is returned, and an exception will be thrown.
