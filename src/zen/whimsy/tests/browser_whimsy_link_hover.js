@@ -540,3 +540,181 @@ add_task(async function only_web_addresses_make_cards() {
     restore();
   }
 });
+
+// W33: a press consumes the hover, including presses that never navigate.
+async function clickPage(browser, url = TARGET + "?press", prevent = true) {
+  host.hide({ animate: false });
+  await closed();
+  host.closedAt = 0; // Start with the normal 500ms dwell, not a recent swap.
+  await SpecialPowers.spawn(browser, [url, prevent], (url, prevent) => {
+    content.document.body.innerHTML = `
+      <p><a id="away" href="#">away</a></p>
+      <p><a id="pressed"><span id="inside">press here</span> <span id="within">still here</span></a></p>`;
+    const link = content.document.getElementById("pressed");
+    link.href = url;
+    if (prevent) {
+      for (const type of ["mousedown", "click", "auxclick", "contextmenu"]) {
+        link.addEventListener(type, event => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        });
+      }
+    }
+  });
+  await BrowserTestUtils.synthesizeMouseAtCenter("#away", { type: "mousemove" }, browser);
+}
+
+// This is an absence assertion: deliberately observe past the real enter
+// deadline, and catch a transient popup too, rather than only its final state.
+async function staysClosedAfterPress(action) {
+  let reopened = false;
+  const onShown = event => {
+    if (event.target.id == WhimsyLinkHover.PANEL_ID) {
+      reopened = true;
+    }
+  };
+  window.addEventListener("popupshown", onShown, true);
+  try {
+    await action();
+    await closed();
+    // Required negative timing regression, not a wait to make a popup open.
+    await new Promise(resolve => setTimeout(resolve, WhimsyLinkHover.ENTER_DELAY_MS + 100)); // eslint-disable-line mozilla/no-arbitrary-setTimeout
+    ok(!reopened, "No card opened after the press, past the enter deadline");
+    ok(!host.target && !host.pending, "No pending or shown hover survives the press");
+    is(panel()?.state ?? "closed", "closed", "The panel remains closed");
+  } finally {
+    window.removeEventListener("popupshown", onShown, true);
+  }
+}
+
+add_task(async function click_before_enter_delay_never_opens_card() {
+  const restore = stubAI(false);
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      await clickPage(browser);
+      await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+      await TestUtils.waitForCondition(() => host.target?.browser == browser, "Show reached the parent");
+      ok(!host.target.shown, "The card is still waiting for its enter delay");
+      await staysClosedAfterPress(() => BrowserTestUtils.synthesizeMouseAtCenter("#inside", {}, browser));
+    });
+  } finally {
+    host.hide({ animate: false });
+    restore();
+  }
+});
+
+add_task(async function shown_card_closes_on_cross_origin_link_click() {
+  const restore = stubAI(false);
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      const destination = TARGET.replace("example.com", "example.org") + "?clicked-cross-origin";
+      await clickPage(browser, destination, false);
+      await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+      await openCards();
+      const loaded = BrowserTestUtils.browserLoaded(browser, false, destination);
+      await staysClosedAfterPress(async () => {
+        await BrowserTestUtils.synthesizeMouseAtCenter("#inside", {}, browser);
+        await loaded;
+      });
+      is(browser.currentURI.spec, destination, "The original click followed the link across origins");
+    });
+  } finally {
+    host.hide({ animate: false });
+    restore();
+  }
+});
+
+add_task(async function any_mousedown_consumes_hover_until_real_reentry() {
+  const restore = stubAI(false);
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      for (const press of [{ button: 0 }, { button: 1 }, { button: 2 }, { button: 0, metaKey: true }]) {
+        await clickPage(browser);
+        await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+        await openCards();
+        await staysClosedAfterPress(async () => {
+          await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { ...press, type: "mousedown" }, browser);
+          await closed();
+          await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { ...press, type: "mouseup" }, browser);
+          // Moving between descendants is still the same hovered link.
+          await BrowserTestUtils.synthesizeMouseAtCenter("#within", { type: "mousemove" }, browser);
+        });
+        await BrowserTestUtils.synthesizeMouseAtCenter("#away", { type: "mousemove" }, browser);
+        await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+        await openCards();
+        ok(host.target.shown, "Leaving and re-entering rearms the link");
+      }
+    });
+  } finally {
+    host.hide({ animate: false });
+    restore();
+  }
+});
+
+add_task(async function background_tab_click_keeps_source_card_closed() {
+  const restore = stubAI(false);
+  await SpecialPowers.pushPrefEnv({ set: [["browser.tabs.loadInBackground", true]] });
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      for (const press of [{ button: 1 }, { button: 0, accelKey: true }]) {
+        const destination = TARGET.replace("example.com", "example.org") + "?background";
+        await clickPage(browser, destination, false);
+        await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+        await openCards();
+        let background;
+        try {
+          const opened = BrowserTestUtils.waitForNewTab(gBrowser, destination, true);
+          await staysClosedAfterPress(async () => {
+            await BrowserTestUtils.synthesizeMouseAtCenter("#inside", press, browser);
+            background = await opened;
+          });
+          is(gBrowser.selectedBrowser, browser, "The click left the source tab selected");
+        } finally {
+          if (background) {
+            BrowserTestUtils.removeTab(background);
+          }
+        }
+      }
+    });
+  } finally {
+    host.hide({ animate: false });
+    await SpecialPowers.popPrefEnv();
+    restore();
+  }
+});
+
+add_task(async function navigation_dismisses_without_child_pagehide_or_mouseout() {
+  const restore = stubAI(false);
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      // Direct host entry deliberately gives no child hover state to leave.
+      enterAt({ x: window.mozInnerScreenX + 120, y: window.mozInnerScreenY + 120 });
+      await openCards();
+      const destination = TARGET.replace("example.com", "example.org") + "?parent-navigation";
+      await staysClosedAfterPress(async () => {
+        const loaded = BrowserTestUtils.browserLoaded(browser, false, destination);
+        BrowserTestUtils.startLoadingURIString(browser, destination);
+        await loaded;
+      });
+    });
+  } finally {
+    host.hide({ animate: false });
+    restore();
+  }
+});
+
+add_task(async function people_only_press_dismisses_without_hover_card_actor() {
+  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.hover-cards", false]] });
+  try {
+    await BrowserTestUtils.withNewTab(TARGET, async browser => {
+      await clickPage(browser, "https://github.com/octocat");
+      await BrowserTestUtils.synthesizeMouseAtCenter("#inside", { type: "mousemove" }, browser);
+      await openCards();
+      Assert.deepEqual(cards(), ["people"], "The People actor owns this hover");
+      await staysClosedAfterPress(() => BrowserTestUtils.synthesizeMouseAtCenter("#inside", {}, browser));
+    });
+  } finally {
+    host.hide({ animate: false });
+    await SpecialPowers.popPrefEnv();
+  }
+});

@@ -596,7 +596,10 @@ export const Whimsy = {
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyPeopleChild.sys.mjs",
         // mouseover comes through WhimsyPageHub.
-        events: { mouseout: { createActor: false } },
+        events: {
+          mouseout: { createActor: false },
+          mousedown: { capture: true, mozSystemGroup: true, createActor: false },
+        },
       },
       matches: ["https://*/*", "http://*/*", "file:///*"],
       allFrames: true,
@@ -657,7 +660,11 @@ export const Whimsy = {
       child: {
         esModuleURI: "resource:///modules/whimsy/WhimsyAIPreviewChild.sys.mjs",
         // mouseover comes through WhimsyPageHub.
-        events: { mouseout: { createActor: false }, pagehide: { createActor: false } },
+        events: {
+          mouseout: { createActor: false },
+          mousedown: { capture: true, mozSystemGroup: true, createActor: false },
+          pagehide: { createActor: false },
+        },
       },
       matches: ["https://*/*", "http://*/*"],
       allFrames: true,
