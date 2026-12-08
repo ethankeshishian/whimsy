@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Video controls leave across anonymous content</title>
+<style>
+  body { margin: 16px; }
+  .player { position: relative; width: 360px; height: 202px; margin-bottom: 16px; }
+  video { display: block; width: 100%; height: 100%; }
+  #shield { position: absolute; inset: 0; }
+  #customControls { position: absolute; bottom: 0; pointer-events: none; color: white; background: black; }
+</style>
+<div id="nativePlayer" class="player">
+  <video id="native" src="whimsy_video.mp4" controls loop muted preload="auto"></video>
+</div>
+<div id="customPlayer" class="player">
+  <video id="custom" src="whimsy_video.mp4" loop muted preload="auto"></video>
+  <div id="shield"></div>
+  <div id="customControls" hidden>Custom controls</div>
+</div>
+<script>
+  window.boundaryEvents = [];
+  window.playerInputs = [];
+  const label = node => node ? node.id || node.nodeName : null;
+  for (const node of [document, document.documentElement, document.body,
+    ...document.querySelectorAll(".player, video, #shield")]) {
+    for (const type of ["mouseover", "mouseout", "mouseenter", "mouseleave"]) {
+      node.addEventListener(type, event => {
+        boundaryEvents.push({
+          at: label(node), type, target: label(event.target),
+          related: label(event.relatedTarget), trusted: event.isTrusted,
+          x: event.clientX, y: event.clientY,
+        });
+      });
+    }
+  }
+  const player = document.getElementById("customPlayer");
+  const controls = document.getElementById("customControls");
+  player.addEventListener("mouseenter", () => controls.hidden = false);
+  player.addEventListener("mouseleave", () => controls.hidden = true);
+  // Capture on the page, before the player's own default action would run.
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "keydown", "keypress", "keyup"]) {
+    window.addEventListener(type, event => playerInputs.push(type), true);
+  }
+</script>
