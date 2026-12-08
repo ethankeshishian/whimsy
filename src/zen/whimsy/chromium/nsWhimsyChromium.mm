@@ -92,6 +92,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::EnsurePageClickMonitor;
 using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
@@ -4771,6 +4772,19 @@ bool FindFocusedTab(NSWindow* aWindow, NSView** aChildView,
   return false;
 }
 
+bool OnPageClick(NSView* aHit) {
+  if (gTabs) {
+    for (const auto& entry : *gTabs) {
+      if (entry.mVisible && entry.mHost &&
+          [aHit isDescendantOf:entry.mHost] && IsEntryFocused(entry)) {
+        NotifyListener(entry.mId, @"page-focus", @"");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 cef_browser_host_t* HostOf(TabEntry* aEntry) {
   return aEntry && aEntry->mBrowser
              ? aEntry->mBrowser->get_host(aEntry->mBrowser)
@@ -5202,6 +5216,7 @@ nsWhimsyChromium::CreateTab(mozIDOMWindowProxy* aWindow,
     gTabs = new nsTArray<TabEntry>();
   }
   EnsureKeyMonitor(FindFocusedTab);
+  EnsurePageClickMonitor(OnPageClick);
 
   NSString* store = nsCocoaUtils::ToNSString(aDataStoreId);
   cef_request_context_t* ctx = ContextFor(store);

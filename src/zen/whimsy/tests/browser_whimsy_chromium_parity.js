@@ -353,6 +353,30 @@ function nativeMouse(type, screenX, screenY, button = 0) {
   );
 }
 
+// Log names/ids explicitly: JSON.stringify(activeElement) only shows expandos.
+function chromeFocusSnapshot(tab) {
+  const active = document.activeElement;
+  return JSON.stringify({
+    activeElement: { tag: active?.localName, id: active?.id, class: active?.className },
+    activeIsURLBarInput: active == gURLBar.inputField,
+    browserVisibility: getComputedStyle(tab.linkedBrowser).visibility,
+    documentHasFocus: document.hasFocus(), activeWindow: Services.focus.activeWindow == window,
+    focused: gURLBar.focused, wrapperFocused: gURLBar.hasAttribute("focused"),
+    viewOpen: gURLBar.view.isOpen, popover: gURLBar.matches(":popover-open"),
+  });
+}
+
+function assertChromeReleasedForEngine() {
+  // WebKit's placeholder is deliberately visibility:hidden and cannot take
+  // DOM focus. Native firstResponder plus released chrome is the invariant.
+  Assert.notEqual(document.activeElement, gURLBar.inputField,
+    "Native page focus releases Gecko's URL-bar input");
+  Assert.ok(!gURLBar.focused, "The native page does not leave a focused URL-bar wrapper");
+  Assert.ok(!gURLBar.hasAttribute("focused"), "The URL-bar blur handler cleared its focused attribute");
+  Assert.ok(!gURLBar.view.isOpen, "Native page focus closes the URL-bar results view");
+  Assert.ok(!gURLBar.matches(":popover-open"), "Native page focus closes the URL-bar popover");
+}
+
 // The screen (CSS px) centre of an element in a Chromium page.
 async function chromiumElementScreenCenter(tab, selector) {
   const state = WhimsyEngineTabs.stateOf(tab);
@@ -727,11 +751,36 @@ add_parity_task(async function test_chromium_rounded_toast_exits_clear_exclusion
     for (const dark of [false, true]) {
       await shortcutStep(whimsySetScheme(dark), "Apply the Chromium toast colour scheme");
       try {
-        // Exercise the actual chrome-to-native focus handoff that used to
-        // leave an unrelated square URL-bar exclusion after a toast closed.
-        gURLBar.focus();
-        WhimsyEngineTabs.focusTab(tab);
-        Assert.equal(document.activeElement, tab.linkedBrowser, "Chromium focus releases Gecko's URL-bar input");
+        // Exercise both routes from a typed, open results view.
+        for (const route of ["focusTab", "native click"]) {
+          gURLBar.select();
+          EventUtils.sendString("Chromium focus reconciliation", window);
+          await TestUtils.waitForCondition(() => gURLBar.focused && gURLBar.view.isOpen &&
+            gURLBar.matches(":popover-open"), "Chromium starts with focused, open URL-bar results");
+          info(`Chromium before ${route}: ${chromeFocusSnapshot(tab)}`);
+          if (route == "focusTab") {
+            WhimsyEngineTabs.focusTab(tab);
+          } else {
+            await shortcutStep(realService.evaluate(WhimsyEngineTabs.stateOf(tab).id,
+              "window.focusClicks = 0; addEventListener('mousedown', () => ++window.focusClicks, { once: true }); true"),
+            "Install the Chromium focus-click observer");
+            const page = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+            const x = page.x + page.width * 0.8, y = page.y + page.height * 0.8;
+            Assert.equal(WhimsyEngineTabs.hitTestAtTab(tab, x, y), "chromium", "The focus click lands on the uncovered native page");
+            for (const type of ["mousemove", "mousedown", "mouseup"]) {
+              await shortcutStep(nativeMouse(type, window.mozInnerScreenX + x, window.mozInnerScreenY + y),
+                `Chromium focus ${type}`);
+            }
+            await shortcutCondition(async () => (await shortcutStep(realService.evaluate(
+              WhimsyEngineTabs.stateOf(tab).id, "window.focusClicks"), "Read Chromium focus clicks")) == 1,
+            "The focus click reaches Chromium once");
+          }
+          info(`Chromium after ${route}: ${chromeFocusSnapshot(tab)}`);
+          await TestUtils.waitForCondition(() => !gURLBar.focused && !gURLBar.view.isOpen &&
+            !gURLBar.matches(":popover-open"), "Chromium page focus releases and collapses the URL bar");
+          assertChromeReleasedForEngine();
+          Assert.ok(WhimsyEngineTabs.isTabFocused(tab), "Chromium retains native focus after the chrome handoff");
+        }
         await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0,
           "The collapsed URL bar leaves no Chromium paint exclusion");
         const toast = gZenUIManager.toasts.open("whimsy-copy-toast", {

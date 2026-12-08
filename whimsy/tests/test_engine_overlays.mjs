@@ -117,20 +117,102 @@ equal(tabs.collectOverlayExclusions(urlbarWin), [[100, 100, 200, 80, 14]]);
 toasts = [];
 equal(tabs.collectOverlayExclusions(urlbarWin), []); // empty, visible container
 
-// Native page focus must release the DOM input too, letting the real URL-bar
-// blur handler close its popover before AppKit makes the engine firstResponder.
+// Execute the real chrome/native handoff for a hidden WebKit placeholder and
+// a focusable Chromium placeholder. Zen's close path retries browser.focus();
+// neither its failure nor focusin re-entry may leave the input focused.
+const realSyncLayout = tabs.syncLayout;
 for (const engine of ["webkit", "chromium"]) {
-  const order = [], focusDoc = { activeElement: { localName: "input" } };
-  const browser = { documentGlobal: { document: focusDoc }, focus() {
-    order.push("DOM"); focusDoc.activeElement = browser;
-    tabs.focusTab(focusTab); // real focusin re-entry
+  const order = [];
+  const input = { localName: "input" }, root = { localName: "window" };
+  const focusDoc = { activeElement: input };
+  let nativeFocused = false, clearMovesNative = true;
+  const focusWin = { document: focusDoc, gBrowser: {} };
+  const browser = { focus() {
+    order.push("Zen browser.focus");
+    if (engine == "chromium") {
+      focusDoc.activeElement = browser;
+      tabs.focusTab(focusTab); // actual focusin re-entry
+    }
   } };
-  const focusTab = { _whimsyEngineState: { id: 18, engine, browser } };
-  tabs.registerEngine(engine, { service: { focus(id) { order.push(`native:${id}`); } } });
+  const focusTab = { selected: true, _whimsyEngineState: {
+    id: 18, engine, browser, win: focusWin,
+  } };
+  focusWin.gBrowser.selectedTab = focusTab;
+  focusWin.gURLBar = {
+    get focused() { return focusDoc.activeElement == input; },
+    view: { isOpen: true, close() {
+      order.push("close");
+      this.isOpen = false;
+      browser.focus(); // Zen's #closePopover
+    } },
+  };
+  context.Services.focus = { activeWindow: focusWin, clearFocus(w) {
+    assert.equal(w, focusWin);
+    order.push("clear"); focusDoc.activeElement = root;
+    if (clearMovesNative) nativeFocused = false;
+  } };
+  tabs.syncLayout = w => {
+    assert.equal(w, focusWin);
+    order.push("layout");
+  };
+  tabs.registerEngine(engine, { service: {
+    focus(id) { order.push(`native:${id}`); nativeFocused = true; },
+    isFocused() { return nativeFocused; },
+  } });
   tabs.focusTab(focusTab);
-  equal(focusDoc.activeElement === browser, true);
-  equal(order, ["DOM", "native:18", "native:18"]);
+  equal(focusWin.gURLBar.focused, false);
+  equal(focusWin.gURLBar.view.isOpen, false);
+  equal(focusDoc.activeElement === input, false);
+  equal(nativeFocused, true);
+  equal(order, ["clear", "close", "Zen browser.focus", "native:18", "layout"]);
+
+  // The native click event uses the same handoff, even when Gecko still has
+  // URL-bar focus. An event overtaken by chrome focus must not steal it back.
+  order.length = 0;
+  focusDoc.activeElement = input; focusWin.gURLBar.view.isOpen = true;
+  tabs._onNativeEvent(focusTab, 18, "page-focus", "");
+  equal(focusWin.gURLBar.focused, false);
+  equal(focusWin.gURLBar.view.isOpen, false);
+  equal(order, ["clear", "close", "Zen browser.focus", "native:18", "layout"]);
+  order.length = 0;
+  nativeFocused = false; focusDoc.activeElement = input;
+  tabs._onNativeEvent(focusTab, 18, "page-focus", "");
+  equal(order, []);
+  equal(focusWin.gURLBar.focused, true);
+  nativeFocused = true;
+  context.Services.focus.activeWindow = {};
+  tabs._onNativeEvent(focusTab, 18, "page-focus", ""); // window lost activation
+  equal(order, []);
+  equal(focusWin.gURLBar.focused, true);
+  context.Services.focus.activeWindow = focusWin;
+  tabs._onNativeEvent(focusTab, 19, "page-focus", ""); // old native id
+  equal(order, []);
+  focusTab.selected = false; focusWin.gBrowser.selectedTab = {};
+  tabs._onNativeEvent(focusTab, 18, "page-focus", "");
+  tabs.focusTab(focusTab);
+  equal(order, []);
+  focusTab.selected = true; focusWin.gBrowser.selectedTab = focusTab;
+  focusTab._whimsyEngineState.geckoPage = "neterror";
+  tabs._onNativeEvent(focusTab, 18, "page-focus", "");
+  tabs.focusTab(focusTab);
+  equal(order, []);
+  delete focusTab._whimsyEngineState.geckoPage;
+  focusTab._whimsyEngineState.id = 0; // discarded
+  tabs.focusTab(focusTab);
+  equal(order, []);
+  focusTab._whimsyEngineState.id = 18;
+  delete focusWin.gURLBar;
+  tabs.focusTab(focusTab);
+  equal(order, ["clear", "native:18", "layout"]);
+  // No second makeFirstResponder/set_focus when chrome cleanup left the
+  // native editor's responder intact (preserves the clicked field/iframe).
+  order.length = 0;
+  clearMovesNative = false;
+  tabs.focusTab(focusTab);
+  equal(order, ["clear", "layout"]);
+  equal(nativeFocused, true);
 }
+tabs.syncLayout = realSyncLayout;
 panels = [panel];
 panel.state = "open";
 equal(tabs.collectOverlayExclusions(win), [[100, 100, 200, 80, "hit"]]);

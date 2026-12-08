@@ -124,6 +124,9 @@ static constexpr size_t kMaxKeyFinders = 4;
 static FocusedEngineTabFinder gKeyFinders[kMaxKeyFinders] = {};
 static size_t gKeyFinderCount = 0;
 static id gKeyMonitor = nil;
+static EnginePageClickHandler gPageClickHandlers[kMaxKeyFinders] = {};
+static size_t gPageClickHandlerCount = 0;
+static id gPageClickMonitor = nil;
 
 // The engine's view (a WKWebView) sits below Gecko's view, and Gecko paints
 // the window's backdrop (the space's theme gradient, the translucent dark
@@ -601,6 +604,54 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
       gKeyMonitor = nil;
     }
     gKeyFinderCount = 0;
+  });
+}
+
+void EnsurePageClickMonitor(EnginePageClickHandler aHandler) {
+  if (aHandler &&
+      std::find(gPageClickHandlers,
+                gPageClickHandlers + gPageClickHandlerCount, aHandler) ==
+          gPageClickHandlers + gPageClickHandlerCount &&
+      gPageClickHandlerCount < kMaxKeyFinders) {
+    gPageClickHandlers[gPageClickHandlerCount++] = aHandler;
+  }
+  if (gPageClickMonitor) {
+    return;
+  }
+  gPageClickMonitor = [[NSEvent
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown |
+                                            NSEventMaskRightMouseDown |
+                                            NSEventMaskOtherMouseDown)
+      handler:^NSEvent*(NSEvent* aEvent) {
+        // Engine hosts can be siblings of the content ChildView. Start at
+        // its parent, as HitTestAt does, so a hole can reach that sibling.
+        NSView* content = aEvent.window.contentView;
+        NSView* root = content.superview ?: content;
+        NSPoint point = root.superview
+            ? [root.superview convertPoint:aEvent.locationInWindow fromView:nil]
+            : aEvent.locationInWindow;
+        NSView* hit = [root hitTest:point];
+        if (hit) {
+          // A copied ObjC block retains hit, not a TabEntry pointer. Do not
+          // move firstResponder during AppKit's mouse dispatch or from CEF's
+          // pump. Each handler re-finds the live entry and checks focus.
+          dispatch_async(dispatch_get_main_queue(), ^{
+            for (size_t i = 0; i < gPageClickHandlerCount; ++i) {
+              if (gPageClickHandlers[i](hit)) {
+                break;
+              }
+            }
+          });
+        }
+        return aEvent;
+      }] retain];
+  RunOnShutdown([] {
+    if (gPageClickMonitor) {
+      [NSEvent removeMonitor:gPageClickMonitor];
+      [gPageClickMonitor release];
+      gPageClickMonitor = nil;
+    }
+    gPageClickHandlerCount = 0;
   });
 }
 

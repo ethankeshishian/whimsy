@@ -732,9 +732,7 @@ export const WhimsyWebKit = {
     }
 
     if (isSelected) {
-      try {
-        svc.focus(state.id);
-      } catch {}
+      this.focusTab(tab);
     }
     this.refreshUI(win);
 

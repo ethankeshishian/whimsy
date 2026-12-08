@@ -95,6 +95,14 @@ using FocusedEngineTabFinder =
 // instead. The monitor is removed at shutdown.
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder);
 
+// Actual mouse downs delivered to an engine's native subtree bypass Gecko's
+// DOM focus handlers. Called after AppKit delivers the click, with its hit
+// view retained for that turn. The engine checks visibility/current native
+// focus and notifies its tab listener to reconcile chrome focus. Chrome
+// overlays/popups are excluded by the window's real native hit test.
+using EnginePageClickHandler = bool (*)(NSView* aHit);
+void EnsurePageClickMonitor(EnginePageClickHandler aHandler);
+
 // Engine callbacks can receive keys without the AppKit local monitor. Use
 // the same reservation policy, focus guard, and event-local dispatch marker.
 bool ForwardReservedKey(NSView* aChildView, NSView* aHost,

@@ -753,20 +753,35 @@ export const WhimsyEngineTabs = {
   },
 
   focusTab(tab) {
-    const state = this._live(tab);
-    if (!state || !this._svc(state)) {
+    const state = this._engineShown(tab);
+    if (!state || state.win.gBrowser.selectedTab != tab || state.reconcilingFocus) {
       return;
     }
+    state.reconcilingFocus = true;
     try {
-      // AppKit focus alone leaves Gecko's focused URL-bar input/popover alive.
-      // Reconcile DOM focus first so its blur/close handlers remove the chrome
-      // overlay too. focusin can re-enter here once, after activeElement changed.
-      const browser = state.browser;
-      if (browser && browser.documentGlobal.document.activeElement != browser) {
-        browser.focus();
+      // The parked WebKit browser is visibility:hidden (whimsy-browser.css),
+      // so browser.focus() is a no-op: nsFocusManager leaves the old element
+      // focused when nsIFrame::IsFocusable rejects a hidden target. Clear
+      // Gecko focus instead, then close/cancel the URL-bar query explicitly.
+      // Closing Zen's popover tries selectedBrowser.focus() again; guard its
+      // focusin re-entry for engines with a focusable placeholder (Chromium).
+      try {
+        Services.focus.clearFocus(state.win);
+      } catch {}
+      try {
+        state.win.gURLBar?.view.close();
+      } catch {}
+    } finally {
+      state.reconcilingFocus = false;
+    }
+    try {
+      // A native click may already have focused an editor/iframe. Preserve
+      // that responder unless Gecko's blur/close path moved it to ChildView.
+      if (!this.isTabFocused(tab)) {
+        this._svc(state).focus(state.id);
       }
-      this._svc(state).focus(state.id);
     } catch {}
+    this.syncLayout(state.win);
   },
 
   blurTab(tab) {
@@ -942,6 +957,16 @@ export const WhimsyEngineTabs = {
     }
 
     switch (type) {
+      case "page-focus": {
+        // Native page clicks bypass ChildView and therefore DOM focusin.
+        // The event is deferred until AppKit has delivered the click. Ignore
+        // one overtaken by a tab switch, a chrome click, or a destroyed view.
+        if (tab.selected && Services.focus.activeWindow == win &&
+            this._engineShown(tab) && this.isTabFocused(tab)) {
+          this.focusTab(tab);
+        }
+        break;
+      }
       case "title": {
         const title = data || state.uri?.asciiHost || state.url || "";
         state.title = title;

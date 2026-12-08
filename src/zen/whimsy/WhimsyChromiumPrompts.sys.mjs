@@ -236,7 +236,7 @@ export const WhimsyChromiumPrompts = {
         try {
           svc.setVisible(state.id, tab.selected);
           if (tab.selected) {
-            svc.focus(state.id);
+            WhimsyEngineTabs.focusTab(tab);
           }
         } catch {}
       }

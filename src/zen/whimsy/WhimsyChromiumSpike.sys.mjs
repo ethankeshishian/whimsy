@@ -353,9 +353,7 @@ export const WhimsyChromiumSpike = {
       const loaded = WhimsyEngineTabs._waitForNextLoad(state);
       this.service.loadURL(state.id, uri.spec);
       if (win.gBrowser.selectedTab == tab) {
-        try {
-          this.service.focus(state.id);
-        } catch {}
+        WhimsyEngineTabs.focusTab(tab);
       }
       WhimsyEngineTabs.refreshUI(win);
       if (waitForLoad) {

@@ -77,6 +77,30 @@ function nativeKey(code, modifiers, chars) {
   )), `WebKit native key ${chars}`);
 }
 
+// Log names/ids explicitly: JSON.stringify(activeElement) only shows expandos.
+function chromeFocusSnapshot(tab) {
+  const active = document.activeElement;
+  return JSON.stringify({
+    activeElement: { tag: active?.localName, id: active?.id, class: active?.className },
+    activeIsURLBarInput: active == gURLBar.inputField,
+    browserVisibility: getComputedStyle(tab.linkedBrowser).visibility,
+    documentHasFocus: document.hasFocus(), activeWindow: Services.focus.activeWindow == window,
+    focused: gURLBar.focused, wrapperFocused: gURLBar.hasAttribute("focused"),
+    viewOpen: gURLBar.view.isOpen, popover: gURLBar.matches(":popover-open"),
+  });
+}
+
+function assertChromeReleasedForEngine() {
+  // WebKit's placeholder is deliberately visibility:hidden and cannot take
+  // DOM focus. Native firstResponder plus released chrome is the invariant.
+  Assert.notEqual(document.activeElement, gURLBar.inputField,
+    "Native page focus releases Gecko's URL-bar input");
+  Assert.ok(!gURLBar.focused, "The native page does not leave a focused URL-bar wrapper");
+  Assert.ok(!gURLBar.hasAttribute("focused"), "The URL-bar blur handler cleared its focused attribute");
+  Assert.ok(!gURLBar.view.isOpen, "Native page focus closes the URL-bar results view");
+  Assert.ok(!gURLBar.matches(":popover-open"), "Native page focus closes the URL-bar popover");
+}
+
 function roundedRect(element) {
   const r = element.getBoundingClientRect();
   return [Math.floor(r.left), Math.floor(r.top), Math.ceil(r.width),
@@ -411,10 +435,36 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     for (const dark of [false, true]) {
       await shortcutStep(whimsySetScheme(dark), "Apply the WebKit toast colour scheme");
       try {
-        WhimsyWebKit.focusTab(tab);
-        Assert.ok(WhimsyWebKit.isTabFocused(tab), "WKWebView holds native firstResponder before Cmd+Shift+C");
-        Assert.equal(document.activeElement, tab.linkedBrowser, "Native page focus also releases Gecko's URL-bar input");
-        Assert.ok(!gURLBar.focused, "The native page does not leave a focused URL-bar wrapper");
+        // Start with a genuinely open, typed URL bar for each route and
+        // scheme; do not pre-close it or focus the hidden placeholder.
+        for (const route of ["focusTab", "native click"]) {
+          gURLBar.select();
+          EventUtils.sendString("WebKit focus reconciliation", window);
+          await TestUtils.waitForCondition(() => gURLBar.focused && gURLBar.view.isOpen &&
+            gURLBar.matches(":popover-open"), "WebKit starts with focused, open URL-bar results");
+          info(`WebKit before ${route}: ${chromeFocusSnapshot(tab)}`);
+          if (route == "focusTab") {
+            WhimsyWebKit.focusTab(tab);
+          } else {
+            await evaluate("window.focusClicks = 0; addEventListener('mousedown', () => ++window.focusClicks, { once: true }); true");
+            const page = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
+            const x = page.x + page.width * 0.8, y = page.y + page.height * 0.8;
+            Assert.equal(WhimsyWebKit.hitTestAtTab(tab, x, y), "webkit", "The focus click lands on the uncovered native page");
+            for (const type of ["mousemove", "mousedown", "mouseup"]) {
+              await shortcutStep(new Promise(resolve => EventUtils.synthesizeNativeMouseEvent({
+                type, screenX: window.mozInnerScreenX + x, screenY: window.mozInnerScreenY + y,
+                button: 0, win: window, elementOnWidget: document.documentElement,
+              }, resolve)), `WebKit focus ${type}`);
+            }
+            await shortcutCondition(async () => (await evaluate("window.focusClicks")) == 1,
+              "The focus click reaches WebKit once");
+          }
+          info(`WebKit after ${route}: ${chromeFocusSnapshot(tab)}`);
+          await TestUtils.waitForCondition(() => !gURLBar.focused && !gURLBar.view.isOpen &&
+            !gURLBar.matches(":popover-open"), "WebKit page focus releases and collapses the URL bar");
+          assertChromeReleasedForEngine();
+          Assert.ok(WhimsyWebKit.isTabFocused(tab), "WKWebView holds native firstResponder before Cmd+Shift+C");
+        }
         SpecialPowers.clipboardCopyString("");
         commands.length = 0;
         await nativeKey(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");

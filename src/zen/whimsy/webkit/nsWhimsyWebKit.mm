@@ -44,6 +44,7 @@ using whimsy::ChildViewForWindow;
 using whimsy::EngineHole;
 using whimsy::EnsureChildViewHitTestInstalled;
 using whimsy::EnsureKeyMonitor;
+using whimsy::EnsurePageClickMonitor;
 using whimsy::ParseExclusions;
 using whimsy::ParseReservedShortcuts;
 using whimsy::ReservedShortcut;
@@ -2037,6 +2038,19 @@ static bool FindFocusedTab(NSWindow* aWindow, NSView** aChildView,
   return false;
 }
 
+static bool OnPageClick(NSView* aHit) {
+  if (gTabs) {
+    for (const auto& entry : *gTabs) {
+      if (entry.mVisible && entry.mHost &&
+          [aHit isDescendantOf:entry.mHost] && IsEntryFocused(entry)) {
+        NotifyListener(entry.mId, "page-focus");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 static void DestroyEntry(TabEntry& aEntry) {
   NSView* child = aEntry.mChildView;
   if (IsEntryFocused(aEntry) && child) {
@@ -2279,6 +2293,7 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
     });
   }
   EnsureKeyMonitor(FindFocusedTab);
+  EnsurePageClickMonitor(OnPageClick);
 
   bool below = aLayerMode.EqualsLiteral("below");
   NSRect initial = NSMakeRect(0, 0, 10, 10);
