@@ -508,13 +508,44 @@ bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
   return false;
 }
 
-bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
+static bool CanForwardEngineKey(NSView* aChildView, NSView* aHost,
+                                NSEvent* aEvent) {
   NSWindow* window = [aHost window];
   NSResponder* first = [window firstResponder];
   if (!aChildView || !window || [aChildView window] != window ||
       [aEvent window] != window || [aEvent type] != NSEventTypeKeyDown ||
       ![first isKindOfClass:[NSView class]] ||
       ![(NSView*)first isDescendantOf:aHost]) {
+    return false;
+  }
+  return true;
+}
+
+static void DispatchEngineKey(NSView* aChildView, NSEvent* aEvent) {
+  // The AppKit monitor and engine callbacks can offer the same event.
+  // Mark before entering Gecko, whose command can re-enter native dispatch.
+  static const char kForwardedKey = 0;
+  if (objc_getAssociatedObject(aEvent, &kForwardedKey)) {
+    return;
+  }
+  objc_setAssociatedObject(aEvent, &kForwardedKey, @YES,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [aChildView keyDown:aEvent];
+}
+
+bool ForwardReservedKey(NSView* aChildView, NSView* aHost,
+                        const std::vector<ReservedShortcut>& aShortcuts,
+                        NSEvent* aEvent) {
+  if (!CanForwardEngineKey(aChildView, aHost, aEvent) ||
+      !MatchesReservedShortcut(aShortcuts, aEvent)) {
+    return false;
+  }
+  DispatchEngineKey(aChildView, aEvent);
+  return true;
+}
+
+bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
+  if (!CanForwardEngineKey(aChildView, aHost, aEvent)) {
     return false;
   }
   NSEventModifierFlags flags = [aEvent modifierFlags];
@@ -527,16 +558,7 @@ bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
       return false;
     }
   }
-  // WebKit can offer a declined key through both performKeyEquivalent: and
-  // keyDown:. Keep the marker on the event, not a timestamp or timeout, so
-  // repeats remain independent and nested dispatch cannot run a key twice.
-  static const char kForwardedKey = 0;
-  if (objc_getAssociatedObject(aEvent, &kForwardedKey)) {
-    return true;
-  }
-  objc_setAssociatedObject(aEvent, &kForwardedKey, @YES,
-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  [aChildView keyDown:aEvent];
+  DispatchEngineKey(aChildView, aEvent);
   return true;
 }
 
@@ -574,7 +596,7 @@ void EnsureKeyMonitor(FocusedEngineTabFinder aFinder) {
                                      }
                                      if (MatchesReservedShortcut(*shortcuts,
                                                                  aEvent)) {
-                                       [childView keyDown:aEvent];
+                                       DispatchEngineKey(childView, aEvent);
                                        return nil;
                                      }
                                      return aEvent;

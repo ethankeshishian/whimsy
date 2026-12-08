@@ -2453,6 +2453,15 @@ export const WhimsyEngineTabs = {
     return out;
   },
 
+  // Return the last snapshot successfully sent to this native tab, rather
+  // than recollecting keys (which can hide a missed/failed synchronization).
+  reservedShortcutsOf(tab) {
+    const state = this._live(tab);
+    return state && state.reservedShortcuts?.id == state.id
+      ? state.reservedShortcuts.shortcuts.map(shortcut => ({ ...shortcut }))
+      : [];
+  },
+
   // W32: one tab's state, or (null) every live engine tab in the window.
   syncReservedShortcuts(win, tabState = null) {
     if (!win) {
@@ -2461,17 +2470,18 @@ export const WhimsyEngineTabs = {
     if (tabState) {
       const shortcuts = this.collectReservedShortcuts(win, tabState);
       try {
-        this._svc(tabState)?.setReservedShortcuts(tabState.id, JSON.stringify(shortcuts));
+        const svc = this._svc(tabState);
+        if (svc) {
+          svc.setReservedShortcuts(tabState.id, JSON.stringify(shortcuts));
+          tabState.reservedShortcuts = { id: tabState.id, shortcuts };
+        }
       } catch {}
       return shortcuts;
     }
     for (const tab of win.gBrowser?.tabs ?? []) {
       const state = this._live(tab);
       if (state) {
-        try {
-          this._svc(state).setReservedShortcuts(state.id,
-            JSON.stringify(this.collectReservedShortcuts(win, state)));
-        } catch {}
+        this.syncReservedShortcuts(win, state);
       }
     }
     return this.collectReservedShortcuts(win);

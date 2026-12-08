@@ -111,6 +111,39 @@ equal(tabs.collectReservedShortcuts(win, { uri: {}, browser: { contentPrincipal:
   ["key_ctrlTab", "key_ctrlShiftTab", "copyURL", "markdown", "quote", "enabled", "f6", "alt", "newTab", "quit", "optionReserved"]);
 denyShortcuts = false;
 
+// Diagnose actual native synchronization, including tab recreation and a
+// rejected service call; recollecting keys must not disguise a missing send.
+const sent = [];
+let rejectSend = false;
+tabs.registerEngine("chromium", { service: {
+  setReservedShortcuts(id, json) {
+    if (rejectSend) throw new Error("native tab unavailable");
+    sent.push({ id, shortcuts: JSON.parse(json) });
+  },
+} });
+const nativeState = { id: 12, engine: "chromium" };
+const nativeTab = { _whimsyEngineState: nativeState };
+const syncWin = { ...win, gBrowser: { tabs: [nativeTab], selectedTab: nativeTab } };
+equal(tabs.reservedShortcutsOf(nativeTab), []);
+tabs.syncReservedShortcuts(syncWin, nativeState);
+equal(tabs.reservedShortcutsOf(nativeTab), sent.at(-1).shortcuts);
+equal(tabs.reservedShortcutsOf(nativeTab).some(s => s.key == "t" && s.meta), true);
+// Returned diagnostics cannot mutate the snapshot.
+tabs.reservedShortcutsOf(nativeTab)[0].key = "changed";
+equal(tabs.reservedShortcutsOf(nativeTab)[0].key, "tab");
+nativeState.id = 13;
+equal(tabs.reservedShortcutsOf(nativeTab), []);
+rejectSend = true;
+tabs.syncReservedShortcuts(syncWin);
+equal(tabs.reservedShortcutsOf(nativeTab), []);
+rejectSend = false;
+tabs.syncReservedShortcuts(syncWin);
+equal(sent.at(-1).id, 13);
+equal(tabs.reservedShortcutsOf(nativeTab), sent.at(-1).shortcuts);
+nativeState.id = 0;
+equal(tabs.reservedShortcutsOf(nativeTab), []);
+equal(tabs.reservedShortcutsOf(null), []);
+
 // Run the actual window observer/scheduler block with controllable frames.
 const pending = new Map();
 const observers = [];
@@ -168,4 +201,28 @@ tick(); equal(keySyncs, 1);
 equal(observers[1].roots[1][1].attributeFilter.includes("reserved"), true);
 permissionObservers.get("perm-changed")(null, "perm-changed", "cleared");
 equal(keySyncs, 2);
+
+// Both headed tests use the same bounded-step helper. Execute their real
+// helper with a fake clock so a missing native callback is a clear failure,
+// and successful/error steps leave no deadline timer behind.
+for (const file of ["browser_whimsy_chromium_parity.js", "browser_whimsy_webkit_overlays.js"]) {
+  const testSource = fs.readFileSync(new URL(`../../src/zen/whimsy/tests/${file}`, import.meta.url), "utf8");
+  const helper = testSource.slice(testSource.indexOf("async function shortcutStep("), testSource.indexOf("\n}\n", testSource.indexOf("async function shortcutStep(")) + 3);
+  let deadline;
+  let cleared = false;
+  const clock = vm.createContext({
+    setTimeout(callback, ms) { equal(ms, 10000); deadline = callback; return 1; },
+    clearTimeout(id) { equal(id, 1); cleared = true; },
+  });
+  vm.runInContext(helper + "\nglobalThis.step = shortcutStep;", clock);
+  equal(await clock.step(Promise.resolve("delivered"), "Native key"), "delivered");
+  equal(cleared, true);
+  cleared = false;
+  const pendingStep = clock.step(new Promise(() => {}), "Reserved Cmd+T must open a new tab");
+  const rejected = assert.rejects(pendingStep, /Reserved Cmd\+T must open a new tab timed out after 10 s/);
+  deadline();
+  await rejected;
+  checks++;
+  equal(cleared, true);
+}
 console.log(`PASS ${checks} engine overlay assertions (DOM/API fixtures; native browser test still required)`);

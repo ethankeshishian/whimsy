@@ -95,6 +95,12 @@ using FocusedEngineTabFinder =
 // instead. The monitor is removed at shutdown.
 void EnsureKeyMonitor(FocusedEngineTabFinder aFinder);
 
+// Engine callbacks can receive keys without the AppKit local monitor. Use
+// the same reservation policy, focus guard, and event-local dispatch marker.
+bool ForwardReservedKey(NSView* aChildView, NSView* aHost,
+                        const std::vector<ReservedShortcut>& aShortcuts,
+                        NSEvent* aEvent);
+
 // Only call after the engine declines a key. Dispatch directly to ChildView
 // once, without re-entering AppKit/the engine. Reject stale focus and native
 // editing chords (Cmd+Shift+C is a browser binding if the page declines it).

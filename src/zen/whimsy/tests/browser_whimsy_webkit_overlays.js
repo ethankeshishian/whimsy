@@ -21,10 +21,23 @@ Services.scriptloader.loadSubScript(
   "chrome://mochikit/content/tests/SimpleTest/NativeKeyCodes.js", this
 );
 
+// A missing native callback/load/event must fail this step, not stall the task.
+async function shortcutStep(promise, message) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_resolve, reject) => {
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      timer = setTimeout(() => reject(new Error(`${message} timed out after 10 s`)), 10000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function nativeKey(code, modifiers, chars) {
-  return new Promise(resolve => EventUtils.synthesizeNativeKey(
+  return shortcutStep(new Promise(resolve => EventUtils.synthesizeNativeKey(
     EventUtils.KEYBOARD_LAYOUT_EN_US, code, modifiers, chars, chars, resolve
-  ));
+  )), `WebKit native key ${chars}`);
 }
 
 function roundedRect(element) {
@@ -85,7 +98,7 @@ async function exclusionsAtClose(type) {
       Math.round(window.mozInnerScreenY + window.innerHeight / 2 - 110),
       false
     );
-    await shown;
+    await shortcutStep(shown, "WebKit overlay popupshown");
     const open = WhimsyEngineTabs.collectOverlayExclusions(window);
 
     let atClose = null;
@@ -99,7 +112,7 @@ async function exclusionsAtClose(type) {
     document.addEventListener("popuphidden", onHidden, true);
     const hidden = BrowserTestUtils.waitForEvent(panel, "popuphidden");
     panel.hidePopup();
-    await hidden;
+    await shortcutStep(hidden, "WebKit overlay popuphidden");
     document.removeEventListener("popuphidden", onHidden, true);
     const after = WhimsyEngineTabs.collectOverlayExclusions(window);
     return { open, atClose, after, stillMarkedOpen };
@@ -155,6 +168,8 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
   server.start(-1);
   const url = `http://127.0.0.1:${server.identity.primaryPort}/overlay`;
   let tab;
+  const evaluate = script => shortcutStep(WhimsyWebKit.evaluateInTab(tab, script),
+    "Evaluate in the WebKit shortcut tab");
   const realService = WhimsyWebKit.service;
   const frames = [];
   let reserved = [];
@@ -162,13 +177,13 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
   const onCommand = event => commands.push(event.target.id);
   document.addEventListener("command", onCommand, true);
   try {
-    await SpecialPowers.pushPrefEnv({ set: [
+    await shortcutStep(SpecialPowers.pushPrefEnv({ set: [
       ["whimsy.feature.webkit-tabs", true], ["whimsy.feature.copy", true],
       ["zen.urlbar.replace-newtab", false],
       ["ui.prefersReducedMotion", 0],
-    ] });
-    tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, url);
-    await WhimsyWebKit.setTabEngine(tab, "webkit");
+    ] }), "WebKit shortcut preferences: SpecialPowers.pushPrefEnv");
+    tab = await shortcutStep(BrowserTestUtils.openNewForegroundTab(gBrowser, url), "Open the WebKit shortcut tab");
+    await shortcutStep(WhimsyWebKit.setTabEngine(tab, "webkit"), "Switch and load the WebKit shortcut tab");
     await TestUtils.waitForCondition(() => tab.label == "Overlay test" && !tab.hasAttribute("busy"), "The real WebKit page loaded");
     Assert.ok(WhimsyWebKit.isWebKitTab(tab), "Real WKWebView, not a service stand-in");
     Assert.equal(tab.linkedBrowser.currentURI.spec, url, "The browser URI hook exposes the WebKit URL");
@@ -238,7 +253,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       keyset.remove();
     }
     // Native editing still belongs to the page, including Cmd+A and Cmd+C.
-    await WhimsyWebKit.evaluateInTab(tab, "document.getElementById('editor').focus()");
+    await evaluate("document.getElementById('editor').focus()");
     WhimsyWebKit.focusTab(tab);
     await nativeKey(MAC_VK_ANSI_A, { metaKey: true }, "a");
     SpecialPowers.clipboardCopyString("");
@@ -255,7 +270,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     try {
       activations = 0;
       commands.length = 0;
-      await WhimsyWebKit.evaluateInTab(tab, "document.activeElement.blur(); window.keys = []; window.blockShortcuts = true; true");
+      await evaluate("document.activeElement.blur(); window.keys = []; window.blockShortcuts = true; true");
       SpecialPowers.clipboardCopyString("page-handled sentinel");
       WhimsyWebKit.focusTab(tab);
       for (const [code, mods, chars] of [
@@ -266,26 +281,31 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         await nativeKey(code, mods, chars);
       }
       await TestUtils.waitForCondition(async () => {
-        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        const seen = JSON.parse(await evaluate("JSON.stringify(window.keys)"));
         return ["b", "k", "c"].every(k => seen.some(e => e.key == k && e.meta));
       }, "WebKit receives the non-reserved browser shortcuts");
       // A later native event/JS round trip is a queue barrier, not a sleep.
       await nativeKey(MAC_VK_ANSI_J, {}, "j");
       await TestUtils.waitForCondition(async () =>
-        (await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(keys.some(e => e.key == 'j'))")) == "true",
+        (await evaluate("JSON.stringify(keys.some(e => e.key == 'j'))")) == "true",
       "The following page event has been delivered");
       Assert.equal(activations, 0, "preventDefault stops the Cmd+B browser keyset");
       Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "preventDefault stops Copy URL");
       Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled Cmd+Shift+C does not copy a URL");
       Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled Cmd+Shift+C shows no toast");
 
-      const opened = BrowserTestUtils.waitForNewTab(gBrowser);
+      info(`WebKit reserved shortcuts sent to tab: ${JSON.stringify(WhimsyEngineTabs.reservedShortcutsOf(tab))}`);
+      info(`WebKit engine tab focused before Cmd+T: ${realService.isFocused(WhimsyEngineTabs.stateOf(tab).id)}`);
+      Assert.ok(realService.isFocused(WhimsyEngineTabs.stateOf(tab).id), "WebKit owns native focus before reserved Cmd+T");
+      // This assertion concerns TabOpen, not whether the new tab navigates.
+      // The about:blank mode resolves on TabOpen even for an unloaded new tab.
+      const opened = BrowserTestUtils.waitForNewTab(gBrowser, "about:blank");
       const count = gBrowser.tabs.length;
       await nativeKey(MAC_VK_ANSI_T, { metaKey: true }, "t");
-      const newTab = await opened;
+      const newTab = await shortcutStep(opened, "Reserved WebKit Cmd+T must open a new tab");
       try {
         Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens exactly one tab despite the page handler");
-        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        const seen = JSON.parse(await evaluate("JSON.stringify(window.keys)"));
         Assert.ok(!seen.some(e => e.key == "t" && e.meta), "The page never receives reserved Cmd+T");
       } finally {
         BrowserTestUtils.removeTab(newTab);
@@ -293,11 +313,11 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       }
     } finally {
       keyset.remove();
-      await WhimsyWebKit.evaluateInTab(tab, "window.blockShortcuts = false; window.keys = []; true");
+      await evaluate("window.blockShortcuts = false; window.keys = []; true");
     }
 
     for (const dark of [false, true]) {
-      await whimsySetScheme(dark);
+      await shortcutStep(whimsySetScheme(dark), "Apply the WebKit toast colour scheme");
       try {
         WhimsyWebKit.focusTab(tab);
         Assert.ok(WhimsyWebKit.isTabFocused(tab), "WKWebView holds native firstResponder before Cmd+Shift+C");
@@ -308,15 +328,15 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
           `Native Cmd+Shift+C copied ${url}; routed commands: ${commands}`);
         await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId.startsWith("whimsy-copy")), "Copy displayed the usual toast");
         Assert.equal(commands.filter(id => id == "cmd_zenCopyCurrentURL").length, 1, "Unhandled Cmd+Shift+C executes Copy URL exactly once");
-        const seen = JSON.parse(await WhimsyWebKit.evaluateInTab(tab, "JSON.stringify(window.keys)"));
+        const seen = JSON.parse(await evaluate("JSON.stringify(window.keys)"));
         Assert.ok(seen.some(e => e.key == "c" && e.meta && e.shift), "The page sees Cmd+Shift+C before leaving it unhandled");
         const toast = gZenUIManager.toasts.getToasts().find(t => t.messageId.startsWith("whimsy-copy"));
-        await toast.shown;
+        await shortcutStep(toast.shown, "WebKit copy toast entrance");
         const final = roundedRect(toast.element);
         Assert.greater(final[4], 0, "The existing toast has rounded corners");
         await TestUtils.waitForCondition(() => hasFinalRect(frames, final), "The automatic native sync reaches the final rounded toast rect");
         Assert.ok(frames.at(-1).every(r => r[4] == "hit" || r[4] > 0), "No hard rectangular paint region behind the toast");
-        await whimsyShot(`webkit-copy-toast-${dark ? "dark" : "light"}`);
+        await shortcutStep(whimsyShot(`webkit-copy-toast-${dark ? "dark" : "light"}`), "Capture the WebKit copy toast");
         // Put the same real toast well inside the page for a deterministic
         // composited-corner check, independent of toolbar/sidebar placement.
         const page = WhimsyEngineTabs.measureBrowserRect(window, tab.linkedBrowser);
@@ -336,11 +356,11 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         }, "The native window painted the page through the toast's rounded corner");
         info(`Toast corner (${dark ? "dark" : "light"}): ${JSON.stringify(sample)}`);
         Assert.ok(isPageColour(sample), "Rounded corner shows the native page, with no Gecko backdrop square");
-        await toast.close();
+        await shortcutStep(toast.close(), "WebKit copy toast exit");
         await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Animated exit removed the native exclusion");
         Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [], "The empty toast container leaves no hole");
       } finally {
-        await SpecialPowers.popPrefEnv();
+        await shortcutStep(SpecialPowers.popPrefEnv(), "WebKit shortcut preferences: SpecialPowers.popPrefEnv");
       }
     }
 
@@ -356,7 +376,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().length > 0, `${command} shows its usual toast`);
       await noToasts();
     }
-    await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.copy", false], ["ui.prefersReducedMotion", 1]] });
+    await shortcutStep(SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.copy", false], ["ui.prefersReducedMotion", 1]] }), "WebKit shortcut preferences: SpecialPowers.pushPrefEnv");
     try {
       WhimsyWebKit.focusTab(tab);
       SpecialPowers.clipboardCopyString("");
@@ -364,12 +384,12 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url, "Zen's unwrapped Copy URL also copies the WebKit URI");
       await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId == "zen-copy-current-url-confirmation"), "Zen shows its usual confirmation with Whimsy Copy disabled");
       const toast = gZenUIManager.toasts.getToasts().find(t => t.messageId == "zen-copy-current-url-confirmation");
-      await toast.shown;
+      await shortcutStep(toast.shown, "WebKit copy toast entrance");
       await TestUtils.waitForCondition(() => hasFinalRect(frames, roundedRect(toast.element)), "Reduced-motion entrance also syncs the final shape");
-      await toast.close();
+      await shortcutStep(toast.close(), "WebKit copy toast exit");
       await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Reduced-motion exit clears the hole");
     } finally {
-      await SpecialPowers.popPrefEnv();
+      await shortcutStep(SpecialPowers.popPrefEnv(), "WebKit shortcut preferences: SpecialPowers.popPrefEnv");
     }
     // A representative non-copy browser shortcut also goes through AppKit.
     WhimsyWebKit.focusTab(tab);
@@ -385,8 +405,8 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     if (tab?.isConnected) {
       BrowserTestUtils.removeTab(tab);
     }
-    await new Promise(resolve => server.stop(resolve));
-    await SpecialPowers.popPrefEnv();
+    await shortcutStep(new Promise(resolve => server.stop(resolve)), "Stop the WebKit shortcut HTTP server");
+    await shortcutStep(SpecialPowers.popPrefEnv(), "WebKit shortcut preferences: SpecialPowers.popPrefEnv");
   }
 });
 

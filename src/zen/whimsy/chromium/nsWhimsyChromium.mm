@@ -3569,34 +3569,67 @@ void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
   Rel(aBrowser);
 }
 
-// CEF calls OnKeyEvent only after the renderer/JS declines the event. Its
-// default Mac fallback only tries NSApp.mainMenu, which misses XUL keysets.
-// Do not mark page-first keys in OnPreKeyEvent: Chromium must still execute
-// native editing/default actions before offering an unhandled key here.
+bool IsEntryFocused(const TabEntry& aEntry);  // defined below
+
+// Like NotifyListener, run Gecko outside CefDoMessageLoopWork: a browser
+// command can call back into CEF. Re-find the tab and recheck focus there.
+bool QueueGeckoKey(TabEntry& aEntry, NSEvent* aEvent, bool aReserved) {
+  uint32_t id = aEntry.mId;
+  NSEvent* event = [aEvent retain];
+  nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::GeckoKey", [id, event, aReserved] {
+        if (TabEntry* current = FindEntry(id)) {
+          if (aReserved) {
+            whimsy::ForwardReservedKey(current->mChildView, current->mHost,
+                                       current->mReservedShortcuts, event);
+          } else {
+            whimsy::ForwardUnhandledKey(current->mChildView, current->mHost,
+                                        event);
+          }
+        }
+        [event release];
+      }));
+  if (NS_FAILED(rv)) {
+    [event release];
+  }
+  return NS_SUCCEEDED(rv);
+}
+
+// Enforce reservation at CEF's pre-render boundary even if AppKit's local
+// monitor did not intercept this event. Returning true, rather than marking
+// is_keyboard_shortcut, keeps it out of Blink/JS entirely.
+int CEF_CALLBACK OnPreKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
+                               const cef_key_event_t* aEvent,
+                               cef_event_handle_t aOsEvent,
+                               int* aIsKeyboardShortcut) {
+  CountCall(@"OnPreKeyEvent");
+  TabEntry* entry = EntryForBrowser(aBrowser);
+  if (aIsKeyboardShortcut) {
+    *aIsKeyboardShortcut = 0;
+  }
+  bool handled = false;
+  if (entry && entry->mVisible && aEvent && aOsEvent && IsEntryFocused(*entry) &&
+      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN) &&
+      whimsy::MatchesReservedShortcut(entry->mReservedShortcuts,
+                                      (NSEvent*)aOsEvent)) {
+    handled = QueueGeckoKey(*entry, (NSEvent*)aOsEvent, true);
+    if (handled) {
+      CountCall(@"ReservedKey");
+    }
+  }
+  Rel(aBrowser);
+  return handled;
+}
+
+// Only called after the renderer/JS declines the event. CEF's default Mac
+// fallback only tries NSApp.mainMenu, which misses XUL keysets.
 int CEF_CALLBACK OnKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
                             const cef_key_event_t* aEvent,
                             cef_event_handle_t aOsEvent) {
   TabEntry* entry = EntryForBrowser(aBrowser);
-  bool handled = false;
-  if (entry && aEvent && aOsEvent &&
-      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
-    uint32_t id = entry->mId;
-    NSEvent* event = [(NSEvent*)aOsEvent retain];
-    // Like NotifyListener, run Gecko outside CefDoMessageLoopWork: a browser
-    // command can call back into CEF. Re-find the tab and check focus there.
-    nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
-        "WhimsyChromium::UnhandledKey", [id, event] {
-          if (TabEntry* current = FindEntry(id)) {
-            whimsy::ForwardUnhandledKey(current->mChildView, current->mHost,
-                                        event);
-          }
-          [event release];
-        }));
-    handled = NS_SUCCEEDED(rv);
-    if (!handled) {
-      [event release];
-    }
-  }
+  bool handled = entry && aEvent && aOsEvent &&
+      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN) &&
+      QueueGeckoKey(*entry, (NSEvent*)aOsEvent, false);
   Rel(aBrowser);
   // Returning true also suppresses CEF's native-menu fallback: exactly one
   // Gecko dispatch, including when Gecko's keyset has no matching binding.
@@ -3696,6 +3729,7 @@ void InitHandlers() {
   gDownload.on_download_updated = OnDownloadUpdated;
 
   InitStatic(gKeyboard);
+  gKeyboard.on_pre_key_event = OnPreKeyEvent;
   gKeyboard.on_key_event = OnKeyEvent;
 
   InitStatic(gClient);
@@ -4316,8 +4350,6 @@ NSTimer* gAlertTimer = nil;
 
 NSDictionary* gShutdownReport = nil;
 
-bool IsEntryFocused(const TabEntry& aEntry);  // defined below
-
 }  // namespace
 
 NSDictionary* DoShutdown(NSString* aReason, bool aDeferCef) {
@@ -4608,12 +4640,14 @@ bool IsEntryFocused(const TabEntry& aEntry) {
 
 bool FindFocusedTab(NSWindow* aWindow, NSView** aChildView,
                     const std::vector<ReservedShortcut>** aShortcuts) {
+  CountCall(@"KeyMonitor");
   if (!gTabs) {
     return false;
   }
   for (const auto& entry : *gTabs) {
     if (entry.mVisible && entry.mChildView &&
         [entry.mChildView window] == aWindow && IsEntryFocused(entry)) {
+      CountCall(@"KeyMonitorFocused");
       *aChildView = entry.mChildView;
       *aShortcuts = &entry.mReservedShortcuts;
       return true;

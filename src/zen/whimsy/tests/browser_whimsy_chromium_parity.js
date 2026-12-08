@@ -299,7 +299,7 @@ function add_parity_task(fn) {
       if (menu && (menu.state == "open" || menu.state == "showing")) {
         const hidden = BrowserTestUtils.waitForEvent(menu, "popuphidden");
         menu.hidePopup();
-        await hidden;
+        await shortcutStep(hidden, "Close the Chromium task context menu");
       }
       if (tabsBefore.has(selectedBefore) && selectedBefore.isConnected) {
         gBrowser.selectedTab = selectedBefore;
@@ -446,25 +446,40 @@ async function activate(popup, id) {
 // ---------------------------------------------------------------------------
 // Native page-first shortcuts and the CEF unhandled-key callback.
 
+// A missing native callback/load/event must fail this step, not stall the task.
+async function shortcutStep(promise, message) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_resolve, reject) => {
+      // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+      timer = setTimeout(() => reject(new Error(`${message} timed out after 10 s`)), 10000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 add_parity_task(async function test_page_first_native_shortcuts() {
   if (!requireChromium()) {
     return;
   }
-  const keyDown = (code, mods, chars) => new Promise(resolve =>
+  const keyDown = (code, mods, chars) => shortcutStep(new Promise(resolve =>
     EventUtils.synthesizeNativeKey(EventUtils.KEYBOARD_LAYOUT_EN_US,
-      code, mods, chars, chars, resolve));
-  const tab = await openChromiumTab();
+      code, mods, chars, chars, resolve)), `Chromium native key ${chars}`);
+  const tab = await shortcutStep(openChromiumTab(), "Open and load the Chromium shortcut tab");
+  const evaluate = script => shortcutStep(svc().evaluate(
+    WhimsyEngineTabs.stateOf(tab).id, script), "Evaluate in the Chromium shortcut tab");
   const url = tab.linkedBrowser.currentURI.spec;
   const commands = [];
   const onCommand = event => commands.push(event.target.id);
   document.addEventListener("command", onCommand, true);
-  await SpecialPowers.pushPrefEnv({ set: [
+  await shortcutStep(SpecialPowers.pushPrefEnv({ set: [
     ["whimsy.feature.copy", true], ["zen.urlbar.replace-newtab", false],
-  ] });
+  ] }), "Chromium shortcut preferences: SpecialPowers.pushPrefEnv");
   try {
     closeToasts(window);
     await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Previous toasts closed");
-    await evalIn(tab, `
+    await evaluate(`
       document.body.innerHTML = '<input id="editor" value="Chromium editor copy">';
       window.__keys = [];
       window.__block = false;
@@ -478,12 +493,12 @@ add_parity_task(async function test_page_first_native_shortcuts() {
     await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == url, "CEF's unhandled Cmd+Shift+C copies the real Chromium URL");
     await TestUtils.waitForCondition(() => gZenUIManager.toasts.getToasts().some(t => t.messageId.startsWith("whimsy-copy")), "Unhandled copy shows its toast");
     Assert.equal(commands.filter(id => id == "cmd_zenCopyCurrentURL").length, 1, "CEF forwards the unhandled key exactly once");
-    Assert.ok(JSON.parse(await evalIn(tab, "JSON.stringify(__keys)")).includes("c"), "Chromium saw the shortcut first");
+    Assert.ok(JSON.parse(await evaluate("JSON.stringify(__keys)")).includes("c"), "Chromium saw the shortcut first");
     closeToasts(window);
     await TestUtils.waitForCondition(() => !gZenUIManager.toasts.getToasts({ includeClosing: true }).length, "Copy toast closed");
 
     commands.length = 0;
-    await evalIn(tab, "window.__keys = []; window.__block = true; true");
+    await evaluate("window.__keys = []; window.__block = true; true");
     SpecialPowers.clipboardCopyString("page-handled sentinel");
     for (const [code, mods, chars] of [
       [MAC_VK_ANSI_B, { metaKey: true }, "b"],
@@ -494,23 +509,39 @@ add_parity_task(async function test_page_first_native_shortcuts() {
       await keyDown(code, mods, chars);
     }
     await TestUtils.waitForCondition(async () => {
-      const seen = JSON.parse(await evalIn(tab, "JSON.stringify(__keys)"));
+      const seen = JSON.parse(await evaluate("JSON.stringify(__keys)"));
       return ["b", "k", "c", "j"].every(k => seen.includes(k));
     }, "Chromium delivered all page-first keys to the preventDefault handler");
     Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "Handled Chromium copy never reaches Gecko");
     Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled copy leaves the clipboard alone");
     Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled copy shows no toast");
 
-    const opened = BrowserTestUtils.waitForNewTab(gBrowser);
+    const reserved = WhimsyEngineTabs.reservedShortcutsOf(tab);
+    info(`Chromium reserved shortcuts sent to tab: ${JSON.stringify(reserved)}`);
+    info(`Chromium engine tab focused before Cmd+T: ${svc().isFocused(WhimsyEngineTabs.stateOf(tab).id)}`);
+    info(`Chromium keyboard callbacks before Cmd+T: ${JSON.stringify(stats().handlerCalls)}`);
+    Assert.ok(reserved.some(s => s.key == "t" && s.meta && !s.ctrl && !s.alt && !s.shift),
+      "The Chromium tab received the reserved accel+t binding");
+    Assert.ok(svc().isFocused(WhimsyEngineTabs.stateOf(tab).id), "CEF owns native focus before reserved Cmd+T");
+    // This assertion concerns TabOpen, not whether the new tab navigates.
+    // The about:blank mode resolves on TabOpen even for an unloaded new tab.
+    const opened = BrowserTestUtils.waitForNewTab(gBrowser, "about:blank");
     const count = gBrowser.tabs.length;
-    await keyDown(MAC_VK_ANSI_T, { metaKey: true }, "t");
-    const newTab = await opened;
+    let newTab;
+    try {
+      await keyDown(MAC_VK_ANSI_T, { metaKey: true }, "t");
+      newTab = await shortcutStep(opened, "Reserved Chromium Cmd+T must open a new tab");
+    } finally {
+      // Also emit on a timeout, to distinguish monitor/focus/CEF delivery
+      // from an opened tab whose navigation did not satisfy the old waiter.
+      info(`Chromium Cmd+T result: tabs=${gBrowser.tabs.length}, before=${count}, commands=${JSON.stringify(commands)}, callbacks=${JSON.stringify(stats().handlerCalls)}`);
+    }
     Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens one tab");
-    Assert.ok(!JSON.parse(await evalIn(tab, "JSON.stringify(__keys)")).includes("t"), "Chromium never receives reserved Cmd+T");
+    Assert.ok(!JSON.parse(await evaluate("JSON.stringify(__keys)")).includes("t"), "Chromium never receives reserved Cmd+T");
     BrowserTestUtils.removeTab(newTab);
     gBrowser.selectedTab = tab;
 
-    await evalIn(tab, "window.__block = false; document.getElementById('editor').focus(); true");
+    await evaluate("window.__block = false; document.getElementById('editor').focus(); true");
     WhimsyEngineTabs.focusTab(tab);
     await keyDown(MAC_VK_ANSI_A, { metaKey: true }, "a");
     await keyDown(MAC_VK_ANSI_C, { metaKey: true }, "c");
@@ -518,7 +549,7 @@ add_parity_task(async function test_page_first_native_shortcuts() {
   } finally {
     document.removeEventListener("command", onCommand, true);
     closeToasts(window);
-    await SpecialPowers.popPrefEnv();
+    await shortcutStep(SpecialPowers.popPrefEnv(), "Chromium shortcut preferences: SpecialPowers.popPrefEnv");
   }
 });
 
