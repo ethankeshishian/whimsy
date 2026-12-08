@@ -24,7 +24,7 @@ export class WhimsyAIPreviewParent extends JSWindowActorParent {
       return { text: fn ? String(fn(data?.page) ?? "") : null };
     }
     const browser = this.browsingContext.top.embedderElement;
-    const win = browser?.ownerDocument.defaultView;
+    const win = browser?.documentGlobal;
     if (!win?.gBrowser || win.closed) {
       return undefined;
     }
@@ -32,6 +32,10 @@ export class WhimsyAIPreviewParent extends JSWindowActorParent {
     if (browser != win.gBrowser.selectedBrowser) {
       return undefined;
     }
+    if (this.manager != this.browsingContext.currentWindowGlobal) {
+      return undefined;
+    }
+    const host = lazy.WhimsyLinkHover.forWindow(win);
     if (name == "WhimsyAIPreview:Show") {
       // W30 S3: the child says what the link is, so only a web address is
       // taken here, where the card's click will open it. A page process
@@ -39,10 +43,20 @@ export class WhimsyAIPreviewParent extends JSWindowActorParent {
       if (!lazy.WhimsyLinkHover.isWebAddress(data?.url)) {
         return undefined;
       }
-      lazy.WhimsyLinkHover.forWindow(win).enter({ ...data, source: "link", how: "hover", browser });
+      this.hoverHost = host;
+      this.hoverBrowser = browser;
+      host.enter({ ...data, source: "link", how: "hover", browser, actor: this });
     } else if (name == "WhimsyAIPreview:Leave") {
-      lazy.WhimsyLinkHover.forWindow(win).leave(null, data?.url);
+      host.leave(browser, data?.url);
+    } else if (name == "WhimsyAIPreview:Dismiss") {
+      host.dismiss(browser);
     }
     return undefined;
+  }
+
+  didDestroy() {
+    // Cache on Show: the browsing context/embedder may already be gone.
+    this.hoverHost?.dismiss(this.hoverBrowser, this);
+    this.hoverHost = this.hoverBrowser = null;
   }
 }
