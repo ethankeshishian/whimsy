@@ -19,6 +19,10 @@ function luminance(rgb) {
   return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
+function near(a, b, tolerance = 2) {
+  return a.every((c, i) => Math.abs(c - b[i]) <= tolerance);
+}
+
 async function paintedSurfaces(browser) {
   return SpecialPowers.spawn(browser, [], () => {
     const doc = content.document;
@@ -94,7 +98,8 @@ add_task(async function dark_surfaces_and_light_text_stay_that_way() {
         "The transparent text over the SVG page starts black");
       Assert.deepEqual(original.menuStroke, [221, 221, 221], "The menu has an authored light SVG stroke");
       for (const [name, ink] of Object.entries(original.textPaints)) {
-        Assert.deepEqual(ink, [238, 238, 238], `${name}: starts with authored light text ink`);
+        // Antialiased glyph edges can round a channel by one level.
+        Assert.ok(near(ink, [238, 238, 238]), `${name}: starts with authored light text ink (${ink})`);
       }
       const dashPositions = original.cardBorder.flatMap((pixel, i) =>
         pixel.every(c => c == 229) ? [i] : []);
@@ -144,7 +149,8 @@ add_task(async function dark_surfaces_and_light_text_stay_that_way() {
           "The #dddddd SVG stroke on the authored #303030 menu stays exactly light");
         for (const [name, ink] of Object.entries(dark.textPaints)) {
           Assert.greater(luminance(ink), 0.65, `${name}: text paint only lightens on the white surface`);
-          Assert.deepEqual(ink, original.textPaints[name], `${name}: already-light text paint is preserved`);
+          Assert.ok(near(ink, original.textPaints[name]),
+            `${name}: already-light text paint is preserved (${ink} vs ${original.textPaints[name]})`);
         }
       } finally {
         await SpecialPowers.popPrefEnv();
