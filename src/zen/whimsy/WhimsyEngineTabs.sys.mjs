@@ -758,6 +758,13 @@ export const WhimsyEngineTabs = {
       return;
     }
     try {
+      // AppKit focus alone leaves Gecko's focused URL-bar input/popover alive.
+      // Reconcile DOM focus first so its blur/close handlers remove the chrome
+      // overlay too. focusin can re-enter here once, after activeElement changed.
+      const browser = state.browser;
+      if (browser && browser.documentGlobal.document.activeElement != browser) {
+        browser.focus();
+      }
       this._svc(state).focus(state.id);
     } catch {}
   },
@@ -2193,7 +2200,7 @@ export const WhimsyEngineTabs = {
   // -------------------------------------------------------------------------
   // Layout sync & overlay hole subtraction.
 
-  collectOverlayExclusions(win) {
+  collectOverlayExclusions(win, sources = null) {
     const doc = win?.document;
     if (!doc) {
       return [];
@@ -2201,7 +2208,7 @@ export const WhimsyEngineTabs = {
     const rects = [];
     // A rect marked "hit" takes clicks for Gecko without Gecko drawing over
     // the page there.
-    const addRect = (r, hitOnly = false, radius = 0) => {
+    const addRect = (r, hitOnly = false, radius = 0, el = null, selector = "") => {
       if (!r || r.width <= 1 || r.height <= 1) {
         return;
       }
@@ -2217,6 +2224,10 @@ export const WhimsyEngineTabs = {
         rect.push(radius);
       }
       rects.push(rect);
+      sources?.push({
+        rect: [...rect], selector,
+        element: el ? `${el.localName}#${el.id}.${el.getAttribute("class") ?? ""}` : "",
+      });
     };
     const isVisibleEl = el => {
       if (!el || !el.isConnected || el.hidden) {
@@ -2253,7 +2264,7 @@ export const WhimsyEngineTabs = {
       }
       return right - left > 1 && bottom - top > 1;
     };
-    const addElement = el => {
+    const addElement = (el, selector) => {
       const r = el.getBoundingClientRect();
       const cs = win.getComputedStyle(el);
       // Uniform CSS corners, including the toast's 14px corners. Scale the
@@ -2270,32 +2281,33 @@ export const WhimsyEngineTabs = {
       const radius = corners.every(c => c == corners[0] && /^\d+(\.\d+)?px$/.test(c))
         ? parseFloat(corners[0]) * Math.min(r.width / (width || r.width), r.height / (height || r.height))
         : 0;
-      addRect(r, false, radius);
+      addRect(r, false, radius, el, selector);
     };
 
     // 1. Open command bar / URL bar view / floating URL bar.
     const urlbar = doc.getElementById("urlbar");
     if (
       urlbar &&
-      (urlbar.hasAttribute("open") ||
-        urlbar.hasAttribute("breakout-extend") ||
+      (urlbar.matches(":popover-open") ||
         win.gURLBar?.view?.isOpen)
     ) {
-      if (isVisibleEl(urlbar)) {
-        addElement(urlbar);
-      }
-      const view = urlbar.querySelector(".urlbarView");
-      if (isVisibleEl(view)) {
-        addElement(view);
+      // Zen's .urlbar-background paints the whole expanded bar, including
+      // results. The bar and .urlbarView are transparent layout wrappers;
+      // unmasking the latter's square border box exposes Gecko's backdrop.
+      // Legacy open/breakout attributes can outlive the actual popover.
+      const background = urlbar.querySelector(".urlbar-background");
+      if (isVisibleEl(background)) {
+        addElement(background, "#urlbar .urlbar-background");
       }
     }
 
-    // 2. Toasts (#zen-toast-container and individual toasts).
+    // 2. Toast paint surfaces only. The transparent stacking container never
+    // paints an exclusion; its last child's removal must leave no rectangle.
     for (const toast of doc.querySelectorAll(
-      "#zen-toast-container .zen-toast, .zen-toast, .whimsy-toast"
+      "#zen-toast-container .zen-toast, .zen-toast, .whimsy-toast, #zen-toast-container > .whimsy-toast-more"
     )) {
       if (isVisibleEl(toast)) {
-        addElement(toast);
+        addElement(toast, ".zen-toast, .whimsy-toast, #zen-toast-container > .whimsy-toast-more");
       }
     }
 
@@ -2304,7 +2316,7 @@ export const WhimsyEngineTabs = {
       ".zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background"
     )) {
       if (isVisibleEl(glance)) {
-        addElement(glance);
+        addElement(glance, ".zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background");
       }
     }
 
@@ -2313,7 +2325,7 @@ export const WhimsyEngineTabs = {
       "findbar:not([hidden]), .whimsy-find-card:not([hidden]), #whimsy-find-card:not([hidden])"
     )) {
       if (isVisibleEl(find)) {
-        addElement(find);
+        addElement(find, "findbar, .whimsy-find-card, #whimsy-find-card");
       }
     }
 
@@ -2325,7 +2337,7 @@ export const WhimsyEngineTabs = {
         continue;
       }
       if (isVisibleEl(surface)) {
-        addElement(surface);
+        addElement(surface, ".whimsy-surface, .whimsy-surface-sheet, .whimsy-side-panel, dialog[open]");
       }
     }
 
@@ -2338,8 +2350,8 @@ export const WhimsyEngineTabs = {
     )) {
       const box = overlay.querySelector(".dialogBox");
       if (isVisibleEl(box)) {
-        addElement(box);
-        addRect(overlay.getBoundingClientRect(), true);
+        addElement(box, ".dialogStack .dialogBox");
+        addRect(overlay.getBoundingClientRect(), true, 0, overlay, ".dialogOverlay");
       }
     }
 
@@ -2363,11 +2375,11 @@ export const WhimsyEngineTabs = {
             top: outer.top - win.mozInnerScreenY,
             width: outer.width,
             height: outer.height,
-          }, true);
+          }, true, 0, panel, "panel");
           continue;
         }
       } catch {}
-      addRect(panel.getBoundingClientRect(), true);
+      addRect(panel.getBoundingClientRect(), true, 0, panel, "panel");
     }
 
     return rects;
@@ -2929,6 +2941,8 @@ export const WhimsyEngineTabs = {
             "class",
             "collapsed",
             "stacked-away",
+            "popover-open",
+            "popover",
           ],
         });
       }

@@ -3570,6 +3570,54 @@ void CEF_CALLBACK OnDownloadUpdated(cef_download_handler_t*,
 }
 
 bool IsEntryFocused(const TabEntry& aEntry);  // defined below
+nsresult RunFrameEdit(TabEntry& aEntry, NSString* aCommand);
+
+// AppKit normally invokes these through the Edit menu's responder selectors.
+// A raw Mac keydown alone does not carry those commands to Blink. Only use
+// this mapping AFTER the renderer declines the key, never in the key monitor.
+NSString* NativeEditForKey(NSEvent* aEvent) {
+  if ([aEvent type] != NSEventTypeKeyDown) {
+    return nil;
+  }
+  NSEventModifierFlags mods = [aEvent modifierFlags] &
+      (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+       NSEventModifierFlagOption | NSEventModifierFlagShift);
+  NSString* key = [[aEvent charactersByApplyingModifiers:0] lowercaseString];
+  if (mods == NSEventModifierFlagCommand) {
+    if ([key isEqualToString:@"a"]) return @"selectAll";
+    if ([key isEqualToString:@"c"]) return @"copy";
+    if ([key isEqualToString:@"x"]) return @"cut";
+    if ([key isEqualToString:@"v"]) return @"paste";
+    if ([key isEqualToString:@"z"]) return @"undo";
+  } else if (mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) {
+    if ([key isEqualToString:@"z"]) return @"redo";
+    if ([key isEqualToString:@"v"]) return @"pasteNoFormatting";
+  } else if (mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                      NSEventModifierFlagOption) && [key isEqualToString:@"v"]) {
+    return @"pasteNoFormatting";
+  }
+  return nil;
+}
+
+// Bounded diagnostics contain key codes/modifiers, never typed page text.
+NSMutableArray* gKeyboardEvents = nil;
+void NoteKeyboardEvent(NSString* aStage, const cef_key_event_t* aEvent,
+                       bool aFocused, bool aHandled, NSString* aRoute) {
+  if (!gKeyboardEvents) {
+    gKeyboardEvents = [[NSMutableArray alloc] init];
+  }
+  [gKeyboardEvents addObject:@{
+    @"stage" : aStage, @"type" : @(aEvent ? aEvent->type : -1),
+    @"keyCode" : @(aEvent ? aEvent->windows_key_code : 0),
+    @"modifiers" : @(aEvent ? aEvent->modifiers : 0),
+    @"is_system_key" : @(aEvent && aEvent->is_system_key),
+    @"editable" : @(aEvent && aEvent->focus_on_editable_field),
+    @"focused" : @(aFocused), @"handled" : @(aHandled), @"route" : aRoute,
+  }];
+  if (gKeyboardEvents.count > 32) {
+    [gKeyboardEvents removeObjectAtIndex:0];
+  }
+}
 
 // Like NotifyListener, run Gecko outside CefDoMessageLoopWork: a browser
 // command can call back into CEF. Re-find the tab and recheck focus there.
@@ -3579,18 +3627,60 @@ bool QueueGeckoKey(TabEntry& aEntry, NSEvent* aEvent, bool aReserved) {
   nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
       "WhimsyChromium::GeckoKey", [id, event, aReserved] {
         if (TabEntry* current = FindEntry(id)) {
+          bool delivered;
           if (aReserved) {
-            whimsy::ForwardReservedKey(current->mChildView, current->mHost,
-                                       current->mReservedShortcuts, event);
+            delivered = whimsy::ForwardReservedKey(
+                current->mChildView, current->mHost,
+                current->mReservedShortcuts, event);
           } else {
-            whimsy::ForwardUnhandledKey(current->mChildView, current->mHost,
-                                        event);
+            delivered = whimsy::ForwardUnhandledKey(
+                current->mChildView, current->mHost, event);
           }
+          CountCall(delivered ? @"GeckoKeyDelivered" : @"GeckoKeyRejected");
         }
         [event release];
       }));
   if (NS_FAILED(rv)) {
     [event release];
+  } else {
+    CountCall(@"QueueGeckoKey");
+  }
+  return NS_SUCCEEDED(rv);
+}
+
+bool QueueNativeEdit(TabEntry& aEntry, NSEvent* aEvent) {
+  // RAWKEYDOWN/KEYDOWN callbacks can refer to the same native event. Claim it
+  // before queuing, and do not also forward it to Gecko or CEF's menu fallback.
+  static const char kQueuedEdit = 0;
+  if (objc_getAssociatedObject(aEvent, &kQueuedEdit)) {
+    CountCall(@"NativeEditDuplicate");
+    return true;
+  }
+  objc_setAssociatedObject(aEvent, &kQueuedEdit, @YES,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  uint32_t id = aEntry.mId;
+  NSEvent* event = [aEvent retain];
+  nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::NativeEdit", [id, event] {
+        TabEntry* current = FindEntry(id);
+        if (current && current->mVisible && IsEntryFocused(*current)) {
+          NSString* command = NativeEditForKey(event);
+          if (NS_SUCCEEDED(RunFrameEdit(*current, command))) {
+            CountCall([@"NativeEdit." stringByAppendingString:command]);
+          } else {
+            CountCall(@"NativeEditUnavailable");
+          }
+        } else {
+          CountCall(@"NativeEditRejected");
+        }
+        [event release];
+      }));
+  if (NS_FAILED(rv)) {
+    objc_setAssociatedObject(aEvent, &kQueuedEdit, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [event release];
+  } else {
+    CountCall(@"QueueNativeEdit");
   }
   return NS_SUCCEEDED(rv);
 }
@@ -3608,15 +3698,25 @@ int CEF_CALLBACK OnPreKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
     *aIsKeyboardShortcut = 0;
   }
   bool handled = false;
-  if (entry && entry->mVisible && aEvent && aOsEvent && IsEntryFocused(*entry) &&
-      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN) &&
-      whimsy::MatchesReservedShortcut(entry->mReservedShortcuts,
-                                      (NSEvent*)aOsEvent)) {
-    handled = QueueGeckoKey(*entry, (NSEvent*)aOsEvent, true);
-    if (handled) {
-      CountCall(@"ReservedKey");
+  bool focused = entry && entry->mVisible && IsEntryFocused(*entry);
+  NSString* route = @"page";
+  if (focused && aEvent && aOsEvent &&
+      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
+    if (whimsy::MatchesReservedShortcut(entry->mReservedShortcuts,
+                                        (NSEvent*)aOsEvent)) {
+      handled = QueueGeckoKey(*entry, (NSEvent*)aOsEvent, true);
+      route = @"reserved";
+      if (handled) {
+        CountCall(@"ReservedKey");
+      }
+    } else if (aIsKeyboardShortcut && NativeEditForKey((NSEvent*)aOsEvent)) {
+      // NOT_HANDLED_IS_SHORTCUT still sends keydown to JS. It requests the
+      // post-render callback if declined and suppresses a synthetic keypress.
+      *aIsKeyboardShortcut = 1;
+      route = @"page-first-edit";
     }
   }
+  NoteKeyboardEvent(@"pre", aEvent, focused, handled, route);
   Rel(aBrowser);
   return handled;
 }
@@ -3626,14 +3726,28 @@ int CEF_CALLBACK OnPreKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
 int CEF_CALLBACK OnKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
                             const cef_key_event_t* aEvent,
                             cef_event_handle_t aOsEvent) {
+  CountCall(@"OnKeyEvent");
   TabEntry* entry = EntryForBrowser(aBrowser);
-  bool handled = entry && entry->mVisible && IsEntryFocused(*entry) &&
-      aEvent && aOsEvent &&
-      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN) &&
-      QueueGeckoKey(*entry, (NSEvent*)aOsEvent, false);
+  bool focused = entry && entry->mVisible && IsEntryFocused(*entry);
+  bool handled = false;
+  NSString* route = @"ignored";
+  if (focused && aEvent && aOsEvent &&
+      (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
+    if (NativeEditForKey((NSEvent*)aOsEvent)) {
+      route = @"native-edit";
+      handled = QueueNativeEdit(*entry, (NSEvent*)aOsEvent);
+    } else {
+      route = @"gecko";
+      handled = QueueGeckoKey(*entry, (NSEvent*)aOsEvent, false);
+      if (handled) {
+        CountCall(@"OnKeyEventQueuedToGecko");
+      }
+    }
+  }
+  NoteKeyboardEvent(@"unhandled", aEvent, focused, handled, route);
   Rel(aBrowser);
   // Returning true also suppresses CEF's native-menu fallback: exactly one
-  // Gecko dispatch, including when Gecko's keyset has no matching binding.
+  // command route, including when Gecko's keyset has no matching binding.
   return handled;
 }
 
@@ -4667,6 +4781,41 @@ cef_frame_t* MainFrameOf(TabEntry* aEntry) {
   return aEntry && aEntry->mBrowser
              ? aEntry->mBrowser->get_main_frame(aEntry->mBrowser)
              : nullptr;
+}
+
+// One implementation for Edit-menu commands and declined native shortcuts.
+// Resolve the focused frame at delivery time (including a focused iframe).
+nsresult RunFrameEdit(TabEntry& aEntry, NSString* aCommand) {
+  cef_frame_t* frame = aEntry.mBrowser
+      ? aEntry.mBrowser->get_focused_frame(aEntry.mBrowser) : nullptr;
+  if (!frame) {
+    frame = MainFrameOf(&aEntry);
+  }
+  if (!frame) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  nsresult rv = NS_OK;
+  if ([aCommand isEqualToString:@"undo"]) {
+    frame->undo(frame);
+  } else if ([aCommand isEqualToString:@"redo"]) {
+    frame->redo(frame);
+  } else if ([aCommand isEqualToString:@"cut"]) {
+    frame->cut(frame);
+  } else if ([aCommand isEqualToString:@"copy"]) {
+    frame->copy(frame);
+  } else if ([aCommand isEqualToString:@"paste"]) {
+    frame->paste(frame);
+  } else if ([aCommand isEqualToString:@"pasteNoFormatting"]) {
+    frame->paste_and_match_style(frame);
+  } else if ([aCommand isEqualToString:@"delete"]) {
+    frame->del(frame);
+  } else if ([aCommand isEqualToString:@"selectAll"]) {
+    frame->select_all(frame);
+  } else {
+    rv = NS_ERROR_INVALID_ARG;
+  }
+  Rel(frame);
+  return rv;
 }
 
 // W32 gaps: the renderer process that hosts a tab's main frame, for the
@@ -5961,35 +6110,13 @@ nsWhimsyChromium::EditCommand(uint32_t aId, const nsAString& aCommand,
     // Chromium's spelling documents aren't reachable through CEF.
     return NS_ERROR_NOT_AVAILABLE;
   }
-  cef_frame_t* frame = entry->mBrowser->get_focused_frame(entry->mBrowser);
-  if (!frame) {
-    frame = MainFrameOf(entry);
+  NSString* command = nsCocoaUtils::ToNSString(aCommand);
+  nsresult rv = RunFrameEdit(*entry, command);
+  if (NS_FAILED(rv)) {
+    return rv;
   }
-  if (!frame) {
-    return NS_ERROR_NOT_AVAILABLE;
-  }
-  nsresult rv = NS_OK;
-  if (aCommand.EqualsLiteral("undo")) {
-    frame->undo(frame);
-  } else if (aCommand.EqualsLiteral("redo")) {
-    frame->redo(frame);
-  } else if (aCommand.EqualsLiteral("cut")) {
-    frame->cut(frame);
-  } else if (aCommand.EqualsLiteral("copy")) {
-    frame->copy(frame);
-  } else if (aCommand.EqualsLiteral("paste")) {
-    frame->paste(frame);
-  } else if (aCommand.EqualsLiteral("pasteNoFormatting")) {
-    frame->paste_and_match_style(frame);
-  } else if (aCommand.EqualsLiteral("delete")) {
-    frame->del(frame);
-  } else if (aCommand.EqualsLiteral("selectAll")) {
-    frame->select_all(frame);
-  } else {
-    rv = NS_ERROR_INVALID_ARG;
-  }
-  Rel(frame);
-  return rv;
+  CountCall([@"EditCommand." stringByAppendingString:command]);
+  return NS_OK;
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
@@ -6083,6 +6210,7 @@ nsWhimsyChromium::StatsJson(nsAString& aOut) {
       @([NSApp conformsToProtocol:@protocol(CrAppControlProtocol)]);
   d[@"crApp"] = crapp;
   d[@"handlerCalls"] = gHandlerCalls ?: @{};
+  d[@"keyboardEvents"] = gKeyboardEvents ?: @[];
   d[@"handlers"] = @{
     @"cert" : @(gCertHandler),
     @"loaderror" : @(gLoadErrorHandler),

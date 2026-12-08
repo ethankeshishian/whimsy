@@ -28,6 +28,7 @@ function element(localName = "div", attrs = {}) {
     cs: style(), r: rect(), parentElement: null,
     getAttribute: name => attrs[name] ?? "",
     hasAttribute: name => name in attrs,
+    matches(selector) { return selector == ":popover-open" && !!this.popoverOpen; },
     getBoundingClientRect() { return this.r; },
     checkVisibility() {
       // Only model box generation here. Ancestor opacity, clipping, and
@@ -81,6 +82,56 @@ const panel = element("panel", { panelopen: "true" });
 panels = [panel];
 panel.state = "closed";
 equal(tabs.collectOverlayExclusions(win), []);
+
+// Zen paints its expanded URL bar on .urlbar-background. The results view
+// has square transparent corners; emitting it too unmasks a backdrop square.
+panels = [];
+const bar = element("moz-urlbar", { id: "urlbar", open: "true", "breakout-extend": "true" });
+const background = element("div");
+const resultsView = element("div");
+background.r = rect(300, 200, 400, 160);
+background.cs.width = "400px"; background.cs.height = "160px";
+background.cs.borderTopLeftRadius = background.cs.borderTopRightRadius =
+  background.cs.borderBottomLeftRadius = background.cs.borderBottomRightRadius = "15px";
+resultsView.r = rect(300, 240, 400, 120);
+resultsView.cs.borderTopLeftRadius = resultsView.cs.borderTopRightRadius =
+  resultsView.cs.borderBottomLeftRadius = resultsView.cs.borderBottomRightRadius = "0px";
+bar.querySelector = selector => selector == ".urlbar-background" ? background : resultsView;
+const container = element("vbox");
+container.id = "zen-toast-container";
+container.cs.borderTopLeftRadius = "0px";
+const urlbarWin = { ...win, document: { ...doc,
+  getElementById: id => id == "urlbar" ? bar : id == "zen-toast-container" ? container : null,
+}, gURLBar: { view: { isOpen: true } } };
+const sources = [];
+equal(tabs.collectOverlayExclusions(urlbarWin, sources), [[300, 200, 400, 160, 15]]);
+equal(sources.map(s => [s.selector, s.rect]), [["#urlbar .urlbar-background", [300, 200, 400, 160, 15]]]);
+// Stale open/breakout attributes on a collapsed bar cannot keep an exclusion.
+urlbarWin.gURLBar.view.isOpen = false;
+equal(tabs.collectOverlayExclusions(urlbarWin), []);
+bar.popoverOpen = true;
+equal(tabs.collectOverlayExclusions(urlbarWin), [[300, 200, 400, 160, 15]]);
+bar.popoverOpen = false;
+toasts = [toast]; toast.r = rect();
+equal(tabs.collectOverlayExclusions(urlbarWin), [[100, 100, 200, 80, 14]]);
+toasts = [];
+equal(tabs.collectOverlayExclusions(urlbarWin), []); // empty, visible container
+
+// Native page focus must release the DOM input too, letting the real URL-bar
+// blur handler close its popover before AppKit makes the engine firstResponder.
+for (const engine of ["webkit", "chromium"]) {
+  const order = [], focusDoc = { activeElement: { localName: "input" } };
+  const browser = { documentGlobal: { document: focusDoc }, focus() {
+    order.push("DOM"); focusDoc.activeElement = browser;
+    tabs.focusTab(focusTab); // real focusin re-entry
+  } };
+  const focusTab = { _whimsyEngineState: { id: 18, engine, browser } };
+  tabs.registerEngine(engine, { service: { focus(id) { order.push(`native:${id}`); } } });
+  tabs.focusTab(focusTab);
+  equal(focusDoc.activeElement === browser, true);
+  equal(order, ["DOM", "native:18", "native:18"]);
+}
+panels = [panel];
 panel.state = "open";
 equal(tabs.collectOverlayExclusions(win), [[100, 100, 200, 80, "hit"]]);
 panel.state = "closed";
@@ -227,15 +278,19 @@ let shown = true;
 let syncs = 0;
 let keySyncs = 0;
 let animations = [];
+let movingToasts = [];
+const nativeFrames = [];
 const roots = new Map(["urlbar", "zen-toast-container", "mainPopupSet", "zen-tabbox-wrapper"].map(id => [id, element()]));
 const tabContainer = { addEventListener() {} };
 const fixtureDoc = {
   documentElement: element(), getElementById: id => roots.get(id),
-  querySelectorAll: () => [], getAnimations: () => animations,
+  querySelectorAll: selector => selector.startsWith("#zen-toast-container") ? movingToasts : [],
+  getAnimations: () => animations,
   addEventListener: (type, cb) => listeners.set(type, cb),
 };
 const fixtureWin = {
   gBrowser: { selectedTab: {}, tabContainer }, document: fixtureDoc,
+  innerWidth: 1000, innerHeight: 800, getComputedStyle: el => el.cs,
   requestAnimationFrame(cb) { const id = nextFrame++; pending.set(id, cb); return id; },
   MutationObserver: class {
     constructor(callback) { this.callback = callback; this.roots = []; observers.push(this); }
@@ -243,7 +298,9 @@ const fixtureWin = {
   },
 };
 context.fixtureWin = fixtureWin;
-context.fixtureOwner = { _engineShown: () => shown, syncLayout: () => syncs++, syncReservedShortcuts: () => keySyncs++ };
+context.fixtureOwner = { _engineShown: () => shown, syncLayout: () => {
+  syncs++; nativeFrames.push(tabs.collectOverlayExclusions(fixtureWin));
+}, syncReservedShortcuts: () => keySyncs++ };
 const start = source.indexOf("    // Motion uses Web Animations");
 const end = source.indexOf("    const onPopupChange", start);
 vm.runInContext(`(function() { const win = fixtureWin, doc = win.document, gBrowser = win.gBrowser; ${source.slice(start, end)} }).call(fixtureOwner);`, context);
@@ -253,19 +310,26 @@ observers[0].callback([]);
 observers[0].callback([]);
 equal(pending.size, 1);
 const animated = element(); animated.overlay = true;
+movingToasts = [animated];
 const animation = { playState: "running", effect: { target: animated, getComputedTiming: () => ({ iterations: 1 }) } };
 animations = [animation];
 tick(); equal(syncs, 1); equal(pending.size, 1);
 tick(); equal(syncs, 2); equal(pending.size, 1);
 animation.playState = "finished";
 tick(); equal(syncs, 3); equal(pending.size, 0);
+equal(nativeFrames.at(-1), [[100, 100, 200, 80, 14]]);
+// The toast removes itself after its exit Promise resolves. Its observer must
+// send an empty final list even if the animation has already left getAnimations.
+movingToasts = [];
+observers[0].callback([{ type: "childList", removedNodes: [animated] }]);
+tick(); equal(nativeFrames.at(-1), []); equal(pending.size, 0);
 // Cancellation/end still requests a final sync, and idle has no frame loop.
 listeners.get("transitioncancel")({ target: animated });
-tick(); equal(syncs, 4); equal(pending.size, 0);
+tick(); equal(syncs, 5); equal(pending.size, 0);
 animation.playState = "running";
 animation.effect.getComputedTiming = () => ({ iterations: Infinity });
 listeners.get("animationstart")({ target: animated });
-tick(); equal(syncs, 5); equal(pending.size, 0);
+tick(); equal(syncs, 6); equal(pending.size, 0);
 shown = false;
 observers[0].callback([]); equal(pending.size, 0);
 const keyset = element("keyset");

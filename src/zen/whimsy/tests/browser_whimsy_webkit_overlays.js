@@ -98,7 +98,7 @@ function isPageColour(sample) {
 // than merely reporting an anonymous rectangle in the middle of the page.
 function inventoryOverlays() {
   for (const el of document.querySelectorAll(
-    "#urlbar, .urlbarView, .zen-toast, .whimsy-toast, .zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background, findbar, .whimsy-find-card, #whimsy-find-card, .whimsy-surface, .whimsy-surface-sheet, .whimsy-side-panel, dialog, panel, .dialogBox"
+    "#urlbar, .urlbar-background, .urlbarView, #zen-toast-container, .zen-toast, .whimsy-toast, .zen-glance-overlay, #zen-glance-sidebar-container, .zen-glance-background, findbar, .whimsy-find-card, #whimsy-find-card, .whimsy-surface, .whimsy-surface-sheet, .whimsy-side-panel, dialog, panel, .dialogBox"
   )) {
     const r = el.getBoundingClientRect();
     const ancestors = [];
@@ -108,6 +108,20 @@ function inventoryOverlays() {
     }
     info(JSON.stringify({ rect: [r.x, r.y, r.width, r.height], ancestors }));
   }
+}
+
+function logOverlayFrame(frames, sentSources, phase) {
+  const sources = [];
+  const current = WhimsyEngineTabs.collectOverlayExclusions(window, sources);
+  const container = document.getElementById("zen-toast-container");
+  info(`${phase}: ${JSON.stringify({
+    frame: frames.at(-1), sentSources: sentSources.at(-1), current, sources,
+    urlbar: { focused: gURLBar.focused, isOpen: gURLBar.view.isOpen,
+      popover: gURLBar.matches(":popover-open"),
+      breakout: gURLBar.hasAttribute("breakout-extend") },
+    container: { children: container.children.length, hidden: container.hidden,
+      radius: getComputedStyle(container).borderTopLeftRadius },
+  })}`);
 }
 
 async function noToasts() {
@@ -209,6 +223,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     "Evaluate in the WebKit shortcut tab");
   const realService = WhimsyWebKit.service;
   const frames = [];
+  const sentSources = [];
   let reserved = [];
   const commands = [];
   const onCommand = event => commands.push(event.target.id);
@@ -232,6 +247,9 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         if (key == "setFrame") {
           return (...args) => {
             frames.push(JSON.parse(args[6]));
+            const sources = [];
+            WhimsyEngineTabs.collectOverlayExclusions(window, sources);
+            sentSources.push(sources);
             return realService.setFrame(...args);
           };
         }
@@ -395,6 +413,8 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       try {
         WhimsyWebKit.focusTab(tab);
         Assert.ok(WhimsyWebKit.isTabFocused(tab), "WKWebView holds native firstResponder before Cmd+Shift+C");
+        Assert.equal(document.activeElement, tab.linkedBrowser, "Native page focus also releases Gecko's URL-bar input");
+        Assert.ok(!gURLBar.focused, "The native page does not leave a focused URL-bar wrapper");
         SpecialPowers.clipboardCopyString("");
         commands.length = 0;
         await nativeKey(MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C");
@@ -409,6 +429,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         const final = roundedRect(toast.element);
         Assert.greater(final[4], 0, "The existing toast has rounded corners");
         await TestUtils.waitForCondition(() => hasFinalRect(frames, final), "The automatic native sync reaches the final rounded toast rect");
+        logOverlayFrame(frames, sentSources, "Toast fully shown");
         Assert.ok(frames.at(-1).every(r => r[4] == "hit" || r[4] > 0), "No hard rectangular paint region behind the toast");
         await shortcutStep(whimsyShot(`webkit-copy-toast-${dark ? "dark" : "light"}`), "Capture the WebKit copy toast");
         // Put the same real toast well inside the page for a deterministic
@@ -431,7 +452,12 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         info(`Toast corner (${dark ? "dark" : "light"}): ${JSON.stringify(sample)}`);
         Assert.ok(isPageColour(sample), "Rounded corner shows the native page, with no Gecko backdrop square");
         await shortcutStep(toast.close(), "WebKit copy toast exit");
-        await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Animated exit removed the native exclusion");
+        logOverlayFrame(frames, sentSources, "Toast exit finished, before final native sync");
+        try {
+          await TestUtils.waitForCondition(() => frames.at(-1)?.length == 0, "Animated exit removed the native exclusion");
+        } finally {
+          logOverlayFrame(frames, sentSources, "Toast exit final native frame");
+        }
         Assert.deepEqual(WhimsyEngineTabs.collectOverlayExclusions(window), [], "The empty toast container leaves no hole");
       } finally {
         await shortcutStep(SpecialPowers.popPrefEnv(), "WebKit shortcut preferences: SpecialPowers.popPrefEnv");
