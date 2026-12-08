@@ -548,16 +548,9 @@ bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent) {
   if (!CanForwardEngineKey(aChildView, aHost, aEvent)) {
     return false;
   }
-  NSEventModifierFlags flags = [aEvent modifierFlags];
-  if ((flags & NSEventModifierFlagCommand) &&
-      !(flags & (NSEventModifierFlagControl | NSEventModifierFlagOption))) {
-    NSString* key = [[aEvent charactersIgnoringModifiers] lowercaseString];
-    if ([key isEqualToString:@"x"] || [key isEqualToString:@"v"] ||
-        [key isEqualToString:@"a"] || [key isEqualToString:@"z"] ||
-        ([key isEqualToString:@"c"] && !(flags & NSEventModifierFlagShift))) {
-      return false;
-    }
-  }
+  // The page already declined this key. Standard edit keysets must reach the
+  // window's focus-gated engine controller too; Gecko's parked browser cannot
+  // edit the native firstResponder. Do not intercept before page dispatch.
   DispatchEngineKey(aChildView, aEvent);
   return true;
 }

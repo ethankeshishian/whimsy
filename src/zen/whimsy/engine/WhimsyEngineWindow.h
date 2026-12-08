@@ -102,8 +102,8 @@ bool ForwardReservedKey(NSView* aChildView, NSView* aHost,
                         NSEvent* aEvent);
 
 // Only call after the engine declines a key. Dispatch directly to ChildView
-// once, without re-entering AppKit/the engine. Reject stale focus and native
-// editing chords (Cmd+Shift+C is a browser binding if the page declines it).
+// once, without re-entering AppKit/the engine. Reject stale native focus.
+// Declined edit keys use the window's focus-gated engine command controller.
 bool ForwardUnhandledKey(NSView* aChildView, NSView* aHost, NSEvent* aEvent);
 
 // W32 gaps: macOS's spell checker, which both engines check spelling with.

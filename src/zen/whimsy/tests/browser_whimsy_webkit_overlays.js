@@ -34,6 +34,43 @@ async function shortcutStep(promise, message) {
   }
 }
 
+// Async native evaluation can itself stall; cap the whole condition at 10 s,
+// and cancel polling on success, failure, or timeout (including in-flight checks).
+function shortcutCondition(condition, message) {
+  return new Promise((resolve, reject) => {
+    let pollTimer;
+    let finished = false;
+    const finish = error => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(pollTimer);
+      clearTimeout(deadline);
+      if (error) reject(error);
+      else resolve();
+    };
+    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+    const deadline = setTimeout(() => finish(new Error(`${message} timed out after 10 s`)), 10000);
+    const check = async () => {
+      try {
+        if (await condition()) {
+          finish();
+          return;
+        }
+      } catch (error) {
+        finish(error);
+        return;
+      }
+      if (!finished) {
+        // Poll the real condition, with one native evaluation in flight.
+        // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+        pollTimer = setTimeout(check, 100);
+      }
+    };
+    check();
+  });
+}
+
+
 function nativeKey(code, modifiers, chars) {
   return shortcutStep(new Promise(resolve => EventUtils.synthesizeNativeKey(
     EventUtils.KEYBOARD_LAYOUT_EN_US, code, modifiers, chars, chars, resolve
@@ -258,7 +295,39 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     await nativeKey(MAC_VK_ANSI_A, { metaKey: true }, "a");
     SpecialPowers.clipboardCopyString("");
     await nativeKey(MAC_VK_ANSI_C, { metaKey: true }, "c");
-    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == "Native editor copy", "Plain Cmd+C stays in WebKit's editor");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Native editor copy", "Plain Cmd+C stays in WebKit's editor");
+
+    SpecialPowers.clipboardCopyString("WebKit menu sentinel");
+    goUpdateCommand("cmd_copy");
+    Assert.ok(!document.getElementById("cmd_copy").hasAttribute("disabled"),
+      "The Edit-menu Copy command is enabled with WebKit native focus");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Native editor copy",
+      "Edit-menu cmd_copy copies the focused WebKit selection");
+    SpecialPowers.clipboardCopyString("WebKit cut sentinel");
+    await nativeKey(MAC_VK_ANSI_X, { metaKey: true }, "x");
+    await shortcutCondition(async () =>
+      SpecialPowers.getClipboardData("text/plain") == "Native editor copy" &&
+      (await evaluate("document.getElementById('editor').value")) == "",
+    "Cmd+X cuts the WebKit selection to the clipboard");
+    await nativeKey(MAC_VK_ANSI_V, { metaKey: true }, "v");
+    await shortcutCondition(async () =>
+      (await evaluate("document.getElementById('editor').value")) == "Native editor copy",
+    "Cmd+V restores the cut WebKit text");
+
+    gURLBar.focus();
+    gURLBar.value = "WebKit URL bar copy";
+    gURLBar.inputField.select();
+    Assert.ok(!WhimsyEngineTabs.isTabFocused(tab), "The URL bar released WebKit native focus");
+    SpecialPowers.clipboardCopyString("WebKit chrome sentinel");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "WebKit URL bar copy",
+      "cmd_copy with the URL bar focused copies Gecko chrome text");
+    Assert.equal(await evaluate("document.getElementById('editor').value"), "Native editor copy",
+      "Chrome copy leaves the WebKit editor intact");
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    tab.linkedBrowser.focus();
 
     // A page consumes shortcuts before any XUL keyset command can run.
     // Add a real, non-reserved browser binding for Cmd+B to make this check
@@ -277,12 +346,14 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
         [MAC_VK_ANSI_B, { metaKey: true }, "b"],
         [MAC_VK_ANSI_K, { metaKey: true }, "k"],
         [MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C"],
+        [MAC_VK_ANSI_C, { metaKey: true }, "c"],
       ]) {
         await nativeKey(code, mods, chars);
       }
       await TestUtils.waitForCondition(async () => {
         const seen = JSON.parse(await evaluate("JSON.stringify(window.keys)"));
-        return ["b", "k", "c"].every(k => seen.some(e => e.key == k && e.meta));
+        return ["b", "k", "c"].every(k => seen.some(e => e.key == k && e.meta)) &&
+          seen.some(e => e.key == "c" && e.meta && !e.shift);
       }, "WebKit receives the non-reserved browser shortcuts");
       // A later native event/JS round trip is a queue barrier, not a sleep.
       await nativeKey(MAC_VK_ANSI_J, {}, "j");
@@ -291,7 +362,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
       "The following page event has been delivered");
       Assert.equal(activations, 0, "preventDefault stops the Cmd+B browser keyset");
       Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "preventDefault stops Copy URL");
-      Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled Cmd+Shift+C does not copy a URL");
+      Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled Cmd+C and Cmd+Shift+C leave the clipboard alone");
       Assert.equal(gZenUIManager.toasts.getToasts().length, 0, "Handled Cmd+Shift+C shows no toast");
 
       info(`WebKit reserved shortcuts sent to tab: ${JSON.stringify(WhimsyEngineTabs.reservedShortcutsOf(tab))}`);
@@ -399,6 +470,7 @@ add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
     gURLBar.handleRevert();
     tab.linkedBrowser.focus();
   } finally {
+    SpecialPowers.clipboardCopyString("");
     WhimsyWebKit._service = realService;
     document.removeEventListener("command", onCommand, true);
     await noToasts();

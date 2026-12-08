@@ -144,6 +144,80 @@ nativeState.id = 0;
 equal(tabs.reservedShortcutsOf(nativeTab), []);
 equal(tabs.reservedShortcutsOf(null), []);
 
+// Real command routing, including the parked remote browser's precedence over
+// window controllers. Native focus, not Gecko's stale focused DOM, owns edits.
+for (const engine of ["webkit", "chromium"]) {
+  const edits = [], gecko = [], enabled = [];
+  let focused = true, focusThrows = false, installed;
+  tabs.registerEngine(engine, { service: {
+    isFocused(id) {
+      if (focusThrows) throw new Error("native view unavailable");
+      return focused && id == 41;
+    },
+    editCommand: (...args) => edits.push(args),
+  } });
+  const editState = { id: 41, engine };
+  const editTab = { _whimsyEngineState: editState };
+  const editWin = {
+    gBrowser: { selectedTab: editTab },
+    controllers: {
+      insertControllerAt(index, controller) { equal(index, 0); installed = controller; },
+      removeController(controller) { equal(controller === installed, true); installed = null; },
+    },
+    goDoCommand(command, ...args) { gecko.push(["do", command, ...args]); return "Gecko"; },
+    goUpdateCommand(command) { gecko.push(["update", command]); return "Gecko"; },
+    goSetCommandEnabled: (command, value) => enabled.push([command, value]),
+  };
+  const originalDo = editWin.goDoCommand, originalUpdate = editWin.goUpdateCommand;
+  const remove = tabs._installEditController(editWin);
+  for (const [command, native] of Object.entries({
+    cmd_copy: "copy", cmd_cut: "cut", cmd_paste: "paste",
+    cmd_pasteNoFormatting: "pasteNoFormatting", cmd_selectAll: "selectAll",
+    cmd_undo: "undo", cmd_redo: "redo", cmd_delete: "delete",
+  })) {
+    equal(installed.supportsCommand(command), true);
+    equal(installed.isCommandEnabled(command), true);
+    editWin.goUpdateCommand(command);
+    equal(enabled.at(-1), [command, true]);
+    editWin.goDoCommand(command);
+    equal(edits.at(-1), [41, native, ""]);
+  }
+  equal(gecko, []);
+  // Copy URL / New Tab never become edit commands.
+  for (const command of ["cmd_zenCopyCurrentURL", "cmd_newNavigatorTab", "toString"]) {
+    equal(installed.supportsCommand(command), false);
+    equal(editWin.goDoCommand(command, "argument"), "Gecko");
+    equal(gecko.at(-1), ["do", command, "argument"]);
+  }
+  const count = edits.length;
+  const relinquishes = change => {
+    change();
+    equal(installed.supportsCommand("cmd_copy"), false);
+    equal(installed.isCommandEnabled("cmd_copy"), false);
+    installed.doCommand("cmd_copy"); // recheck even for a cached controller
+    equal(editWin.goDoCommand("cmd_copy"), "Gecko");
+    equal(editWin.goUpdateCommand("cmd_copy"), "Gecko");
+    equal(edits.length, count);
+  };
+  relinquishes(() => { focused = false; }); // URL bar / find bar / chrome
+  focused = true;
+  relinquishes(() => { focusThrows = true; });
+  focusThrows = false;
+  relinquishes(() => { editState.geckoPage = "tabcrashed"; });
+  delete editState.geckoPage;
+  relinquishes(() => { editState.id = 0; }); // discarded native view
+  editState.id = 41;
+  relinquishes(() => { editWin.gBrowser.selectedTab = {}; }); // Firefox tab
+  editWin.gBrowser.selectedTab = editTab;
+  equal(installed.supportsCommand("cmd_copy"), true);
+  installed.doCommand("cmd_copy");
+  equal(edits.length, count + 1);
+  remove();
+  equal(installed, null);
+  equal(editWin.goDoCommand === originalDo, true);
+  equal(editWin.goUpdateCommand === originalUpdate, true);
+}
+
 // Run the actual window observer/scheduler block with controllable frames.
 const pending = new Map();
 const observers = [];
@@ -224,5 +298,33 @@ for (const file of ["browser_whimsy_chromium_parity.js", "browser_whimsy_webkit_
   await rejected;
   checks++;
   equal(cleared, true);
+
+  const conditionStart = testSource.indexOf("function shortcutCondition(");
+  const conditionHelper = testSource.slice(conditionStart, testSource.indexOf("\n}\n", conditionStart) + 3);
+  const timers = new Map();
+  let nextTimer = 0;
+  const pollingClock = vm.createContext({
+    setTimeout(callback, ms) { timers.set(++nextTimer, { callback, ms }); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  vm.runInContext(conditionHelper + "\nglobalThis.condition = shortcutCondition;", pollingClock);
+  await pollingClock.condition(async () => true, "Immediate selection");
+  equal(timers.size, 0);
+  const timeoutCondition = pollingClock.condition(() => new Promise(() => {}), "Native edit evaluation");
+  const conditionRejected = assert.rejects(timeoutCondition, /Native edit evaluation timed out after 10 s/);
+  equal([...timers.values()].map(t => t.ms), [10000]);
+  [...timers.values()][0].callback();
+  await conditionRejected;
+  checks++;
+  equal(timers.size, 0);
+  let releaseCheck;
+  const lateCondition = pollingClock.condition(() => new Promise(resolve => { releaseCheck = resolve; }), "Late native result");
+  const lateRejected = assert.rejects(lateCondition, /Late native result timed out after 10 s/);
+  [...timers.values()][0].callback();
+  await lateRejected;
+  checks++;
+  releaseCheck(false);
+  await Promise.resolve();
+  equal(timers.size, 0); // an in-flight check cannot restart polling after timeout
 }
 console.log(`PASS ${checks} engine overlay assertions (DOM/API fixtures; native browser test still required)`);

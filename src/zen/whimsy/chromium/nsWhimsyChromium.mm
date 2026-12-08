@@ -3627,7 +3627,8 @@ int CEF_CALLBACK OnKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
                             const cef_key_event_t* aEvent,
                             cef_event_handle_t aOsEvent) {
   TabEntry* entry = EntryForBrowser(aBrowser);
-  bool handled = entry && aEvent && aOsEvent &&
+  bool handled = entry && entry->mVisible && IsEntryFocused(*entry) &&
+      aEvent && aOsEvent &&
       (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN) &&
       QueueGeckoKey(*entry, (NSEvent*)aOsEvent, false);
   Rel(aBrowser);

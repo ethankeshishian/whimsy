@@ -32,6 +32,17 @@ ChromeUtils.defineESModuleGetters(lazy, {
 // Marks the contentTitle getter _hookURI puts on an engine tab's browser.
 const ENGINE_TITLE = Symbol("whimsy-engine-title");
 
+const EDIT_COMMANDS = {
+  cmd_copy: "copy",
+  cmd_cut: "cut",
+  cmd_paste: "paste",
+  cmd_pasteNoFormatting: "pasteNoFormatting",
+  cmd_selectAll: "selectAll",
+  cmd_undo: "undo",
+  cmd_redo: "redo",
+  cmd_delete: "delete",
+};
+
 const OVERLAY_SELECTOR = [
   "#urlbar",
   "#zen-toast-container",
@@ -771,6 +782,55 @@ export const WhimsyEngineTabs = {
     } catch {
       return false;
     }
+  },
+
+  _installEditController(win) {
+    const focusedState = () => {
+      const tab = win.gBrowser.selectedTab;
+      return this._engineShown(tab) && this.isTabFocused(tab)
+        ? this._live(tab)
+        : null;
+    };
+    const supports = command =>
+      Object.hasOwn(EDIT_COMMANDS, command) && !!focusedState();
+    const controller = {
+      supportsCommand: supports,
+      isCommandEnabled: supports,
+      doCommand: command => {
+        const state = focusedState();
+        if (state && Object.hasOwn(EDIT_COMMANDS, command)) {
+          this._svc(state).editCommand(state.id, EDIT_COMMANDS[command], "");
+        }
+      },
+      onEvent() {},
+    };
+    win.controllers.insertControllerAt(0, controller);
+
+    // nsWindowRoot checks a focused remote browser's Controllers actor BEFORE
+    // window controllers. Gecko focus can remain on our parked browser even
+    // while AppKit's firstResponder is the native engine. Resolve the standard
+    // edit-command entry points here as well, ahead of that stale actor.
+    const originals = {};
+    for (const name of ["goDoCommand", "goUpdateCommand"]) {
+      originals[name] = win[name];
+      win[name] = function(command, ...args) {
+        if (!controller.supportsCommand(command)) {
+          return originals[name].call(this, command, ...args);
+        }
+        if (name == "goDoCommand") {
+          controller.doCommand(command);
+        } else {
+          win.goSetCommandEnabled(command, controller.isCommandEnabled(command));
+        }
+        return undefined;
+      };
+    }
+    return () => {
+      win.controllers.removeController(controller);
+      for (const [name, original] of Object.entries(originals)) {
+        win[name] = original;
+      }
+    };
   },
 
   goBack(tab) {
@@ -2513,6 +2573,7 @@ export const WhimsyEngineTabs = {
     }
     win._whimsyEngineTabsInitialized = true;
     const { gBrowser, document: doc } = win;
+    const removeEditController = this._installEditController(win);
 
     // Watch top-level navigations across tabs: an engine tab's parked Gecko
     // <browser> loads, and Firefox tabs each engine may take over (WebKit:
@@ -2928,6 +2989,7 @@ export const WhimsyEngineTabs = {
     win.addEventListener(
       "unload",
       () => {
+        removeEditController();
         gBrowser.removeTabsProgressListener(tabsProgressListener);
         gBrowser.tabContainer.removeEventListener("TabSelect", onTabSelect);
         gBrowser.tabContainer.removeEventListener("TabClose", onTabClose);

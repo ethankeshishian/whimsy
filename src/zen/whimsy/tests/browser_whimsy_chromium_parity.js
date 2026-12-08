@@ -459,6 +459,42 @@ async function shortcutStep(promise, message) {
   }
 }
 
+// Async native evaluation can itself stall; cap the whole condition at 10 s,
+// and cancel polling on success, failure, or timeout (including in-flight checks).
+function shortcutCondition(condition, message) {
+  return new Promise((resolve, reject) => {
+    let pollTimer;
+    let finished = false;
+    const finish = error => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(pollTimer);
+      clearTimeout(deadline);
+      if (error) reject(error);
+      else resolve();
+    };
+    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+    const deadline = setTimeout(() => finish(new Error(`${message} timed out after 10 s`)), 10000);
+    const check = async () => {
+      try {
+        if (await condition()) {
+          finish();
+          return;
+        }
+      } catch (error) {
+        finish(error);
+        return;
+      }
+      if (!finished) {
+        // Poll the real condition, with one native evaluation in flight.
+        // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+        pollTimer = setTimeout(check, 100);
+      }
+    };
+    check();
+  });
+}
+
 add_parity_task(async function test_page_first_native_shortcuts() {
   if (!requireChromium()) {
     return;
@@ -504,13 +540,15 @@ add_parity_task(async function test_page_first_native_shortcuts() {
       [MAC_VK_ANSI_B, { metaKey: true }, "b"],
       [MAC_VK_ANSI_K, { metaKey: true }, "k"],
       [MAC_VK_ANSI_C, { metaKey: true, shiftKey: true }, "C"],
+      [MAC_VK_ANSI_C, { metaKey: true }, "c"],
       [MAC_VK_ANSI_J, {}, "j"],
     ]) {
       await keyDown(code, mods, chars);
     }
     await TestUtils.waitForCondition(async () => {
       const seen = JSON.parse(await evaluate("JSON.stringify(__keys)"));
-      return ["b", "k", "c", "j"].every(k => seen.includes(k));
+      return ["b", "k", "c", "j"].every(k => seen.includes(k)) &&
+        seen.filter(k => k == "c").length == 2;
     }, "Chromium delivered all page-first keys to the preventDefault handler");
     Assert.ok(!commands.includes("cmd_zenCopyCurrentURL"), "Handled Chromium copy never reaches Gecko");
     Assert.equal(SpecialPowers.getClipboardData("text/plain"), "page-handled sentinel", "Handled copy leaves the clipboard alone");
@@ -545,8 +583,41 @@ add_parity_task(async function test_page_first_native_shortcuts() {
     WhimsyEngineTabs.focusTab(tab);
     await keyDown(MAC_VK_ANSI_A, { metaKey: true }, "a");
     await keyDown(MAC_VK_ANSI_C, { metaKey: true }, "c");
-    await TestUtils.waitForCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy", "Plain Cmd+C copies the Chromium field selection");
+
+    // The Edit menu uses the same command entry point, without a key event.
+    SpecialPowers.clipboardCopyString("Chromium menu sentinel");
+    goUpdateCommand("cmd_copy");
+    Assert.ok(!document.getElementById("cmd_copy").hasAttribute("disabled"),
+      "The Edit-menu Copy command is enabled with Chromium native focus");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy",
+      "Edit-menu cmd_copy copies the focused Chromium selection");
+    SpecialPowers.clipboardCopyString("Chromium cut sentinel");
+    await keyDown(MAC_VK_ANSI_X, { metaKey: true }, "x");
+    await shortcutCondition(async () =>
+      SpecialPowers.getClipboardData("text/plain") == "Chromium editor copy" &&
+      (await evaluate("document.getElementById('editor').value")) == "",
+    "Cmd+X cuts the Chromium selection to the clipboard");
+    await keyDown(MAC_VK_ANSI_V, { metaKey: true }, "v");
+    await shortcutCondition(async () =>
+      (await evaluate("document.getElementById('editor').value")) == "Chromium editor copy",
+    "Cmd+V restores the cut Chromium text");
+
+    gURLBar.focus();
+    gURLBar.value = "Chromium URL bar copy";
+    gURLBar.inputField.select();
+    Assert.ok(!WhimsyEngineTabs.isTabFocused(tab), "The URL bar released Chromium native focus");
+    SpecialPowers.clipboardCopyString("Chromium chrome sentinel");
+    goDoCommand("cmd_copy");
+    await shortcutCondition(() => SpecialPowers.getClipboardData("text/plain") == "Chromium URL bar copy",
+      "cmd_copy with the URL bar focused copies Gecko chrome text");
+    Assert.equal(await evaluate("document.getElementById('editor').value"), "Chromium editor copy",
+      "Chrome copy leaves the Chromium editor intact");
   } finally {
+    gURLBar.view.close();
+    gURLBar.handleRevert();
+    SpecialPowers.clipboardCopyString("");
     document.removeEventListener("command", onCommand, true);
     closeToasts(window);
     await shortcutStep(SpecialPowers.popPrefEnv(), "Chromium shortcut preferences: SpecialPowers.popPrefEnv");
