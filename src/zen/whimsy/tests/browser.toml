@@ -1561,7 +1561,7 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_blend.html", "w
 ["browser_whimsy_dark_pages_contrast.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_contrast.html"]
 
-# W33: backgrounds only darken, and foregrounds only lighten.
+# W33: preserve dark surfaces and light text; lines/SVG paints follow their authored surface.
 ["browser_whimsy_dark_pages_keepdark.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_keepdark.html"]
 

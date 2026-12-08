@@ -1,0 +1,12 @@
+diff --git a/dom/base/Document.cpp b/dom/base/Document.cpp
+--- a/dom/base/Document.cpp
++++ b/dom/base/Document.cpp
+@@ -16636,7 +16636,7 @@
+     auto [rectColor,
+           rectType] = [&]() -> std::tuple<nscolor, WireframeRectType> {
+       if (frame->IsTextFrame()) {
+-        return {frame->StyleText()->mWebkitTextFillColor.CalcColor(frame),
++        return {frame->GetVisitedDependentColor(&nsStyleText::mWebkitTextFillColor),
+                 WireframeRectType::Text};
+       }
+       if (frame->IsImageFrame() || frame->IsSVGOuterSVGFrame()) {

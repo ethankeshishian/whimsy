@@ -1,7 +1,7 @@
 diff --git a/layout/style/ComputedStyle.cpp b/layout/style/ComputedStyle.cpp
 --- a/layout/style/ComputedStyle.cpp
 +++ b/layout/style/ComputedStyle.cpp
-@@ -12,6 +12,7 @@
+@@ -12,9 +12,11 @@
  #include "mozilla/Maybe.h"
  #include "mozilla/ProfilerLabels.h"
  #include "mozilla/ToString.h"
@@ -9,18 +9,58 @@ diff --git a/layout/style/ComputedStyle.cpp b/layout/style/ComputedStyle.cpp
  #include "nsCOMPtr.h"
  #include "nsCSSVisitedDependentPropList.h"
  #include "nsCoord.h"
-@@ -314,6 +315,25 @@
++#include "nsIFrame.h"
+ #include "nsLayoutUtils.h"
+ #include "nsPrintfCString.h"
+ #include "nsStyleConsts.h"
+@@ -312,8 +314,61 @@
+   return aPaintServer.kind.IsColor()
+              ? ExtractColor(aStyle, aPaintServer.kind.AsColor(), aFrame)
               : NS_RGBA(0, 0, 0, 0);
- }
- 
-+// Whimsy: classify by the property being painted, not its RGB value or the
-+// frame's text colour. Resolve currentColor and visited styles as authored
-+// before mapping a background, so it never passes through the foreground map.
++}
++
++// Whimsy: resolve authored currentColor/visited values without a frame,
++// then map exactly once according to the property being painted.
 +template <typename Color, typename StyleStruct>
 +static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
 +                                 const Color& aColor, const nsIFrame* aFrame,
 +                                 const StyleStruct*) {
-+  return ExtractColor(aStyle, aColor, aFrame);
++  return whimsy::MapDarkStyleColor(ExtractColor(aStyle, aColor, nullptr),
++                                 aFrame, whimsy::DarkColorRole::Line);
+ }
+
++template <typename Color>
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const Color& aColor, const nsIFrame* aFrame,
++                                 const nsStyleText*) {
++  return whimsy::MapDarkStyleColor(ExtractColor(aStyle, aColor, nullptr),
++                                 aFrame, whimsy::DarkColorRole::Foreground);
++}
++
++template <typename Color>
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const Color& aColor, const nsIFrame* aFrame,
++                                 const nsStyleTextReset*) {
++  return whimsy::MapDarkStyleColor(ExtractColor(aStyle, aColor, nullptr),
++                                 aFrame, whimsy::DarkColorRole::Foreground);
++}
++
++template <typename Color>
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const Color& aColor, const nsIFrame* aFrame,
++                                 const nsStyleUI*) {
++  return whimsy::MapDarkStyleColor(ExtractColor(aStyle, aColor, nullptr),
++                                 aFrame, whimsy::DarkColorRole::Foreground);
++}
++
++static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
++                                 const StyleSVGPaint& aColor,
++                                 const nsIFrame* aFrame, const nsStyleSVG*) {
++  return whimsy::MapDarkStyleColor(
++      ExtractColor(aStyle, aColor, nullptr), aFrame,
++      aFrame && aFrame->IsInSVGTextSubtree()
++          ? whimsy::DarkColorRole::Foreground
++          : whimsy::DarkColorRole::Line);
 +}
 +
 +static nscolor ExtractPaintColor(const ComputedStyle& aStyle,
@@ -35,7 +75,7 @@ diff --git a/layout/style/ComputedStyle.cpp b/layout/style/ComputedStyle.cpp
  #define STYLE_FIELD(struct_, field_) aField == &struct_::field_ ||
  #define GENERATE_VISITED_COLOR_TEMPLATE(name_, fields_)                        \
    template <>                                                                  \
-@@ -325,7 +345,9 @@
+@@ -325,7 +380,9 @@
                 " which is not listed in nsCSSVisitedDependentPropList.h");     \
      return GetVisitedDependentColorInternal(                                   \
          *this, [aField, aFrame](const ComputedStyle& aStyle) {                 \

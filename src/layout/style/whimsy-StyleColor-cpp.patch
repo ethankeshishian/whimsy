@@ -7,12 +7,36 @@ diff --git a/layout/style/StyleColor.cpp b/layout/style/StyleColor.cpp
  #include "mozilla/nsZenBoostsBackend.h"
 +#include "mozilla/whimsy/WhimsyDarkContrast.h"
  #include "nsStyleUtil.h"
- 
+
  namespace mozilla {
-@@ -166,13 +167,13 @@
+@@ -111,12 +112,21 @@
+ template <>
+ nscolor StyleColor::CalcColor(const ComputedStyle& aStyle,
+                               const nsIFrame* aFrame) const {
+-  return ResolveColor(aStyle.StyleText()->mColor).ToColor(aFrame);
++  // StyleColor consumers are non-text paints by default. Resolve the
++  // authored value first; StyleAbsoluteColor::ToColor(frame) remains text.
++  const nscolor color = ResolveColor(aStyle.StyleText()->mColor).ToColor(nullptr);
++  if (!aFrame) {
++    return color;
++  }
++  return whimsy::MapDarkStyleColor(
++      color, aFrame,
++      aFrame->IsInSVGTextSubtree() ? whimsy::DarkColorRole::Foreground
++                                 : whimsy::DarkColorRole::Line);
+ }
+
+ template <>
+ nscolor StyleColor::CalcColor(const nsIFrame* aFrame) const {
+-  return ResolveColor(aFrame->StyleText()->mColor).ToColor(aFrame);
++  return CalcColor(*aFrame->Style(), aFrame);
+ }
+
+ StyleAbsoluteColor StyleAbsoluteColor::ToColorSpace(
+@@ -166,13 +176,15 @@
      }
    }
- 
+
 -  return zen::nsZenBoostsBackend::ResolveStyleColor(
 -      NS_RGBA(
 -          nsStyleUtil::FloatToColorComponent(translatedColor.components._0),
@@ -25,8 +49,10 @@ diff --git a/layout/style/StyleColor.cpp b/layout/style/StyleColor.cpp
 +              nsStyleUtil::FloatToColorComponent(translatedColor.components._1),
 +              nsStyleUtil::FloatToColorComponent(translatedColor.components._2),
 +              nsStyleUtil::FloatToColorComponent(translatedColor.alpha));
-+  return whimsy::MapDarkStyleColor(color, aFrame,
-+                                   whimsy::DarkColorRole::Foreground);
++  // Null-frame reads are authored, including paint-time surface detection.
++  return aFrame ? whimsy::MapDarkStyleColor(
++                      color, aFrame, whimsy::DarkColorRole::Foreground)
++                : color;
  }
- 
+
  }  // namespace mozilla
