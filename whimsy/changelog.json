@@ -1,6 +1,16 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1832",
+      "date": "2026-12-08",
+      "title": "Cleaner hovers and darker ink",
+      "fixed": [
+        "Link previews close as soon as you click a link or the page starts to navigate.",
+        "Video controls hide when the pointer leaves the video, including when it passes over Whimsy's speed and Picture-in-Picture buttons on the way out.",
+        "Automatic dark mode lightens dark text and drawings that sites ship as transparent images, so headings and illustrations on sites like heytea.com stay visible."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1825",
       "date": "2026-12-07",
       "title": "Editing and dark pages in every engine",
