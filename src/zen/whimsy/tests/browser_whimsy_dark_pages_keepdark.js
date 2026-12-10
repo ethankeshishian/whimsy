@@ -3,7 +3,7 @@
 
 "use strict";
 
-// Generated dark pages must keep authored dark surfaces and their light ink.
+// Generated dark pages keep dark surfaces and light ink, rescuing collapsed edges.
 // Sample Gecko's drawn pixels, since computed styles stay authored.
 Services.scriptloader.loadSubScript(
   getRootDirectory(gTestPath) + "head_whimsy_dark_pages.js", this
@@ -118,11 +118,19 @@ add_task(async function dark_surfaces_and_light_text_stay_that_way() {
         Assert.less(luminance(dark.page), 0.06, "The white page becomes dark");
         for (const [name, surface] of Object.entries(dark.cases)) {
           const before = original.cases[name];
+          // These near-black backgrounds formerly vanished against the mapped
+          // white page. The contrast rescue deliberately lifts them to muted grey.
+          const rescued = ["banner", "navy", "gradient", "interpolated", "current"].includes(name);
           ok(before.visible && surface.visible, `${name}: samples are in the viewport`);
-          Assert.less(luminance(surface.background), 0.06, `${name}: background stays dark`);
-          Assert.less(luminance(surface.farBackground), 0.06, `${name}: far background stays dark`);
-          Assert.lessOrEqual(luminance(surface.background), luminance(before.background) + 0.002,
-            `${name}: a background can only darken`);
+          Assert.less(luminance(surface.background), rescued ? 0.1 : 0.06, `${name}: background stays dark`);
+          Assert.less(luminance(surface.farBackground), rescued ? 0.1 : 0.06, `${name}: far background stays dark`);
+          if (rescued) {
+            Assert.greaterOrEqual((luminance(surface.background) + 0.05) / (luminance(dark.page) + 0.05),
+              1.8, `${name}: a muted background stays distinct from the dark page`);
+          } else {
+            Assert.lessOrEqual(luminance(surface.background), luminance(before.background) + 0.002,
+              `${name}: a background with sufficient contrast can only darken`);
+          }
           Assert.greater(luminance(surface.text), 0.65, `${name}: text stays light`);
           Assert.greaterOrEqual(luminance(surface.text) + 0.002, luminance(before.text),
             `${name}: a foreground can only lighten`);
@@ -130,8 +138,10 @@ add_task(async function dark_surfaces_and_light_text_stay_that_way() {
           Assert.greaterOrEqual(ratio, 4.5, `${name}: text retains contrast (${ratio.toFixed(2)}:1)`);
         }
         for (const name of ["banner", "menu", "navy", "current"]) {
-          Assert.deepEqual(dark.cases[name].background, original.cases[name].background,
-            `${name}: its authored dark background is preserved`);
+          if (name == "menu") {
+            Assert.deepEqual(dark.cases[name].background, original.cases[name].background,
+              `${name}: its authored dark background already has sufficient contrast`);
+          }
           Assert.deepEqual(dark.cases[name].text, original.cases[name].text,
             `${name}: its authored light text is preserved`);
         }

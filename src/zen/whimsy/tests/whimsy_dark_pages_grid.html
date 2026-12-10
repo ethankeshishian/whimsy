@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Contrasting dark squares and native scrollbars</title>
+<style>
+  html { overflow-y: scroll; color-scheme: normal; }
+  html, body { margin: 0; background: #fff; color: #000; font: 16px system-ui; }
+  body { min-height: 2400px; }
+  #grid { position: absolute; left: 20px; top: 20px; display: grid;
+    grid-template-columns: repeat(5, 40px); grid-auto-rows: 40px; }
+  .cell { background: #fff; }
+  .cell.black { background: #151515; }
+  .cell.zero { background: #000; }
+  .cell.tinted { background: #0d1523; }
+  #menu { position: absolute; left: 20px; top: 240px; width: 184px; height: 72px;
+    background: #303030; border: 8px solid #eee; color: #eee; }
+  #menu .cell { display: inline-block; width: 32px; height: 32px; margin: 20px 8px; }
+  .scroller { position: absolute; left: 250px; top: 20px; width: 220px; height: 160px;
+    overflow: auto; background: #fff; scrollbar-color: auto; }
+  .tall { height: 1200px; }
+  #custom { top: 200px; color: #3579b5; scrollbar-color: currentColor #ebdcbf; }
+  input { position: absolute; top: 380px; }
+  #field { left: 20px; width: 180px; height: 40px; }
+  #check { left: 250px; width: 32px; height: 32px; }
+</style>
+<!-- Sibling cells: each dark square sits on a light authored grid surface. -->
+<div id="grid">
+  <div class="cell"></div><div class="cell black"></div><div class="cell tinted"></div><div class="cell black"></div><div class="cell"></div>
+  <div class="cell black"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell black"></div>
+  <div class="cell"></div><div class="cell"></div><div class="cell zero"></div><div class="cell"></div><div class="cell"></div>
+  <div class="cell black"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell black"></div>
+  <div class="cell"></div><div class="cell black"></div><div class="cell"></div><div class="cell black"></div><div class="cell"></div>
+</div>
+<div id="menu"><div class="cell black" id="dark-on-dark"></div><div class="cell zero" id="zero-on-dark"></div></div>
+<div id="auto" class="scroller"><div class="tall"></div></div>
+<div id="custom" class="scroller"><div class="tall"></div></div>
+<input id="field" aria-label="Native text field">
+<input id="check" type="checkbox" aria-label="Native checkbox">
