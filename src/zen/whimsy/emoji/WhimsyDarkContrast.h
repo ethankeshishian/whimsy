@@ -17,12 +17,17 @@ enum class DarkColorRole { Background, Foreground, Line, Image };
 
 // Use the existing hue/luminance transform, then select the darker candidate
 // for backgrounds or the lighter candidate for foregrounds on inverted pages.
+// A kept opaque background that loses contrast against an adapted light ancestor
+// instead becomes a muted lighter tone; authored-dark ancestors are unchanged.
 // Non-text paints (Line) only keep the lighter candidate on an authored-dark
 // surface; on light surfaces they retain the bidirectional mapping.
 // Text is always Foreground. Alpha is unchanged.
 // Null frames, non-inverted pages, and image documents keep their old mapping.
 nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
                          DarkColorRole aRole);
+
+// The document's adaptive generation flag, independent of authored Zen Boosts.
+bool IsAdaptiveDark(const nsIFrame* aFrame);
 
 // Same authored-surface walk as CSS contrast, including root/body canvas
 // propagation. True only when the light surface actually maps to dark.

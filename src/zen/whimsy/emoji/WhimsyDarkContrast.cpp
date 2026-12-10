@@ -34,6 +34,12 @@ constexpr float kAuthoredDarkLuminance = 0.2f;
 constexpr uint8_t kSurfaceAlpha = 128;
 constexpr uint32_t kMaxSurfaceAncestors = 32;
 
+// Preserve already-dark surfaces unless keeping one erases an authored edge
+// against a light surface that became dark (for example, crossword squares).
+constexpr float kCollapsedBackgroundContrast = 1.3f;
+constexpr float kMutedBackgroundContrast = 2.25f;
+constexpr float kMaxMutedBackgroundLuminance = 0.3f;
+
 // sRGB level (0..255) -> linear light, increasing.
 const std::array<float, 256>& LinearTable() {
   static const std::array<float, 256> kTable = [] {
@@ -103,10 +109,11 @@ nscolor AuthoredCanvas(const dom::Document* aDoc,
 }
 
 nscolor AuthoredSurface(const nsIFrame* aFrame,
-                        const nsIFrame** aSurfaceFrame = nullptr) {
+                        const nsIFrame** aSurfaceFrame = nullptr,
+                        bool aIncludeSelf = true) {
   const dom::Document* doc = aFrame->PresContext()->Document();
-  const nsIFrame* frame = aFrame;
-  if (frame->IsSVGFrame() || frame->IsInSVGTextSubtree()) {
+  const nsIFrame* frame = aIncludeSelf ? aFrame : aFrame->GetParent();
+  if (frame && (frame->IsSVGFrame() || frame->IsInSVGTextSubtree())) {
     // Shapes paint on the surrounding HTML surface, starting at the outer SVG.
     // A shape's fill is never itself a background for this decision.
     for (uint32_t i = 0;
@@ -131,7 +138,46 @@ nscolor AuthoredSurface(const nsIFrame* aFrame,
   return AuthoredCanvas(doc, aSurfaceFrame);
 }
 
+float Contrast(float a, float b) {
+  return (std::max(a, b) + 0.05f) / (std::min(a, b) + 0.05f);
+}
+
+nscolor MutedBackground(nscolor aColor, float aSurfaceLight) {
+  const float target = std::min(
+      kMaxMutedBackgroundLuminance,
+      (aSurfaceLight + 0.05f) * kMutedBackgroundContrast - 0.05f);
+  const int r = NS_GET_R(aColor), g = NS_GET_G(aColor), b = NS_GET_B(aColor);
+  // Equal sRGB offsets preserve hue and channel spread (chroma), subject to
+  // gamut clipping, and give pure black a neutral lift. Find the offset with
+  // the existing luminance table: at most eight steps, without allocation.
+  const auto lightAt = [&](int aOffset) {
+    return Luminance(std::min(255, r + aOffset),
+                     std::min(255, g + aOffset),
+                     std::min(255, b + aOffset));
+  };
+  int low = 0, high = 255;
+  while (low < high) {
+    const int mid = (low + high) / 2;
+    if (lightAt(mid) < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  if (low > 0 && target - lightAt(low - 1) < lightAt(low) - target) {
+    --low;
+  }
+  return NS_RGBA(std::min(255, r + low), std::min(255, g + low),
+                 std::min(255, b + low), NS_GET_A(aColor));
+}
+
 }  // namespace
+
+bool IsAdaptiveDark(const nsIFrame* aFrame) {
+  const auto* bc =
+      aFrame ? aFrame->PresContext()->Document()->GetBrowsingContext() : nullptr;
+  return bc && bc->GetIsWhimsyAdaptiveDark();
+}
 
 bool IsOnAdaptedLightSurface(const nsIFrame* aFrame) {
   if (!aFrame) {
@@ -173,6 +219,30 @@ nscolor MapDarkStyleColor(nscolor aColor, const nsIFrame* aFrame,
   const bool keepOriginal = aRole == DarkColorRole::Background
                                 ? originalLight <= mappedLight
                                 : originalLight >= mappedLight;
+  // Translucent backgrounds (notably modal scrims) must still dim what is
+  // behind them. Rescue opaque surfaces, without turning overlays into haze.
+  if (aRole == DarkColorRole::Background && keepOriginal &&
+      NS_GET_A(aColor) == 255) {
+    const nsIFrame* surfaceFrame = nullptr;
+    // A background paints on its parent surface, unlike a line on its own box.
+    const nscolor surface = AuthoredSurface(aFrame, &surfaceFrame, false);
+    const float surfaceLight =
+        Luminance(NS_GET_R(surface), NS_GET_G(surface), NS_GET_B(surface));
+    if (!IsDarkSurface(surface) && originalLight < surfaceLight) {
+      // A light authored surface takes the ordinary mapping, so no recursive
+      // MapDarkStyleColor call (or second ancestor walk) is needed here.
+      const nscolor mappedSurface = zen::nsZenBoostsBackend::ResolveStyleColor(
+          surface, surfaceFrame ? surfaceFrame : aFrame);
+      const float mappedSurfaceLight = Luminance(
+          NS_GET_R(mappedSurface), NS_GET_G(mappedSurface),
+          NS_GET_B(mappedSurface));
+      if (IsDarkSurface(mappedSurface) &&
+          Contrast(originalLight, mappedSurfaceLight) <
+              kCollapsedBackgroundContrast) {
+        return MutedBackground(aColor, mappedSurfaceLight);
+      }
+    }
+  }
   // Choose the entire colour, preserving the existing hue and alpha handling.
   return keepOriginal ? aColor : mapped;
 }

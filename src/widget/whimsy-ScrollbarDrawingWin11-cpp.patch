@@ -1,0 +1,33 @@
+diff --git a/widget/ScrollbarDrawingWin11.cpp b/widget/ScrollbarDrawingWin11.cpp
+--- a/widget/ScrollbarDrawingWin11.cpp
++++ b/widget/ScrollbarDrawingWin11.cpp
+@@ -8,6 +8,7 @@
+ #include "mozilla/Maybe.h"
+ #include "mozilla/StaticPrefs_widget.h"
+ #include "mozilla/gfx/Helpers.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include "nsLayoutUtils.h"
+ #include "nsNativeTheme.h"
+ 
+@@ -77,8 +78,10 @@
+   }
+   const nsStyleUI* ui = aStyle.StyleUI();
+   if (ui->mScrollbarColor.IsColors()) {
++    // Whimsy: keep explicit scrollbar-color when generating a dark page.
++    const nsIFrame* colorFrame = whimsy::IsAdaptiveDark(aFrame) ? nullptr : aFrame;
+     return sRGBColor::FromABGR(
+-        ui->mScrollbarColor.AsColors().track.CalcColor(aStyle, aFrame));
++        ui->mScrollbarColor.AsColors().track.CalcColor(aStyle, colorFrame));
+   }
+   return aColors.IsDark() ? sRGBColor::FromU8(23, 23, 23, 255)
+                           : sRGBColor::FromU8(240, 240, 240, 255);
+@@ -94,7 +97,8 @@
+   const nscolor baseColor = [&] {
+     const nsStyleUI* ui = aStyle.StyleUI();
+     if (ui->mScrollbarColor.IsColors()) {
+-      return ui->mScrollbarColor.AsColors().thumb.CalcColor(aStyle, aFrame);
++      const nsIFrame* colorFrame = whimsy::IsAdaptiveDark(aFrame) ? nullptr : aFrame;
++      return ui->mScrollbarColor.AsColors().thumb.CalcColor(aStyle, colorFrame);
+     }
+     return aColors.IsDark() ? NS_RGBA(149, 149, 149, 255)
+                             : NS_RGBA(133, 133, 133, 255);
