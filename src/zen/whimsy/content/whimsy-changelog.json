@@ -1,6 +1,15 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1833",
+      "date": "2026-12-10",
+      "title": "Clearer grids in dark mode",
+      "fixed": [
+        "Automatic dark mode keeps dark squares and cells distinct from the darkened page, so crossword grids and similar layouts on sites like crosswithfriends.com keep their shape.",
+        "Scrollbars and form controls on pages darkened by automatic dark mode are dark too, including scroll areas inside the page, while scrollbars a site colours itself keep their colours."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1832",
       "date": "2026-12-08",
       "title": "Cleaner hovers and darker ink",
