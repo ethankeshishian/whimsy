@@ -1,0 +1,60 @@
+diff --git a/dom/media/webrtc/MediaTrackConstraints.h b/dom/media/webrtc/MediaTrackConstraints.h
+--- a/dom/media/webrtc/MediaTrackConstraints.h
++++ b/dom/media/webrtc/MediaTrackConstraints.h
+@@ -12,6 +12,7 @@
+ 
+ #include "ipc/IPCMessageUtilsSpecializations.h"
+ #include "mozilla/dom/MediaStreamTrackBinding.h"
++#include "mozilla/gfx/Point.h"
+ 
+ namespace mozilla {
+ 
+@@ -204,7 +205,7 @@
+ 
+   // All new constraints should be added here whether they use flattening or not
+   LongRange mWidth, mHeight;
+-  DoubleRange mFrameRate;
++  DoubleRange mAspectRatio, mFrameRate;
+   StringRange mFacingMode;
+   StringRange mResizeMode;
+   StringRange mMediaSource;
+@@ -224,6 +225,7 @@
+                           bool advanced)
+       : mWidth("width"_ns, aOther.mWidth, advanced),
+         mHeight("height"_ns, aOther.mHeight, advanced),
++        mAspectRatio("aspectRatio"_ns, aOther.mAspectRatio, advanced),
+         mFrameRate("frameRate"_ns, aOther.mFrameRate, advanced),
+         mFacingMode("facingMode"_ns, aOther.mFacingMode, advanced),
+         mResizeMode("resizeMode"_ns, aOther.mResizeMode, advanced),
+@@ -247,6 +249,7 @@
+ 
+   bool operator==(const NormalizedConstraintSet& aOther) const noexcept {
+     return mWidth == aOther.mWidth && mHeight == aOther.mHeight &&
++           mAspectRatio == aOther.mAspectRatio &&
+            mFrameRate == aOther.mFrameRate &&
+            mFacingMode == aOther.mFacingMode &&
+            mResizeMode == aOther.mResizeMode &&
+@@ -373,6 +376,23 @@
+ 
+   static void LogConstraints(const NormalizedConstraintSet& aConstraints);
+ 
++  // Camera-only helpers. Screen capture keeps its existing sizing policy.
++  static bool HasAspectRatio(const NormalizedConstraintSet& aConstraints);
++  static bool HasAspectRatio(const NormalizedConstraints& aConstraints);
++  static double VideoAspectRatio(int32_t aWidth, int32_t aHeight);
++  static Maybe<gfx::IntSize> ChooseVideoSize(
++      const NormalizedConstraintSet& aConstraints,
++      const gfx::IntSize& aNativeSize, const gfx::IntSize& aDefaultSize,
++      bool aCanCropAndScale);
++  static uint32_t VideoSizeFitnessDistance(
++      const gfx::IntSize& aSize, const NormalizedConstraintSet& aConstraints);
++  // Intersect required video constraints, retaining the basic ideals.
++  static bool IntersectVideoConstraints(NormalizedConstraintSet& aConstraints,
++                                        const NormalizedConstraintSet& aSet);
++  static Maybe<dom::VideoResizeModeEnum> GetCameraResizeMode(
++      const NormalizedConstraintSet& aConstraints,
++      const MediaEnginePrefs& aPrefs);
++
+   static Maybe<dom::VideoResizeModeEnum> GetResizeMode(
+       const NormalizedConstraintSet& aConstraints,
+       const MediaEnginePrefs& aPrefs);

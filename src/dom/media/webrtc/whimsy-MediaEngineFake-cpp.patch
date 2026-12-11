@@ -1,0 +1,222 @@
+diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngineFake.cpp
+--- a/dom/media/webrtc/MediaEngineFake.cpp
++++ b/dom/media/webrtc/MediaEngineFake.cpp
+@@ -131,6 +131,7 @@
+   PrincipalHandle mPrincipalHandle = PRINCIPAL_HANDLE_NONE;
+ 
+   MediaEnginePrefs mOpts;
++  bool mAspectRatioConfigured = false;
+ 
+   // Main thread only.
+   const RefPtr<media::Refcountable<dom::MediaTrackSettings>> mSettings;
+@@ -159,6 +160,52 @@
+   return u"Fake Video Group"_ns;
+ }
+ 
++// The fake source synthesizes frames at arbitrary sizes. Use the same joint
++// camera constraint solver, but keep its single default native mode for "none".
++static Maybe<gfx::IntSize> ChooseFakeAspectRatioSize(
++    const NormalizedConstraints& aConstraints, const MediaEnginePrefs& aPrefs,
++    NormalizedConstraintSet* aOutConstraints = nullptr) {
++  using H = MediaConstraintsHelper;
++  NormalizedConstraintSet combined = aConstraints;
++  const gfx::IntSize defaults(
++      aPrefs.mWidth ? aPrefs.mWidth : VIDEO_WIDTH_DEFAULT,
++      aPrefs.mHeight ? aPrefs.mHeight : VIDEO_HEIGHT_DEFAULT);
++  const auto choose = [&](const NormalizedConstraintSet& c) {
++    const bool crop =
++        H::GetCameraResizeMode(c, aPrefs).valueOr(VideoResizeModeEnum::None) ==
++        VideoResizeModeEnum::Crop_and_scale;
++    const nsString mode = NS_ConvertASCIItoUTF16(
++        GetEnumString(crop ? VideoResizeModeEnum::Crop_and_scale
++                           : VideoResizeModeEnum::None));
++    if (H::FitnessDistance(Some(mode), c.mResizeMode) == UINT32_MAX ||
++        (crop ? H::FeasibilityDistance(double(aPrefs.mFPS), c.mFrameRate)
++              : H::FitnessDistance(double(aPrefs.mFPS), c.mFrameRate)) ==
++            UINT32_MAX) {
++      return Maybe<gfx::IntSize>();
++    }
++    return H::ChooseVideoSize(
++        c, crop ? gfx::IntSize(VIDEO_WIDTH_MAX, VIDEO_HEIGHT_MAX) : defaults,
++        defaults, crop);
++  };
++  auto size = choose(combined);
++  if (!size) {
++    return size;
++  }
++  for (const auto& set : aConstraints.mAdvanced) {
++    auto next = combined;
++    if (H::IntersectVideoConstraints(next, set)) {
++      if (auto nextSize = choose(next)) {
++        combined = next;
++        size = nextSize;
++      }
++    }
++  }
++  if (aOutConstraints) {
++    *aOutConstraints = combined;
++  }
++  return size;
++}
++
+ uint32_t MediaEngineFakeVideoSource::GetBestFitnessDistance(
+     const nsTArray<const NormalizedConstraintSet*>& aConstraintSets,
+     const MediaEnginePrefs& aPrefs) const {
+@@ -167,6 +214,30 @@
+   uint64_t distance = 0;
+ 
+ #ifdef MOZ_WEBRTC
++  if (std::any_of(aConstraintSets.begin(), aConstraintSets.end(),
++                  [](const auto* c) {
++                    return MediaConstraintsHelper::HasAspectRatio(*c);
++                  })) {
++    NormalizedConstraints combined;
++    static_cast<NormalizedConstraintSet&>(combined) = *aConstraintSets[0];
++    for (size_t i = 1; i < aConstraintSets.Length(); ++i) {
++      if (!MediaConstraintsHelper::IntersectVideoConstraints(
++              combined, *aConstraintSets[i])) {
++        return UINT32_MAX;
++      }
++    }
++    const auto size = ChooseFakeAspectRatioSize(combined, aPrefs);
++    if (!size) {
++      return UINT32_MAX;
++    }
++    const Maybe<nsString> facingMode;
++    const uint64_t distance =
++        uint64_t(
++            MediaConstraintsHelper::VideoSizeFitnessDistance(*size, combined)) +
++        MediaConstraintsHelper::FitnessDistance(facingMode,
++                                                combined.mFacingMode);
++    return uint32_t(std::min(distance, uint64_t(UINT32_MAX)));
++  }
+   // distance is read from first entry only
+   if (aConstraintSets.Length() >= 1) {
+     const auto* cs = aConstraintSets.ElementAt(0);
+@@ -197,6 +268,8 @@
+     MediaTrackSettings& aOutSettings) const {
+   MOZ_ASSERT(NS_IsMainThread());
+   aOutSettings = *mSettings;
++  aOutSettings.mAspectRatio.Construct(MediaConstraintsHelper::VideoAspectRatio(
++      aOutSettings.mWidth.Value(), aOutSettings.mHeight.Value()));
+ }
+ 
+ void MediaEngineFakeVideoSource::GetCapabilities(
+@@ -227,6 +300,13 @@
+   heightRange.mMin.Construct(1);
+   aOutCapabilities.mHeight.Construct(heightRange);
+ 
++  dom::DoubleRange ratioRange;
++  ratioRange.mMin.Construct(
++      MediaConstraintsHelper::VideoAspectRatio(2, VIDEO_HEIGHT_MAX));
++  ratioRange.mMax.Construct(
++      MediaConstraintsHelper::VideoAspectRatio(VIDEO_WIDTH_MAX, 2));
++  aOutCapabilities.mAspectRatio.Construct(ratioRange);
++
+   dom::DoubleRange frameRateRange;
+   frameRateRange.mMax.Construct(double(MediaEnginePrefs::DEFAULT_VIDEO_FPS));
+   frameRateRange.mMin.Construct(0);
+@@ -248,16 +328,38 @@
+   mOpts.mWidth = aPrefs.mWidth ? aPrefs.mWidth : VIDEO_WIDTH_DEFAULT;
+   mOpts.mHeight = aPrefs.mHeight ? aPrefs.mHeight : VIDEO_HEIGHT_DEFAULT;
+ 
+-  const auto resizeMode = MediaConstraintsHelper::GetResizeMode(c, mOpts);
+-  const auto resizeModeString = resizeMode.map(
+-      [](auto aRM) { return NS_ConvertASCIItoUTF16(dom::GetEnumString(aRM)); });
+-  if (resizeMode.valueOr(VideoResizeModeEnum::None) ==
+-      VideoResizeModeEnum::Crop_and_scale) {
++  const NormalizedConstraints normalized(aConstraints);
++  mAspectRatioConfigured = MediaConstraintsHelper::HasAspectRatio(normalized);
++  auto resizeMode = mAspectRatioConfigured
++                        ? MediaConstraintsHelper::GetCameraResizeMode(c, mOpts)
++                        : MediaConstraintsHelper::GetResizeMode(c, mOpts);
++  if (!mAspectRatioConfigured &&
++      resizeMode.valueOr(VideoResizeModeEnum::None) ==
++          VideoResizeModeEnum::Crop_and_scale) {
+     mOpts.mWidth = c.mWidth.Get(mOpts.mWidth);
+     mOpts.mHeight = c.mHeight.Get(mOpts.mHeight);
+     mOpts.mFPS = std::min(mOpts.mFPS, SaturatingCast<int32_t>(c.mFrameRate.Get(
+                                           AssertedCast<double>(mOpts.mFPS))));
+   }
++
++  if (mAspectRatioConfigured) {
++    NormalizedConstraintSet effective;
++    const auto size = ChooseFakeAspectRatioSize(normalized, aPrefs, &effective);
++    if (!size) {
++      if (aOutBadConstraint) {
++        *aOutBadConstraint = "aspectRatio";
++      }
++      return NS_ERROR_FAILURE;
++    }
++    mOpts.mWidth = size->width;
++    mOpts.mHeight = size->height;
++    resizeMode = MediaConstraintsHelper::GetCameraResizeMode(effective, aPrefs);
++    mOpts.mFPS = std::min(
++        aPrefs.mFPS,
++        SaturatingCast<int32_t>(effective.mFrameRate.Get(double(aPrefs.mFPS))));
++  }
++  const auto resizeModeString = resizeMode.map(
++      [](auto aRM) { return NS_ConvertASCIItoUTF16(dom::GetEnumString(aRM)); });
+ 
+   mOpts.mWidth = std::clamp(mOpts.mWidth, 1, VIDEO_WIDTH_MAX);
+   mOpts.mHeight = std::clamp(mOpts.mHeight, 1, VIDEO_HEIGHT_MAX);
+@@ -352,6 +454,59 @@
+ nsresult MediaEngineFakeVideoSource::Reconfigure(
+     const MediaTrackConstraints& aConstraints, const MediaEnginePrefs& aPrefs,
+     const char** aOutBadConstraint) {
++  AssertIsOnOwningThread();
++  const NormalizedConstraints c(aConstraints);
++  if (!mAspectRatioConfigured && !MediaConstraintsHelper::HasAspectRatio(c)) {
++    return NS_OK;
++  }
++  NormalizedConstraintSet effective;
++  const auto size = ChooseFakeAspectRatioSize(c, aPrefs, &effective);
++  if (!size) {
++    if (aOutBadConstraint) {
++      *aOutBadConstraint = "aspectRatio";
++    }
++    return NS_ERROR_INVALID_ARG;
++  }
++  const auto previousOpts = mOpts;
++  const bool restart = mState == kStarted;
++  if (restart) {
++    nsresult rv = Stop();
++    if (NS_FAILED(rv)) {
++      return rv;
++    }
++  }
++  // Disconnect queued old-size images before restarting the generator.
++  mGeneratedImageListener.Disconnect();
++  mOpts.mWidth = size->width;
++  mOpts.mHeight = size->height;
++  mOpts.mFPS =
++      std::clamp(SaturatingCast<int32_t>(c.mFrameRate.Get(double(aPrefs.mFPS))),
++                 1, MediaEnginePrefs::DEFAULT_VIDEO_FPS);
++  mGeneratedImageListener = mCapturer->GeneratedImageEvent().Connect(
++      GetCurrentSerialEventTarget(), this,
++      &MediaEngineFakeVideoSource::OnGeneratedImage);
++  if (restart) {
++    nsresult rv = Start();
++    if (NS_FAILED(rv)) {
++      mOpts = previousOpts;
++      (void)Start();
++      return rv;
++    }
++  }
++  mAspectRatioConfigured = MediaConstraintsHelper::HasAspectRatio(c);
++  const auto mode =
++      MediaConstraintsHelper::GetCameraResizeMode(effective, aPrefs);
++  NS_DispatchToMainThread(NS_NewRunnableFunction(
++      __func__, [settings = mSettings, size = *size, fps = mOpts.mFPS, mode]() {
++        settings->mWidth.Value() = size.width;
++        settings->mHeight.Value() = size.height;
++        settings->mFrameRate.Value() = fps;
++        settings->mResizeMode.Reset();
++        mode.apply([&](auto m) {
++          settings->mResizeMode.Construct(
++              NS_ConvertASCIItoUTF16(GetEnumString(m)));
++        });
++      }));
+   return NS_OK;
+ }
+ 

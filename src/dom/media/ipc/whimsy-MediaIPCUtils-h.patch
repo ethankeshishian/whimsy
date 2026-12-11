@@ -1,0 +1,22 @@
+diff --git a/dom/media/ipc/MediaIPCUtils.h b/dom/media/ipc/MediaIPCUtils.h
+--- a/dom/media/ipc/MediaIPCUtils.h
++++ b/dom/media/ipc/MediaIPCUtils.h
+@@ -493,13 +493,11 @@
+     mozilla::NormalizedConstraintSet::ConstraintRange<bool>);
+ DEFINE_IPC_SERIALIZER_WITH_FIELDS(mozilla::NormalizedConstraintSet::StringRange,
+                                   mExact, mIdeal);
+-DEFINE_IPC_SERIALIZER_WITH_FIELDS(mozilla::NormalizedConstraintSet, mWidth,
+-                                  mHeight, mFrameRate, mFacingMode, mResizeMode,
+-                                  mMediaSource, mBrowserWindow, mDeviceId,
+-                                  mGroupId, mViewportOffsetX, mViewportOffsetY,
+-                                  mViewportWidth, mViewportHeight,
+-                                  mEchoCancellation, mNoiseSuppression,
+-                                  mAutoGainControl, mChannelCount);
++DEFINE_IPC_SERIALIZER_WITH_FIELDS(
++    mozilla::NormalizedConstraintSet, mWidth, mHeight, mAspectRatio, mFrameRate,
++    mFacingMode, mResizeMode, mMediaSource, mBrowserWindow, mDeviceId, mGroupId,
++    mViewportOffsetX, mViewportOffsetY, mViewportWidth, mViewportHeight,
++    mEchoCancellation, mNoiseSuppression, mAutoGainControl, mChannelCount);
+ DEFINE_IPC_SERIALIZER_WITH_SUPER_CLASS_AND_FIELDS(
+     mozilla::NormalizedConstraints, mozilla::NormalizedConstraintSet,
+     mAdvanced);

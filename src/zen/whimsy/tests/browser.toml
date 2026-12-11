@@ -62,6 +62,17 @@ support-files = ["cookie_banner.html", "cookie_banner_none.html", "cookie_banner
 ["browser_whimsy_background_mute.js"]
 support-files = ["whimsy_media.html", "whimsy_audio.ogg"]
 
+["browser_whimsy_camera_aspect.js"]
+prefs = [
+  "media.navigator.streams.fake=true",
+  "media.navigator.permission.disabled=true",
+  "media.getusermedia.window.focus_source.enabled=false",
+  "media.navigator.video.resize_mode.enabled=true",
+  "media.navigator.video.default_resize_mode=1",
+  "media.navigator.video.default_width=640",
+  "media.navigator.video.default_height=480",
+]
+
 ["browser_whimsy_capture.js"]
 
 # W32 Chromium W2 (gate 11): browses, posts a form, and hits certificate and

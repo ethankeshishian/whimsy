@@ -1,0 +1,12 @@
+diff --git a/dom/webidl/MediaTrackSupportedConstraints.webidl b/dom/webidl/MediaTrackSupportedConstraints.webidl
+--- a/dom/webidl/MediaTrackSupportedConstraints.webidl
++++ b/dom/webidl/MediaTrackSupportedConstraints.webidl
+@@ -9,7 +9,7 @@
+ dictionary MediaTrackSupportedConstraints {
+     boolean width = true;
+     boolean height = true;
+-    boolean aspectRatio;        // to be supported
++    boolean aspectRatio = true;
+     boolean frameRate = true;
+     boolean facingMode = true;
+     boolean resizeMode;         // to be enabled by default

@@ -1,0 +1,31 @@
+diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
+--- a/dom/media/webrtc/MediaEngineRemoteVideoSource.h
++++ b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
+@@ -53,6 +53,7 @@
+ 
+     const webrtc::CaptureCapability mCapability;
+     uint32_t mDistance;
++    NormalizedConstraints mConstraints;
+   };
+ 
+   class CapabilityComparator {
+@@ -63,7 +64,7 @@
+     }
+   };
+ 
+-  bool ChooseCapability(const NormalizedConstraints& aConstraints,
++  bool ChooseCapability(NormalizedConstraints& aConstraints,
+                         const MediaEnginePrefs& aPrefs,
+                         webrtc::CaptureCapability& aCapability,
+                         const DistanceCalculation aCalculate,
+@@ -232,6 +233,10 @@
+   // The constraints we're currently operating under, for calculating incoming
+   // video resolution.
+   Maybe<NormalizedConstraints> mConstraints MOZ_GUARDED_BY(mMutex);
++  // The integer-size search is needed only when constraints or input size
++  // change, never on every camera frame. Both fields use primary orientation.
++  Maybe<gfx::IntSize> mCachedDesiredSize MOZ_GUARDED_BY(mMutex);
++  gfx::IntSize mCachedInputSize MOZ_GUARDED_BY(mMutex);
+ 
+   // Owning thread only.
+   UniquePtr<MediaEnginePrefs> mPrefs;

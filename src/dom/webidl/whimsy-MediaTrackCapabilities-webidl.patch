@@ -1,0 +1,12 @@
+diff --git a/dom/webidl/MediaTrackCapabilities.webidl b/dom/webidl/MediaTrackCapabilities.webidl
+--- a/dom/webidl/MediaTrackCapabilities.webidl
++++ b/dom/webidl/MediaTrackCapabilities.webidl
+@@ -21,7 +21,7 @@
+ dictionary MediaTrackCapabilities {
+   ULongRange width;
+   ULongRange height;
+-  // DoubleRange aspectRatio;
++  DoubleRange aspectRatio;
+   DoubleRange frameRate;
+   sequence<DOMString> facingMode;
+   sequence<DOMString> resizeMode;

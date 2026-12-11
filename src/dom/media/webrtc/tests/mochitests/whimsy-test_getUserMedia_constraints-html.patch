@@ -1,0 +1,18 @@
+diff --git a/dom/media/webrtc/tests/mochitests/test_getUserMedia_constraints.html b/dom/media/webrtc/tests/mochitests/test_getUserMedia_constraints.html
+--- a/dom/media/webrtc/tests/mochitests/test_getUserMedia_constraints.html
++++ b/dom/media/webrtc/tests/mochitests/test_getUserMedia_constraints.html
+@@ -73,12 +73,12 @@
+ ];
+ 
+ var mustSupport = [
+-  'width', 'height', 'frameRate', 'facingMode', 'deviceId', 'groupId',
++  'width', 'height', 'aspectRatio', 'frameRate', 'facingMode', 'deviceId', 'groupId',
+   'echoCancellation', 'noiseSuppression', 'autoGainControl', 'channelCount',
+   'resizeMode',
+ 
+   // Yet to add:
+-  //  'aspectRatio', 'volume', 'sampleRate', 'sampleSize', 'latency'
++  //  'volume', 'sampleRate', 'sampleSize', 'latency'
+ 
+   // http://fluffy.github.io/w3c-screen-share/#screen-based-video-constraints
+   // OBE by http://w3c.github.io/mediacapture-screen-share

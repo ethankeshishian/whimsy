@@ -1,0 +1,269 @@
+diff --git a/dom/media/webrtc/MediaTrackConstraints.cpp b/dom/media/webrtc/MediaTrackConstraints.cpp
+--- a/dom/media/webrtc/MediaTrackConstraints.cpp
++++ b/dom/media/webrtc/MediaTrackConstraints.cpp
+@@ -5,6 +5,7 @@
+ #include "MediaTrackConstraints.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <iterator>
+ #include <limits>
+ 
+@@ -24,6 +25,25 @@
+ 
+ using dom::CallerType;
+ using dom::VideoResizeModeEnum;
++
++namespace {
++// mediacapture-main defines aspect ratios at ten decimal places. Round both
++// settings and constraints, so e.g. exact: 16/9 accepts 1280/720.
++double RoundVideoRatio(double aValue) {
++  return std::abs(aValue) < 1e10 ? std::round(aValue * 1e10) / 1e10 : aValue;
++}
++
++template <typename Range>
++double VideoNumericFitness(double aValue, const Range& aRange) {
++  if (!aRange.mIdeal) {
++    return 0;
++  }
++  const double ideal = *aRange.mIdeal;
++  return aValue == ideal ? 0
++                         : std::abs(aValue - ideal) /
++                               std::max(std::abs(aValue), std::abs(ideal));
++}
++}  // namespace
+ 
+ template <class ValueType>
+ template <class ConstrainRange>
+@@ -139,6 +159,13 @@
+   } else {
+     SetFrom(other.GetAsConstrainDoubleRange());
+   }
++  if (aName.EqualsLiteral("aspectRatio")) {
++    mMin = RoundVideoRatio(mMin);
++    mMax = RoundVideoRatio(mMax);
++    if (mIdeal) {
++      *mIdeal = RoundVideoRatio(*mIdeal);
++    }
++  }
+ }
+ 
+ NormalizedConstraintSet::BooleanRange::BooleanRange(
+@@ -291,6 +318,8 @@
+ 
+ FlattenedConstraints::FlattenedConstraints(const NormalizedConstraints& aOther)
+     : NormalizedConstraintSet(aOther) {
++  // Camera aspectRatio is interdependent with width/height. Its advanced
++  // sets are handled by the joint camera solver, not orthogonal flattening.
+   for (const auto& set : aOther.mAdvanced) {
+     // Must only apply compatible i.e. inherently non-overconstraining sets
+     // This rule is pretty much why this code is centralized here.
+@@ -472,6 +501,13 @@
+     fresh.mHeight = c.mHeight;
+     if (!SomeSettingsFit(fresh, aPrefs, aDevices)) {
+       return "height";
++    }
++  }
++  {
++    NormalizedConstraints fresh;
++    fresh.mAspectRatio = c.mAspectRatio;
++    if (!SomeSettingsFit(fresh, aPrefs, aDevices)) {
++      return "aspectRatio";
+     }
+   }
+   {
+@@ -560,6 +596,7 @@
+   LOG("{}", [&]() {
+     LogConstraintRange(c.mWidth);
+     LogConstraintRange(c.mHeight);
++    LogConstraintRange(c.mAspectRatio);
+     LogConstraintRange(c.mFrameRate);
+     LogConstraintStringRange(c.mMediaSource);
+     LogConstraintStringRange(c.mFacingMode);
+@@ -575,6 +612,186 @@
+ }
+ 
+ /* static */
++bool MediaConstraintsHelper::HasAspectRatio(
++    const NormalizedConstraintSet& aConstraints) {
++  const auto& r = aConstraints.mAspectRatio;
++  return r.mIdeal || std::isfinite(r.mMin) || std::isfinite(r.mMax);
++}
++
++/* static */
++bool MediaConstraintsHelper::HasAspectRatio(
++    const NormalizedConstraints& aConstraints) {
++  return HasAspectRatio(
++             static_cast<const NormalizedConstraintSet&>(aConstraints)) ||
++         std::any_of(aConstraints.mAdvanced.begin(),
++                     aConstraints.mAdvanced.end(),
++                     [](const auto& aSet) { return HasAspectRatio(aSet); });
++}
++
++/* static */
++double MediaConstraintsHelper::VideoAspectRatio(int32_t aWidth,
++                                                int32_t aHeight) {
++  return RoundVideoRatio(double(aWidth) / aHeight);
++}
++
++/* static */
++uint32_t MediaConstraintsHelper::VideoSizeFitnessDistance(
++    const gfx::IntSize& aSize, const NormalizedConstraintSet& aConstraints) {
++  auto ratio = aConstraints.mAspectRatio;
++  if (ratio.mIdeal) {
++    *ratio.mIdeal = RoundVideoRatio(*ratio.mIdeal);
++  }
++  return uint32_t(1000 *
++                  (VideoNumericFitness(aSize.width, aConstraints.mWidth) +
++                   VideoNumericFitness(aSize.height, aConstraints.mHeight) +
++                   VideoNumericFitness(
++                       VideoAspectRatio(aSize.width, aSize.height), ratio)));
++}
++
++/* static */
++Maybe<VideoResizeModeEnum> MediaConstraintsHelper::GetCameraResizeMode(
++    const NormalizedConstraintSet& aConstraints,
++    const MediaEnginePrefs& aPrefs) {
++  if (aPrefs.mResizeModeEnabled || !HasAspectRatio(aConstraints)) {
++    return GetResizeMode(aConstraints, aPrefs);
++  }
++  // aspectRatio is supported independently of the experimental resizeMode
++  // switch. Allow cropping by default, but still honor an explicit "none".
++  auto prefs = aPrefs;
++  prefs.mResizeModeEnabled = true;
++  prefs.mResizeMode = VideoResizeModeEnum::Crop_and_scale;
++  return GetResizeMode(aConstraints, prefs);
++}
++
++/* static */
++bool MediaConstraintsHelper::IntersectVideoConstraints(
++    NormalizedConstraintSet& aConstraints,
++    const NormalizedConstraintSet& aSet) {
++  auto c = aConstraints;
++  const auto intersect = [](auto& aRange, const auto& aOther) {
++    if (!aRange.Intersects(aOther)) {
++      return false;
++    }
++    aRange.Intersect(aOther);
++    return true;
++  };
++  if (!intersect(c.mWidth, aSet.mWidth) ||
++      !intersect(c.mHeight, aSet.mHeight) ||
++      !intersect(c.mAspectRatio, aSet.mAspectRatio) ||
++      !intersect(c.mFrameRate, aSet.mFrameRate) ||
++      !intersect(c.mFacingMode, aSet.mFacingMode) ||
++      !intersect(c.mResizeMode, aSet.mResizeMode)) {
++    return false;
++  }
++  aConstraints = c;
++  return true;
++}
++
++/* static */
++Maybe<gfx::IntSize> MediaConstraintsHelper::ChooseVideoSize(
++    const NormalizedConstraintSet& aConstraints,
++    const gfx::IntSize& aNativeSize, const gfx::IntSize& aDefaultSize,
++    bool aCanCropAndScale) {
++  const auto& c = aConstraints;
++  auto ratio = c.mAspectRatio;
++  ratio.mMin = RoundVideoRatio(ratio.mMin);
++  ratio.mMax = RoundVideoRatio(ratio.mMax);
++  if (ratio.mIdeal) {
++    *ratio.mIdeal = RoundVideoRatio(*ratio.mIdeal);
++  }
++  if (c.mWidth.mMin > c.mWidth.mMax || c.mHeight.mMin > c.mHeight.mMax ||
++      ratio.mMin > ratio.mMax || ratio.mMax <= 0 || aNativeSize.width < 2 ||
++      aNativeSize.height < 2) {
++    return Nothing();
++  }
++  const auto fitsRatio = [&](double r) {
++    return r >= ratio.mMin && r <= ratio.mMax;
++  };
++  if (!aCanCropAndScale) {
++    if (c.mWidth.Clamp(aNativeSize.width) != aNativeSize.width ||
++        c.mHeight.Clamp(aNativeSize.height) != aNativeSize.height ||
++        !fitsRatio(VideoAspectRatio(aNativeSize.width, aNativeSize.height))) {
++      return Nothing();
++    }
++    return Some(aNativeSize);
++  }
++
++  const int32_t minW = std::max(2, c.mWidth.mMin);
++  const int32_t maxW = std::min(aNativeSize.width, c.mWidth.mMax);
++  const int32_t minH = std::max(2, c.mHeight.mMin);
++  const int32_t maxH = std::min(aNativeSize.height, c.mHeight.mMax);
++  if (minW > maxW || minH > maxH) {
++    return Nothing();
++  }
++
++  // Ideals determine fitness. Defaults only break ties, after all ideals.
++  // With ratio alone, crop the default envelope (640x480 -> 640x360).
++  // With just one ideal dimension, derive the other from the desired ratio.
++  if (std::max(ratio.mMin, double(minW) / maxH) >
++      std::min(ratio.mMax, double(maxW) / minH)) {
++    return Nothing();
++  }
++  const double targetRatio = std::clamp(
++      ratio.mIdeal.valueOr(double(aDefaultSize.width) / aDefaultSize.height),
++      std::max(ratio.mMin, double(minW) / maxH),
++      std::min(ratio.mMax, double(maxW) / minH));
++  double targetW = c.mWidth.Get(aDefaultSize.width);
++  double targetH = c.mHeight.Get(aDefaultSize.height);
++  if (targetRatio > 0) {
++    if (c.mWidth.mIdeal && !c.mHeight.mIdeal) {
++      targetH = targetW / targetRatio;
++    } else if (c.mHeight.mIdeal && !c.mWidth.mIdeal) {
++      targetW = targetH * targetRatio;
++    } else if (!c.mWidth.mIdeal && !c.mHeight.mIdeal) {
++      targetW = std::min(targetW, targetH * targetRatio);
++      targetH = targetW / targetRatio;
++    }
++  }
++  Maybe<gfx::IntSize> best;
++  double bestFitness = std::numeric_limits<double>::infinity();
++  double bestDefaultDistance = std::numeric_limits<double>::infinity();
++  const auto consider = [&](int32_t w, int32_t h) {
++    const double r = VideoAspectRatio(w, h);
++    if (!fitsRatio(r)) {
++      return;
++    }
++    const double fitness = VideoNumericFitness(w, c.mWidth) +
++                           VideoNumericFitness(h, c.mHeight) +
++                           VideoNumericFitness(r, ratio);
++    const double defaults = std::abs(w - targetW) / std::max(1.0, targetW) +
++                            std::abs(h - targetH) / std::max(1.0, targetH);
++    if (fitness < bestFitness - 1e-12 ||
++        (std::abs(fitness - bestFitness) <= 1e-12 &&
++         defaults < bestDefaultDistance)) {
++      best = Some(gfx::IntSize(w, h));
++      bestFitness = fitness;
++      bestDefaultDistance = defaults;
++    }
++  };
++  // Scan integer heights, not all pixels. At fixed height, numeric fitness
++  // is piecewise concave in width: its minimum is at an interval endpoint,
++  // ideal width, or ideal ratio. Check floor/ceil at each breakpoint. Include
++  // the default width to choose predictably on a flat fitness interval.
++  // This runs during selection/reconfiguration; frame delivery caches it.
++  for (int64_t h = minH; h <= maxH; ++h) {
++    const double lo =
++        std::max(double(minW), std::ceil((ratio.mMin - 0.5e-10) * h));
++    const double hi =
++        std::min(double(maxW), std::floor((ratio.mMax + 0.5e-10) * h));
++    if (lo > hi) {
++      continue;
++    }
++    for (double w : {lo, hi, double(c.mWidth.mIdeal.valueOr(minW)),
++                     ratio.mIdeal.valueOr(0) * h, targetW}) {
++      w = std::clamp(w, lo, hi);
++      consider(int32_t(std::floor(w)), int32_t(h));
++      consider(int32_t(std::ceil(w)), int32_t(h));
++    }
++  }
++  return best;
++}
++
++/* static */
+ Maybe<VideoResizeModeEnum> MediaConstraintsHelper::GetResizeMode(
+     const NormalizedConstraintSet& aConstraints,
+     const MediaEnginePrefs& aPrefs) {
