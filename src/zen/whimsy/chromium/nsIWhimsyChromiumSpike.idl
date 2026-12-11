@@ -6,7 +6,7 @@
 
 // W32 Chromium SPIKE only: the measurements browser_whimsy_chromium_spike.js
 // reads to answer the design's gates. Never part of the shipped seam.
-[scriptable, uuid(e8d088ae-652d-4e42-be0a-c23df0dc97cb)]
+[scriptable, uuid(364af19c-dd9d-4a6b-85e4-c2d53b6ad7bb)]
 interface nsIWhimsyChromiumSpike : nsISupports
 {
   // "unloaded", "ready", "failed", or "shutdown".
@@ -21,6 +21,11 @@ interface nsIWhimsyChromiumSpike : nsISupports
   // protocol adoption, the malloc zones before/after loading CEF, helper
   // processes, memory footprint, request contexts, and tab count.
   AString statsJson();
+
+  // Tests the shared reserved-shortcut matcher directly with native nil,
+  // flagsChanged, mouse, key-up, and Cmd+T key-down events. This must stay
+  // safe independently of the guards in the CEF keyboard callbacks.
+  AString reservedShortcutProbeForTesting(in uint32_t aId);
 
   // The runtime style the next createTab asks for: "alloy" (default),
   // "default", or "chrome".

@@ -471,6 +471,11 @@ std::vector<ReservedShortcut> ParseReservedShortcuts(const nsAString& aJson) {
 
 bool MatchesReservedShortcut(const std::vector<ReservedShortcut>& aShortcuts,
                              NSEvent* aEvent) {
+  // CEF can label a native flagsChanged event as RAWKEYDOWN. AppKit's
+  // character accessors raise for those events; only reserve real key downs.
+  if (!aEvent || [aEvent type] != NSEventTypeKeyDown) {
+    return false;
+  }
   NSEventModifierFlags flags = [aEvent modifierFlags];
   bool cmd = (flags & NSEventModifierFlagCommand) != 0;
   bool ctrl = (flags & NSEventModifierFlagControl) != 0;

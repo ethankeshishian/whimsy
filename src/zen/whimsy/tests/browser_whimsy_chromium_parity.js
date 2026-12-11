@@ -519,6 +519,94 @@ function shortcutCondition(condition, message) {
   });
 }
 
+add_parity_task(async function test_native_modifier_only_keys() {
+  if (!requireChromium()) {
+    return;
+  }
+  const tab = await shortcutStep(openChromiumTab(), "Open the Chromium modifier-key tab");
+  const id = WhimsyEngineTabs.stateOf(tab).id;
+  const evaluate = script => shortcutStep(svc().evaluate(id, script),
+    "Evaluate in the Chromium modifier-key tab");
+  const nativeKey = (code, mods, chars = "") => shortcutStep(new Promise((resolve, reject) => {
+    if (!EventUtils.synthesizeNativeKey(EventUtils.KEYBOARD_LAYOUT_EN_US,
+      code, mods, chars, chars, resolve)) {
+      reject(new Error(`Could not synthesize native key ${code}`));
+    }
+  }), `Chromium native modifier/key ${code}`);
+  await SpecialPowers.pushPrefEnv({ set: [["zen.urlbar.replace-newtab", false]] });
+  try {
+    await evaluate(`
+      window.__modkeys = [];
+      for (const type of ['keydown', 'keyup']) {
+        addEventListener(type, event => {
+          __modkeys.push([event.type, event.key]);
+          if (event.type == 'keydown' && [' ', 't'].includes(event.key.toLowerCase())) {
+            event.preventDefault();
+          }
+        });
+      }
+      true`);
+    WhimsyEngineTabs.focusTab(tab);
+    await shortcutCondition(() => svc().isFocused(id), "Chromium owns native focus before modifiers");
+    Assert.ok(WhimsyEngineTabs.reservedShortcutsOf(tab).some(s =>
+      s.key == "t" && s.meta && !s.ctrl && !s.alt && !s.shift),
+    "The modifier-key tab has the browser-first Cmd+T binding");
+
+    // Call the helper directly: the CEF guards must not mask removal of its
+    // own guard. Without that guard the flagsChanged probe raises in AppKit.
+    Assert.deepEqual(JSON.parse(spike().reservedShortcutProbeForTesting(id)), {
+      nil: false, flagsChanged: false, mouse: false, keyUp: false, keyDown: true,
+    }, "Only a real key down can match a reserved shortcut");
+
+    const before = { ...stats().handlerCalls };
+    for (const [code, mods, key] of [
+      [MAC_VK_Shift, { shiftKey: true }, "Shift"],
+      [MAC_VK_Command, { metaKey: true }, "Meta"],
+      [MAC_VK_Option, { altKey: true }, "Alt"],
+      [MAC_VK_Control, { ctrlKey: true }, "Control"],
+    ]) {
+      try {
+        // Gecko synthesizes ONE flagsChanged event for a modifier key,
+        // unlike ordinary keys, which synthesize both down and up.
+        await nativeKey(code, mods);
+      } finally {
+        await nativeKey(code, {});
+      }
+      await shortcutCondition(async () => {
+        const events = JSON.parse(await evaluate("JSON.stringify(__modkeys)"));
+        return ["keydown", "keyup"].every(type =>
+          events.some(event => event[0] == type && event[1] == key));
+      }, `Chromium's page received native ${key} down and up without crashing`);
+    }
+    const after = stats().handlerCalls;
+    Assert.greater(after.OnPreKeyEvent ?? 0, before.OnPreKeyEvent ?? 0,
+      "Modifier-only events exercised the CEF pre-key callback");
+    Assert.equal(after.QueueGeckoKey ?? 0, before.QueueGeckoKey ?? 0,
+      "Modifier-only events never queue a Gecko keyDown");
+    Assert.equal(after.QueueNativeEdit ?? 0, before.QueueNativeEdit ?? 0,
+      "Modifier-only events never queue native editing");
+    Assert.ok(svc().isFocused(id), "The browser is alive and Chromium retains native focus");
+
+    await nativeKey(MAC_VK_Space, {}, " ");
+    await shortcutCondition(async () => {
+      const events = JSON.parse(await evaluate("JSON.stringify(__modkeys)"));
+      return ["keydown", "keyup"].every(type =>
+        events.some(event => event[0] == type && event[1] == " "));
+    }, "Space still reaches Chromium's page after modifier-only presses");
+
+    const opened = BrowserTestUtils.waitForNewTab(gBrowser, "about:blank");
+    const count = gBrowser.tabs.length;
+    await nativeKey(MAC_VK_ANSI_T, { metaKey: true }, "t");
+    const newTab = await shortcutStep(opened, "Reserved Cmd+T after modifiers opens a browser tab");
+    Assert.equal(gBrowser.tabs.length, count + 1, "Reserved Cmd+T opens exactly one tab");
+    Assert.ok(!JSON.parse(await evaluate("JSON.stringify(__modkeys)")).some(event =>
+      event[1].toLowerCase() == "t"), "Reserved Cmd+T never reaches the page's preventDefault handler");
+    BrowserTestUtils.removeTab(newTab);
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_parity_task(async function test_page_first_native_shortcuts() {
   if (!requireChromium()) {
     return;
