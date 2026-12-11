@@ -3623,6 +3623,10 @@ void NoteKeyboardEvent(NSString* aStage, const cef_key_event_t* aEvent,
 // Like NotifyListener, run Gecko outside CefDoMessageLoopWork: a browser
 // command can call back into CEF. Re-find the tab and recheck focus there.
 bool QueueGeckoKey(TabEntry& aEntry, NSEvent* aEvent, bool aReserved) {
+  // Never hand a modifier-only flagsChanged event to Gecko's keyDown:.
+  if (!aEvent || [aEvent type] != NSEventTypeKeyDown) {
+    return false;
+  }
   uint32_t id = aEntry.mId;
   NSEvent* event = [aEvent retain];
   nsresult rv = NS_DispatchToMainThread(NS_NewRunnableFunction(
@@ -3701,7 +3705,10 @@ int CEF_CALLBACK OnPreKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
   bool handled = false;
   bool focused = entry && entry->mVisible && IsEntryFocused(*entry);
   NSString* route = @"page";
+  // RAWKEYDOWN also includes native flagsChanged events. Leave those with
+  // CEF so modifier presses/releases reach the page normally.
   if (focused && aEvent && aOsEvent &&
+      [(NSEvent*)aOsEvent type] == NSEventTypeKeyDown &&
       (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
     if (whimsy::MatchesReservedShortcut(entry->mReservedShortcuts,
                                         (NSEvent*)aOsEvent)) {
@@ -3733,6 +3740,7 @@ int CEF_CALLBACK OnKeyEvent(cef_keyboard_handler_t*, cef_browser_t* aBrowser,
   bool handled = false;
   NSString* route = @"ignored";
   if (focused && aEvent && aOsEvent &&
+      [(NSEvent*)aOsEvent type] == NSEventTypeKeyDown &&
       (aEvent->type == KEYEVENT_RAWKEYDOWN || aEvent->type == KEYEVENT_KEYDOWN)) {
     if (NativeEditForKey((NSEvent*)aOsEvent)) {
       route = @"native-edit";
@@ -6195,6 +6203,45 @@ nsWhimsyChromium::InitializeForTesting(nsAString& aOut) {
   }
   return StatsJson(aOut);
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+NS_IMETHODIMP
+nsWhimsyChromium::ReservedShortcutProbeForTesting(uint32_t aId,
+                                                 nsAString& aOut) {
+  // A character-access exception here is a regression, just as in CEF's
+  // native callback. Keep this probe fatal rather than swallowing it.
+  NS_OBJC_BEGIN_TRY_ABORT_BLOCK;
+  TabEntry* entry = FindEntry(aId);
+  if (!entry) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  auto matches = [&](NSEvent* aEvent) {
+    return whimsy::MatchesReservedShortcut(entry->mReservedShortcuts, aEvent);
+  };
+  auto key = [&](NSEventType aType) {
+    bool modifier = aType == NSEventTypeFlagsChanged;
+    NSEventModifierFlags flags = modifier ? NSEventModifierFlagShift
+                                         : NSEventModifierFlagCommand;
+    NSString* chars = modifier ? @"" : @"t";
+    return [NSEvent keyEventWithType:aType location:NSZeroPoint
+        modifierFlags:flags timestamp:0
+        windowNumber:[[entry->mHost window] windowNumber] context:nil
+        characters:chars charactersIgnoringModifiers:chars
+        isARepeat:NO keyCode:(modifier ? 56 : 17)];  // kVK_Shift / kVK_ANSI_T
+  };
+  NSEvent* mouse = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+      location:NSZeroPoint modifierFlags:0 timestamp:0
+      windowNumber:[[entry->mHost window] windowNumber] context:nil
+      eventNumber:0 clickCount:1 pressure:1];
+  AssignNS(aOut, ToJSON(@{
+    @"nil" : @(matches(nil)),
+    @"flagsChanged" : @(matches(key(NSEventTypeFlagsChanged))),
+    @"mouse" : @(matches(mouse)),
+    @"keyUp" : @(matches(key(NSEventTypeKeyUp))),
+    @"keyDown" : @(matches(key(NSEventTypeKeyDown))),
+  }));
+  NS_OBJC_END_TRY_ABORT_BLOCK;
+  return NS_OK;
 }
 
 NS_IMETHODIMP
