@@ -1,0 +1,23 @@
+diff --git a/widget/cocoa/nsNativeThemeCocoa.mm b/widget/cocoa/nsNativeThemeCocoa.mm
+--- a/widget/cocoa/nsNativeThemeCocoa.mm
++++ b/widget/cocoa/nsNativeThemeCocoa.mm
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsNativeThemeCocoa.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ #include <objc/NSObjCRuntime.h>
+ 
+ #include "MacThemeGeometryType.h"
+@@ -1319,7 +1320,10 @@
+ 
+   bool hidpi = IsHiDPIContext(aFrame->PresContext()->DeviceContext());
+ 
+-  auto colorScheme = LookAndFeel::ColorSchemeForFrame(aFrame);
++  // Whimsy: NSAppearance is a drawing choice, never a CSS style override.
++  auto colorScheme = whimsy::IsAdaptiveDark(aFrame)
++                         ? ColorScheme::Dark
++                         : LookAndFeel::ColorSchemeForFrame(aFrame);
+ 
+   RenderWidget(*widgetInfo, colorScheme, *aContext->GetDrawTarget(),
+                nativeWidgetRect, NSRectToRect(aDirtyRect, p2a),

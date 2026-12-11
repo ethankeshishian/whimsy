@@ -21,6 +21,10 @@
   input { position: absolute; top: 380px; }
   #field { left: 20px; width: 180px; height: 40px; }
   #check { left: 250px; width: 32px; height: 32px; }
+  .scheme-probe { position: absolute; left: 500px; width: 32px; height: 32px;
+    color-scheme: only light; }
+  #light-dark { top: 20px; background: light-dark(white, black); }
+  #system-color { top: 60px; background: Canvas; color: CanvasText; }
 </style>
 <!-- Sibling cells: each dark square sits on a light authored grid surface. -->
 <div id="grid">
@@ -35,3 +39,6 @@
 <div id="custom" class="scroller"><div class="tall"></div></div>
 <input id="field" aria-label="Native text field">
 <input id="check" type="checkbox" aria-label="Native checkbox">
+<!-- A fixed authored scheme isolates adaptation from prefers-color-scheme. -->
+<div id="light-dark" class="scheme-probe"></div>
+<div id="system-color" class="scheme-probe"></div>
