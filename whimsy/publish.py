@@ -352,6 +352,30 @@ def exit_on_signal(signum, frame):
 
 
 DEV_KEPT = 5
+# Local copies of published Dev builds (~585 MB each) kept in WORK. Release
+# copies and anything that isn't a Dev build folder are never touched.
+LOCAL_DEV_KEPT = 2
+
+
+def prune_local_dev_copies(keep=LOCAL_DEV_KEPT):
+    """Delete all but the newest `keep` local Dev build folders in WORK.
+    Only folders named v<version>-dev.<N> are candidates. Best effort, like
+    prune_dev_releases: housekeeping never fails a publish."""
+    try:
+        names = os.listdir(WORK)
+    except OSError:
+        return
+    dev = []
+    for name in names:
+        m = re.fullmatch(r"v[0-9][\w.-]*-dev\.([0-9]+)", name)
+        if m and os.path.isdir(os.path.join(WORK, name)) and not os.path.islink(os.path.join(WORK, name)):
+            dev.append((int(m.group(1)), name))
+    for _, name in sorted(dev, reverse=True)[keep:]:
+        print(f"publish: removing old local Dev copy {name}", flush=True)
+        try:
+            shutil.rmtree(os.path.join(WORK, name))
+        except OSError as e:
+            print(f"publish: WARNING: couldn't remove {name} ({e})", file=sys.stderr, flush=True)
 
 
 def prune_dev_releases(repo):
@@ -405,6 +429,8 @@ def main():
     problem = generate_changelog.missing(name, ROOT)
     if problem:
         raise SystemExit(f"publish: {problem}")
+    if channel == "dev" and not dry:
+        prune_local_dev_copies()
     obj = objdir()
     check_updater_trusts_whimsy()
     run(["./mach", "package"], cwd=ENGINE)
@@ -453,6 +479,7 @@ def main():
            "--title", f"Whimsy {release['version']} (dev)", "--notes", notes(release), capture=False)
         publish_pages_file(f"updates/browser/{CONFIG['build_target']}/dev/update.xml", xml, f"Whimsy {tag}")
         prune_dev_releases(repo)
+        prune_local_dev_copies()
         print(f"Published {tag} to the Dev channel")
         return
     version.record_release(ROOT, revision, release)
