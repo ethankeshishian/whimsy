@@ -1,0 +1,23 @@
+diff --git a/widget/ThemeColors.cpp b/widget/ThemeColors.cpp
+--- a/widget/ThemeColors.cpp
++++ b/widget/ThemeColors.cpp
+@@ -9,6 +9,7 @@
+ #include "mozilla/StaticPrefs_layout.h"
+ #include "mozilla/StaticPrefs_widget.h"
+ #include "nsNativeTheme.h"
++#include "mozilla/whimsy/WhimsyDarkContrast.h"
+ 
+ using namespace mozilla::gfx;
+ 
+@@ -197,6 +198,11 @@
+   if (aInfo.mMustUseLightSystemColors) {
+     return ColorScheme::Light;
+   }
++  // Whimsy: choose dark native paint without changing the used CSS scheme.
++  // Keep forced-colour light-system constraints above this paint-only gate.
++  if (whimsy::IsAdaptiveDark(aFrame)) {
++    return ColorScheme::Dark;
++  }
+   if (!nsNativeTheme::IsWidgetScrollbarPart(aAppearance)) {
+     return LookAndFeel::ColorSchemeForFrame(aFrame);
+   }

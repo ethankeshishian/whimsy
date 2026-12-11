@@ -1,22 +1,33 @@
 diff --git a/docshell/base/BrowsingContext.cpp b/docshell/base/BrowsingContext.cpp
 --- a/docshell/base/BrowsingContext.cpp
 +++ b/docshell/base/BrowsingContext.cpp
-@@ -3217,6 +3217,21 @@
+@@ -87,6 +87,7 @@
+ #include "nsGlobalWindowInner.h"
+ #include "nsGlobalWindowOuter.h"
+ #include "PresShell.h"
++#include "nsIFrame.h"
+ #include "nsIObserverService.h"
+ #include "nsISHistory.h"
+ #include "nsJSUtils.h"
+@@ -3217,6 +3218,24 @@
    });
  }
  
-+// Adaptive image paints also change when an authored Boost keeps inversion on.
-+// Invalidate display items even when IsZenBoostsInverted itself didn't change.
++// Adaptive image and native-widget paints can change while an authored Boost
++// keeps inversion on. This flag affects paint only, never CSS or media queries.
 +void BrowsingContext::DidSet(FieldIndex<IDX_IsWhimsyAdaptiveDark>,
 +                             bool aOldValue) {
 +  if (GetIsWhimsyAdaptiveDark() == aOldValue) {
 +    return;
 +  }
 +  WalkPresContexts([&](nsPresContext* aPc) {
-+    aPc->MediaFeatureValuesChanged(
-+        {mozilla::RestyleHint::RecascadeSubtree(), NS_STYLE_HINT_VISUAL,
-+         MediaFeatureChangeReason::PreferenceChange},
-+        MediaFeatureChangePropagation::JustThisDocument);
++    if (auto* shell = aPc->GetPresShell()) {
++      if (auto* root = shell->GetRootFrame()) {
++        // Includes root/inner scrollbar display items. Invalidation schedules
++        // one coalesced paint; no refresh callback or style flush is needed.
++        root->InvalidateFrameSubtree();
++      }
++    }
 +  });
 +}
 +

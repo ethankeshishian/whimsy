@@ -43,6 +43,10 @@ async function gridPixels(browser, label) {
       scheme: content.getComputedStyle(doc.documentElement).colorScheme,
       scrollbar: content.getComputedStyle(doc.getElementById("auto")).scrollbarColor,
       adaptive: content.browsingContext.isWhimsyAdaptiveDark,
+      computedColors: ["light-dark", "system-color"].map(id => {
+        const style = content.getComputedStyle(doc.getElementById(id));
+        return [style.backgroundColor, style.color, style.colorScheme];
+      }),
     };
   });
   // Snapshot the compositor's painted viewport, including native scrollbars.
@@ -87,6 +91,45 @@ async function gridPixels(browser, label) {
       Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0)));
   }
   return { geometry, pixels: result };
+}
+
+async function gridPaintIdle(browser) {
+  const paints = await SpecialPowers.spawn(browser, [], async () => {
+    await ContentTaskUtils.waitForCondition(
+      () => !content.windowUtils.isMozAfterPaintPending,
+      "The adaptation paint has finished"
+    );
+    let count = 0;
+    const painted = () => count++;
+    content.addEventListener("MozAfterPaint", painted);
+    try {
+      // This is the measurement interval, not a settling sleep: every paint
+      // in the full second fails, even if it eventually stops on its own.
+      await new Promise(resolve => content.setTimeout(resolve, 1000));
+      return count;
+    } finally {
+      content.removeEventListener("MozAfterPaint", painted);
+    }
+  });
+  is(paints, 0, "A settled adapted page emits no MozAfterPaint for one second");
+}
+
+async function gridFlagPaint(browser, active) {
+  await SpecialPowers.spawn(browser, [active], async value => {
+    let painted = false;
+    const onPaint = () => { painted = true; };
+    content.addEventListener("MozAfterPaint", onPaint);
+    try {
+      const bc = content.browsingContext;
+      Assert.ok(bc.isZenBoostsInverted, "Inversion stays enabled during the isolated flag change");
+      bc.isWhimsyAdaptiveDark = value;
+      await ContentTaskUtils.waitForCondition(() => painted,
+        "Changing only the adaptive flag repaints existing native display items");
+      Assert.ok(bc.isZenBoostsInverted, "The repaint needs no inversion change");
+    } finally {
+      content.removeEventListener("MozAfterPaint", onPaint);
+    }
+  });
 }
 
 add_task(async function contrasting_squares_and_dark_native_appearance() {
@@ -145,6 +188,8 @@ add_task(async function contrasting_squares_and_dark_native_appearance() {
             const dark = await gridPixels(browser, `${style}-generated`);
             ok(dark.geometry.adaptive, "Native appearance uses the adaptive document flag");
             is(dark.geometry.scheme, "normal", "Used dark appearance leaves authored color-scheme unchanged");
+            Assert.deepEqual(dark.geometry.computedColors, original.geometry.computedColors,
+              "Adaptation preserves computed light-dark(), Canvas, CanvasText, and color-scheme");
             const white = dark.pixels.cells.find(cell => !cell.black).pixel;
             Assert.less(gridLuminance(white), 0.05, "White cells still map to the dark page surface");
             for (const cell of dark.pixels.cells) {
@@ -173,12 +218,30 @@ add_task(async function contrasting_squares_and_dark_native_appearance() {
             for (const name of ["field", "check"]) {
               Assert.less(gridLuminance(dark.pixels[name]), 0.2, `${name}: native control also uses dark appearance`);
             }
+            // A retained Boost need not change when adaptation toggles. The
+            // adaptive flag must itself invalidate native-widget display items.
+            try {
+              await gridFlagPaint(browser, false);
+              const flagOff = await gridPixels(browser, `${style}-flag-off`);
+              Assert.deepEqual(flagOff.geometry.computedColors, original.geometry.computedColors,
+                "Clearing only the paint flag leaves computed CSS unchanged");
+              Assert.greater(gridLuminance(flagOff.pixels.check), 0.7,
+                "Clearing only the paint flag redraws the native checkbox light");
+            } finally {
+              await gridFlagPaint(browser, true);
+            }
+            const flagOn = await gridPixels(browser, `${style}-flag-on`);
+            Assert.deepEqual(flagOn.pixels, dark.pixels,
+              "Restoring only the flag repaints the same dark controls and scrollbars");
+            await gridPaintIdle(browser);
           } finally {
             await SpecialPowers.popPrefEnv();
           }
           await darkState(browser, "original");
           const restored = await gridPixels(browser, `${style}-restored`);
           ok(!restored.geometry.adaptive, "Turning adaptation off clears the native appearance gate");
+          Assert.deepEqual(restored.geometry.computedColors, original.geometry.computedColors,
+            "Turning adaptation off restores the same computed CSS colours");
           Assert.deepEqual(restored.pixels, original.pixels,
             "Off restores all sampled surfaces, controls, and every root/inner scrollbar pixel exactly");
         });
@@ -186,6 +249,50 @@ add_task(async function contrasting_squares_and_dark_native_appearance() {
         await SpecialPowers.popPrefEnv();
       }
     }
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function system_color_background_does_not_feed_back_into_detection() {
+  await SpecialPowers.pushPrefEnv({ set: [[MODE, "off"]] });
+  try {
+    await BrowserTestUtils.withNewTab(GRID_PAGE, async browser => {
+      const original = await SpecialPowers.spawn(browser, [], () => {
+        const doc = content.document;
+        doc.body.replaceChildren();
+        doc.documentElement.style.colorScheme = "only light";
+        for (const el of [doc.documentElement, doc.body]) {
+          el.style.backgroundColor = "Canvas";
+          el.style.color = "CanvasText";
+        }
+        return content.getComputedStyle(doc.body).backgroundColor;
+      });
+      await darkState(browser, "original");
+      await SpecialPowers.pushPrefEnv({ set: [[MODE, "always"]] });
+      try {
+        await darkState(browser, "generated");
+        const samples = await SpecialPowers.spawn(browser, [], () => {
+          const actor = content.windowGlobalChild.getActor("WhimsyDarkPages");
+          // Re-run the real decision, as a page theme/stylesheet event would.
+          // A paint-only flag cannot make Canvas switch to dark and trick this
+          // detector into clearing generation on the next refresh.
+          return Array.from({ length: 4 }, () => {
+            actor.refresh();
+            return [content.getComputedStyle(content.document.body).backgroundColor,
+              content.document.documentElement.getAttribute("data-whimsy-dark-page"),
+              content.browsingContext.isWhimsyAdaptiveDark];
+          });
+        });
+        for (const sample of samples) {
+          Assert.deepEqual(sample, [original, "generated", true],
+            "A system-colour page stays generated across repeated detector decisions");
+        }
+        await gridPaintIdle(browser);
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
+    });
   } finally {
     await SpecialPowers.popPrefEnv();
   }
