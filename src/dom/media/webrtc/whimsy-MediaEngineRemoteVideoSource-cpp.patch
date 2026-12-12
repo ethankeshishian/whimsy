@@ -1,0 +1,420 @@
+diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp b/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp
+--- a/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp
++++ b/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp
+@@ -3,6 +3,8 @@
+  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "MediaEngineRemoteVideoSource.h"
++
++#include <cmath>
+ 
+ #include "CamerasChild.h"
+ #include "ImageContainer.h"
+@@ -82,6 +84,7 @@
+ 
+ struct DesiredSizeInput {
+   NormalizedConstraints mConstraints;
++  gfx::IntSize mDefaultSize{640, 480};
+   Maybe<bool> mCanCropAndScale;
+   Maybe<int32_t> mCapabilityWidth;
+   Maybe<int32_t> mCapabilityHeight;
+@@ -91,6 +94,26 @@
+ };
+ 
+ static gfx::IntSize CalculateDesiredSize(DesiredSizeInput aInput) {
++  if (aInput.mCapEngine == camera::CameraEngine &&
++      MediaConstraintsHelper::HasAspectRatio(aInput.mConstraints)) {
++    // Selection has already checked this exact joint constraint set. Use the
++    // negotiated capability in primary orientation, even for a shared camera.
++    auto size = MediaConstraintsHelper::ChooseVideoSize(
++        aInput.mConstraints,
++        {std::max(2,
++                  std::min(aInput.mCapabilityWidth.valueOr(aInput.mInputWidth),
++                           aInput.mInputWidth)),
++         std::max(
++             2, std::min(aInput.mCapabilityHeight.valueOr(aInput.mInputHeight),
++                         aInput.mInputHeight))},
++        aInput.mDefaultSize, aInput.mCanCropAndScale.valueOr(true));
++    if (size) {
++      return *size;
++    }
++    // An external camera mode change can temporarily prevent satisfaction.
++    // Deliver the available frame, rather than manufacture a stretched frame.
++    return {std::max(2, aInput.mInputWidth), std::max(2, aInput.mInputHeight)};
++  }
+   if (!aInput.mCanCropAndScale.valueOr(aInput.mCapEngine !=
+                                        camera::CameraEngine)) {
+     // Don't scale to constraints in resizeMode "none".
+@@ -247,10 +270,12 @@
+   MOZ_ASSERT(mState == kReleased);
+ 
+   NormalizedConstraints c(aConstraints);
+-  const auto resizeMode = MediaConstraintsHelper::GetResizeMode(c, aPrefs);
++  auto resizeMode = mCapEngine == camera::CameraEngine
++                        ? MediaConstraintsHelper::GetCameraResizeMode(c, aPrefs)
++                        : MediaConstraintsHelper::GetResizeMode(c, aPrefs);
+   const auto legacyDistanceMode =
+       mCapEngine == camera::CameraEngine ? kFitness : kFeasibility;
+-  const auto distanceMode =
++  auto distanceMode =
+       resizeMode.map(&ToDistanceCalculation).valueOr(legacyDistanceMode);
+   webrtc::CaptureCapability newCapability;
+   LOG("ChooseCapability({}) for mCapability (Allocate) ++",
+@@ -263,6 +288,10 @@
+     }
+     return NS_ERROR_FAILURE;
+   }
++  if (mCapEngine == camera::CameraEngine) {
++    resizeMode = MediaConstraintsHelper::GetCameraResizeMode(c, aPrefs);
++    distanceMode = resizeMode.map(&ToDistanceCalculation).valueOr(kFitness);
++  }
+   LOG("ChooseCapability({}) for mCapability (Allocate) --",
+       ToString(distanceMode));
+ 
+@@ -281,6 +310,7 @@
+     mCapability = std::move(newCapability);
+     mCalculation = distanceMode;
+     mConstraints = Some(c);
++    mCachedDesiredSize.reset();
+     *mPrefs = aPrefs;
+     mTrackingId =
+         TrackingId(CaptureEngineToTrackingSourceStr(mCapEngine), mCaptureId);
+@@ -289,6 +319,7 @@
+     const double maxFPS = AssertedCast<double>(mCapability.maxFPS);
+     input = {
+         .mConstraints = c,
++        .mDefaultSize = {aPrefs.GetWidth(), aPrefs.GetHeight()},
+         .mCanCropAndScale = resizeMode.map([](auto aRM) {
+           return aRM == dom::VideoResizeModeEnum::Crop_and_scale;
+         }),
+@@ -504,10 +535,12 @@
+   AssertIsOnOwningThread();
+ 
+   NormalizedConstraints c(aConstraints);
+-  const auto resizeMode = MediaConstraintsHelper::GetResizeMode(c, aPrefs);
++  auto resizeMode = mCapEngine == camera::CameraEngine
++                        ? MediaConstraintsHelper::GetCameraResizeMode(c, aPrefs)
++                        : MediaConstraintsHelper::GetResizeMode(c, aPrefs);
+   const auto legacyDistanceMode =
+       mCapEngine == camera::CameraEngine ? kFitness : kFeasibility;
+-  const auto distanceMode =
++  auto distanceMode =
+       resizeMode.map(&ToDistanceCalculation).valueOr(legacyDistanceMode);
+   webrtc::CaptureCapability newCapability;
+   LOG("ChooseCapability({}) for mTargetCapability (Reconfigure) ++",
+@@ -520,6 +553,10 @@
+     }
+     return NS_ERROR_INVALID_ARG;
+   }
++  if (mCapEngine == camera::CameraEngine) {
++    resizeMode = MediaConstraintsHelper::GetCameraResizeMode(c, aPrefs);
++    distanceMode = resizeMode.map(&ToDistanceCalculation).valueOr(kFitness);
++  }
+   LOG("ChooseCapability({}) for mTargetCapability (Reconfigure) --",
+       ToString(distanceMode));
+ 
+@@ -536,11 +573,13 @@
+     mCapability = std::move(newCapability);
+     mCalculation = distanceMode;
+     mConstraints = Some(c);
++    mCachedDesiredSize.reset();
+     *mPrefs = aPrefs;
+     const int32_t& cw = mCapability.width;
+     const int32_t& ch = mCapability.height;
+     input = {
+         .mConstraints = c,
++        .mDefaultSize = {aPrefs.GetWidth(), aPrefs.GetHeight()},
+         .mCanCropAndScale = resizeMode.map([](auto aRM) {
+           return aRM == dom::VideoResizeModeEnum::Crop_and_scale;
+         }),
+@@ -646,6 +685,7 @@
+        aProps.originalRotationRequired() == VideoRotation::kDegree_270);
+ 
+   DesiredSizeInput input{};
++  gfx::IntSize dstSize;
+   {
+     MutexAutoLock lock(mMutex);
+     MOZ_ASSERT(mState == kStarted);
+@@ -655,9 +695,13 @@
+ 
+     input = {
+         .mConstraints = *mConstraints,
+-        .mCanCropAndScale = mPrefs->mResizeModeEnabled
+-                                ? Some(mCalculation == kFeasibility)
+-                                : Nothing(),
++        .mDefaultSize = {mPrefs->GetWidth(), mPrefs->GetHeight()},
++        .mCanCropAndScale =
++            (mPrefs->mResizeModeEnabled ||
++             (mCapEngine == camera::CameraEngine &&
++              MediaConstraintsHelper::HasAspectRatio(*mConstraints)))
++                ? Some(mCalculation == kFeasibility)
++                : Nothing(),
+         .mCapabilityWidth = cw ? Some(cw) : Nothing(),
+         .mCapabilityHeight = ch ? Some(ch) : Nothing(),
+         .mCapEngine = mCapEngine,
+@@ -667,12 +711,16 @@
+         .mInputWidth = dimensionsSwapped ? aProps.height() : aProps.width(),
+         .mInputHeight = dimensionsSwapped ? aProps.width() : aProps.height(),
+     };
++    const gfx::IntSize inputSize(input.mInputWidth, input.mInputHeight);
++    if (!mCachedDesiredSize || mCachedInputSize != inputSize) {
++      mCachedDesiredSize = Some(CalculateDesiredSize(input));
++      mCachedInputSize = inputSize;
++    }
++    dstSize = *mCachedDesiredSize;
+     if (!mFrameDeliveringTrackingId) {
+       mFrameDeliveringTrackingId = Some(mTrackingId);
+     }
+   }
+-
+-  gfx::IntSize dstSize = CalculateDesiredSize(input);
+ 
+   // mediacapture-main: getSettings() must report the dimensions of the video
+   // actually delivered, so flip back out of the primary orientation. This is
+@@ -782,6 +830,38 @@
+     const webrtc::CaptureCapability& aCandidate,
+     const NormalizedConstraintSet& aConstraints,
+     const DistanceCalculation aCalculate) const {
++  if (mCapEngine == camera::CameraEngine &&
++      MediaConstraintsHelper::HasAspectRatio(aConstraints)) {
++    using H = MediaConstraintsHelper;
++    const nsString mode = NS_ConvertASCIItoUTF16(dom::GetEnumString(
++        aCalculate == kFeasibility ? VideoResizeModeEnum::Crop_and_scale
++                                   : VideoResizeModeEnum::None));
++    if (H::FitnessDistance(Some(mode), aConstraints.mResizeMode) ==
++        UINT32_MAX) {
++      return UINT32_MAX;
++    }
++    // Zero is the legacy "any size" sentinel for a non-enumerating driver.
++    auto size = H::ChooseVideoSize(
++        aConstraints,
++        {aCandidate.width ? aCandidate.width : 7680,
++         aCandidate.height ? aCandidate.height : 4320},
++        {640, 480},
++        aCalculate == kFeasibility || !aCandidate.width || !aCandidate.height);
++    if (!size) {
++      return UINT32_MAX;
++    }
++    const uint64_t distance =
++        uint64_t(H::VideoSizeFitnessDistance(*size, aConstraints)) +
++        H::FitnessDistance(mFacingMode, aConstraints.mFacingMode) +
++        (aCandidate.maxFPS
++             ? (aCalculate == kFeasibility
++                    ? H::FeasibilityDistance(double(aCandidate.maxFPS),
++                                             aConstraints.mFrameRate)
++                    : H::FitnessDistance(double(aCandidate.maxFPS),
++                                         aConstraints.mFrameRate))
++             : 0);
++    return uint32_t(std::min(distance, uint64_t(UINT32_MAX)));
++  }
+   if (aCalculate == kFeasibility) {
+     return GetFeasibilityDistance(aCandidate, aConstraints);
+   }
+@@ -863,6 +943,29 @@
+   nsTArray<CapabilityCandidate> candidateSet;
+   for (size_t i = 0; i < num; i++) {
+     candidateSet.AppendElement(CapabilityCandidate(GetCapability(i)));
++  }
++
++  if (mCapEngine == camera::CameraEngine &&
++      std::any_of(aConstraintSets.begin(), aConstraintSets.end(),
++                  [](const auto* aSet) {
++                    return MediaConstraintsHelper::HasAspectRatio(*aSet);
++                  })) {
++    NormalizedConstraintSet combined = *aConstraintSets[0];
++    for (size_t i = 1; i < aConstraintSets.Length(); ++i) {
++      if (!MediaConstraintsHelper::IntersectVideoConstraints(
++              combined, *aConstraintSets[i])) {
++        return UINT32_MAX;
++      }
++    }
++    const auto mode =
++        MediaConstraintsHelper::GetCameraResizeMode(combined, aPrefs)
++            .map(&ToDistanceCalculation)
++            .valueOr(kFitness);
++    uint32_t best = UINT32_MAX;
++    for (const auto& candidate : candidateSet) {
++      best = std::min(best, GetDistance(candidate.mCapability, combined, mode));
++    }
++    return best;
+   }
+ 
+   bool first = true;
+@@ -937,7 +1040,7 @@
+ }
+ 
+ bool MediaEngineRemoteVideoSource::ChooseCapability(
+-    const NormalizedConstraints& aConstraints, const MediaEnginePrefs& aPrefs,
++    NormalizedConstraints& aConstraints, const MediaEnginePrefs& aPrefs,
+     webrtc::CaptureCapability& aCapability,
+     const DistanceCalculation aCalculate, const char** aOutBadConstraint) {
+   LOG("{}", __PRETTY_FUNCTION__);
+@@ -956,7 +1059,14 @@
+   }
+ 
+   MOZ_ASSERT_IF(aOutBadConstraint, !*aOutBadConstraint);
+-  FlattenedConstraints c(aConstraints);
++  const bool aspectRatioCamera =
++      mCapEngine == camera::CameraEngine &&
++      MediaConstraintsHelper::HasAspectRatio(aConstraints);
++  NormalizedConstraintSet c = FlattenedConstraints(aConstraints);
++  if (aspectRatioCamera) {
++    // Invalid optional advanced sets must be skipped, not fail allocation.
++    c = aConstraints;
++  }
+   const auto checkConstraint = [](const auto& aConstraint) {
+     return aConstraint.mMin <= aConstraint.mMax && aConstraint.mMax > 0;
+   };
+@@ -1017,6 +1127,14 @@
+     candidateSet.AppendElement(CapabilityCandidate(capability));
+   }
+ 
++  if (mCapabilitiesAreHardcoded) {
++    // A non-enumerating driver uses Gecko's existing bounded request envelope.
++    // StartCapture remains the final authority on whether a request is native.
++    maxWidth = 7680;
++    maxHeight = 4320;
++    maxFps = 480;
++  }
++
+   NS_DispatchToMainThread(NS_NewRunnableFunction(
+       "MediaEngineRemoteVideoSource::ChooseCapability",
+       [capabilities = mTrackCapabilities, maxHeight, maxWidth,
+@@ -1038,6 +1156,16 @@
+         frameRateRange.mMin.Construct(0);
+         capabilities->mFrameRate.Reset();
+         capabilities->mFrameRate.Construct(frameRateRange);
++
++        if (maxWidth >= 2 && maxHeight >= 2) {
++          dom::DoubleRange ratioRange;
++          ratioRange.mMin.Construct(
++              MediaConstraintsHelper::VideoAspectRatio(2, maxHeight));
++          ratioRange.mMax.Construct(
++              MediaConstraintsHelper::VideoAspectRatio(maxWidth, 2));
++          capabilities->mAspectRatio.Reset();
++          capabilities->mAspectRatio.Construct(ratioRange);
++        }
+       }));
+ 
+   if (mCapabilitiesAreHardcoded && mCapEngine == camera::CameraEngine) {
+@@ -1050,7 +1178,10 @@
+     MOZ_DIAGNOSTIC_ASSERT(candidateSet.Length() == 1);
+     candidateSet.Clear();
+ 
+-    FlattenedConstraints c(aConstraints);
++    NormalizedConstraintSet c = FlattenedConstraints(aConstraints);
++    if (aspectRatioCamera) {
++      c = aConstraints;
++    }
+     // Reuse the code across both the low-definition (`false`) pref and
+     // the high-definition (`true`) pref.
+     // If there are constraints we try to satisfy them but we default to prefs.
+@@ -1087,6 +1218,95 @@
+       LogCapability("Hardcoded capability", cap, 0);
+       candidateSet.AppendElement(cap);
+     }
++  }
++
++  if (aspectRatioCamera) {
++    using H = MediaConstraintsHelper;
++    if (mCapabilitiesAreHardcoded) {
++      // Also try sizes derived from ratio/dimension constraints when the
++      // driver exposes no mode table. As with Gecko's other synthesized
++      // capabilities above, an unsupported request can fail in StartCapture.
++      NormalizedConstraintSet request = aConstraints;
++      const auto addRequest = [&]() {
++        const auto size =
++            H::ChooseVideoSize(request, {7680, 4320},
++                               {aPrefs.GetWidth(), aPrefs.GetHeight()}, true);
++        if (!size) {
++          return;
++        }
++        webrtc::CaptureCapability cap;
++        cap.width = size->width;
++        cap.height = size->height;
++        cap.maxFPS = std::clamp(
++            SaturatingCast<int32_t>(
++                std::round(request.mFrameRate.Get(double(aPrefs.mFPS)))),
++            0, 480);
++        if (!candidateSet.Contains(cap, CapabilityComparator())) {
++          candidateSet.AppendElement(CapabilityCandidate(cap));
++        }
++      };
++      addRequest();
++      for (const auto& set : aConstraints.mAdvanced) {
++        auto next = request;
++        if (H::IntersectVideoConstraints(next, set) &&
++            H::ChooseVideoSize(next, {7680, 4320},
++                               {aPrefs.GetWidth(), aPrefs.GetHeight()}, true)) {
++          request = next;
++          addRequest();
++        }
++      }
++    }
++    // Advanced sets are applied atomically to the feasible output space of
++    // each capability. Independent width/height/ratio intersections can look
++    // valid yet have no joint solution, so do not use FlattenedConstraints.
++    for (auto& candidate : candidateSet) {
++      candidate.mConstraints = aConstraints;
++      candidate.mConstraints.mAdvanced.clear();
++      const auto mode = H::GetCameraResizeMode(candidate.mConstraints, aPrefs)
++                            .map(&ToDistanceCalculation)
++                            .valueOr(kFitness);
++      candidate.mDistance =
++          GetDistance(candidate.mCapability, candidate.mConstraints, mode);
++    }
++    candidateSet.RemoveElementsBy([](const auto& candidate) {
++      return candidate.mDistance == UINT32_MAX;
++    });
++    if (candidateSet.IsEmpty()) {
++      return false;
++    }
++    for (const auto& set : aConstraints.mAdvanced) {
++      nsTArray<CapabilityCandidate> accepted;
++      for (const auto& candidate : candidateSet) {
++        auto next = candidate;
++        if (!H::IntersectVideoConstraints(next.mConstraints, set)) {
++          continue;
++        }
++        const auto mode = H::GetCameraResizeMode(next.mConstraints, aPrefs)
++                              .map(&ToDistanceCalculation)
++                              .valueOr(kFitness);
++        next.mDistance = GetDistance(next.mCapability, next.mConstraints, mode);
++        if (next.mDistance != UINT32_MAX) {
++          accepted.AppendElement(std::move(next));
++        }
++      }
++      if (!accepted.IsEmpty()) {
++        candidateSet = std::move(accepted);
++      }
++    }
++    TrimLessFitCandidates(candidateSet);
++    // Native defaults break ties only after basic ideal fitness is minimized.
++    MediaTrackConstraintSet prefs;
++    prefs.mWidth.Construct().SetAsLong() = aPrefs.GetWidth();
++    prefs.mHeight.Construct().SetAsLong() = aPrefs.GetHeight();
++    NormalizedConstraintSet defaults(prefs, false);
++    for (auto& candidate : candidateSet) {
++      candidate.mDistance =
++          GetDistance(candidate.mCapability, defaults, aCalculate);
++    }
++    TrimLessFitCandidates(candidateSet);
++    aCapability = candidateSet[0].mCapability;
++    aConstraints = candidateSet[0].mConstraints;
++    return true;
+   }
+ 
+   // First, filter capabilities by required constraints (min, max, exact).
+@@ -1160,6 +1380,12 @@
+ void MediaEngineRemoteVideoSource::GetSettings(
+     MediaTrackSettings& aOutSettings) const {
+   aOutSettings = *mSettings;
++  if (mCapEngine == camera::CameraEngine && aOutSettings.mWidth.WasPassed() &&
++      aOutSettings.mHeight.WasPassed() && aOutSettings.mHeight.Value() > 0) {
++    aOutSettings.mAspectRatio.Construct(
++        MediaConstraintsHelper::VideoAspectRatio(aOutSettings.mWidth.Value(),
++                                                 aOutSettings.mHeight.Value()));
++  }
+ }
+ 
+ void MediaEngineRemoteVideoSource::GetCapabilities(

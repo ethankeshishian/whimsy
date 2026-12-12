@@ -2,9 +2,11 @@
   "groups": [
     {
       "version": "1.24b-w3-dev.1833",
-      "date": "2026-12-10",
-      "title": "Clearer grids in dark mode",
+      "date": "2026-12-11",
+      "title": "Steadier video calls and clearer grids",
       "fixed": [
+        "Pressing Shift, Command, Option, or Control on its own in a Chromium tab no longer quits Whimsy, which could happen during Google Meet calls.",
+        "Cameras in Firefox tabs follow a site's requested shape, so Google Meet and other video sites get the same widescreen picture they get in Chromium browsers.",
         "Automatic dark mode keeps dark squares and cells distinct from the darkened page, so crossword grids and similar layouts on sites like crosswithfriends.com keep their shape.",
         "Scrollbars and form controls on pages darkened by automatic dark mode are dark too, including scroll areas inside the page, while scrollbars a site colours itself keep their colours."
       ]

@@ -1,0 +1,11 @@
+diff --git a/dom/webidl/MediaTrackSettings.webidl b/dom/webidl/MediaTrackSettings.webidl
+--- a/dom/webidl/MediaTrackSettings.webidl
++++ b/dom/webidl/MediaTrackSettings.webidl
+@@ -9,6 +9,7 @@
+ dictionary MediaTrackSettings {
+     long      width;
+     long      height;
++    double    aspectRatio;
+     double    frameRate;
+     DOMString facingMode;
+     DOMString resizeMode;

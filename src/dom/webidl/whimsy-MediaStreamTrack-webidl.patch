@@ -1,0 +1,11 @@
+diff --git a/dom/webidl/MediaStreamTrack.webidl b/dom/webidl/MediaStreamTrack.webidl
+--- a/dom/webidl/MediaStreamTrack.webidl
++++ b/dom/webidl/MediaStreamTrack.webidl
+@@ -72,6 +72,7 @@
+ dictionary MediaTrackConstraintSet {
+     ConstrainLong width;
+     ConstrainLong height;
++    ConstrainDouble aspectRatio;
+     ConstrainDouble frameRate;
+     ConstrainDOMString facingMode;
+     ConstrainDOMString resizeMode;
