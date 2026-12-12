@@ -357,6 +357,29 @@ DEV_KEPT = 5
 LOCAL_DEV_KEPT = 2
 
 
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+              "LaunchServices.framework/Support/lsregister")
+
+
+def unregister_apps(folder):
+    """Drop Launch Services records for the .app bundles in `folder` before it
+    is deleted. Records left behind for deleted bundles piled up (334 by
+    12-11), and macOS's purge daemon retried every one of them for hours
+    when the disk ran low. Best effort."""
+    apps = []
+    for root, dirs, _ in os.walk(folder):
+        for d in list(dirs):
+            if d.endswith(".app"):
+                apps.append(os.path.join(root, d))
+                dirs.remove(d)  # nested helper apps go with their parent
+    for app in apps:
+        try:
+            subprocess.run([LSREGISTER, "-u", app], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return apps
+
+
 def prune_local_dev_copies(keep=LOCAL_DEV_KEPT):
     """Delete all but the newest `keep` local Dev build folders in WORK.
     Only folders named v<version>-dev.<N> are candidates. Best effort, like
@@ -372,6 +395,7 @@ def prune_local_dev_copies(keep=LOCAL_DEV_KEPT):
             dev.append((int(m.group(1)), name))
     for _, name in sorted(dev, reverse=True)[keep:]:
         print(f"publish: removing old local Dev copy {name}", flush=True)
+        unregister_apps(os.path.join(WORK, name))
         try:
             shutil.rmtree(os.path.join(WORK, name))
         except OSError as e:

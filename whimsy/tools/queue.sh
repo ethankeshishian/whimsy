@@ -132,6 +132,13 @@ kill_tree() {
 guard_memory() {
   local pid=$1 t=$2 poll=${WHIMSY_MEM_POLL:-5} limit=${WHIMSY_MEM_CRITICAL_SECS:-30} since=
   while kill -0 $pid 2>/dev/null; do
+    if disk_below ${WHIMSY_DISK_FLOOR_GB:-6}; then
+      echo "queue: stopped $t: only $(free_gb) GB of disk left (macOS would start purging hard and starve the Mac). Free space, then run it again." >> $Q/out/$t.out
+      echo "disk under ${WHIMSY_DISK_FLOOR_GB:-6} GB" > $Q/out/$t.stopped
+      echo "stop $t: disk under ${WHIMSY_DISK_FLOOR_GB:-6} GB $(date '+%F %T')"
+      kill_tree TERM $pid; sleep 10; kill_tree KILL $pid
+      return
+    fi
     if [ "$(pressure)" = 4 ]; then
       : ${since:=$(date +%s)}
       if [ $(( $(date +%s) - since )) -ge $limit ]; then
@@ -154,20 +161,66 @@ wait_for_memory() {
   echo "memory pressure eased $(date '+%F %T')"
 }
 
+# Disk. macOS's purge daemon (CacheDelete's `deleted`) goes to critical
+# urgency when the data volume runs low. On 12-10/11, at 96-99% full, it ran
+# at 350% CPU for 20 hours retrying hundreds of stale app registrations,
+# swap filled, load passed 140, and every verify timed out in different
+# files. So a ticket waits to start while free space is under
+# WHIMSY_DISK_MIN_GB (after pruning Whimsy's own old run folders), and a
+# running ticket that drives it under WHIMSY_DISK_FLOOR_GB is stopped.
+# WHIMSY_FREE_FILE stands in for df in the tools' tests.
+free_gb() {
+  if [ -n "${WHIMSY_FREE_FILE:-}" ]; then cat $WHIMSY_FREE_FILE 2>/dev/null || echo 999
+  else df -g ${WHIMSY_DISK_VOLUME:-/System/Volumes/Data} 2>/dev/null | awk 'NR==2{print $4}'; fi
+}
+disk_below() { [ "$(free_gb)" -lt $1 ]; }
+prune_runs() {
+  # Run folders (lanes and verifies) older than WHIMSY_RUNS_KEEP_DAYS go;
+  # the newest folder of each lane always stays.
+  local lane d
+  for lane in $WHIMSY_RUNS/*(N/); do
+    ls -td $lane/2*(N/) | tail -n +2 | while read -r d; do
+      [ -n "$(find $d -maxdepth 0 -mtime +${WHIMSY_RUNS_KEEP_DAYS:-14})" ] && rm -rf $d
+    done
+  done
+}
+wait_for_disk() {
+  local min=${WHIMSY_DISK_MIN_GB:-15}
+  disk_below $min || { rm -f $Q/disk-low; return 0; }
+  prune_runs
+  disk_below $min || return 0
+  echo "wait $1: only $(free_gb) GB free, tickets need ${min} GB $(date '+%F %T')"
+  echo "only $(free_gb) GB free; tickets wait for ${min} GB. Free space on the Mac (Whimsy's own old runs are already pruned)." > $Q/disk-low
+  while disk_below $min; do sleep ${WHIMSY_DISK_POLL:-60}; done
+  rm -f $Q/disk-low
+  echo "disk space recovered $(date '+%F %T')"
+}
+
+# One worker at a time. On 12-11 three were alive (11, 6, and 0 days old):
+# two picked the same pending ticket, the loser's mv failed, its zsh exited
+# 127, and that overwrote the winner's real exit code. So a worker exits if
+# another live one owns worker.pid, checks again before every ticket, and a
+# ticket belongs to whoever's mv into running/ succeeds.
+other_worker() { local p=$(cat $Q/worker.pid 2>/dev/null); [ -n "$p" ] && [ "$p" != $$ ] && kill -0 $p 2>/dev/null; }
+drop_pid() { [ "$(cat $Q/worker.pid 2>/dev/null)" = "$$" ] && rm -f $Q/worker.pid; }
+
 worker() {
+  other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) already runs; exiting"; exit 0; }
   echo $$ > $Q/worker.pid
   child= guard=
-  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; rm -f $Q/worker.pid; exit 143; }
+  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; drop_pid; exit 143; }
   trap cleanup INT TERM
   echo "worker $$ started $(date '+%F %T')"
   while :; do
-    [ -f $Q/stop ] && { rm -f $Q/stop; echo "worker $$ stopping"; rm -f $Q/worker.pid; exit 0; }
+    [ -f $Q/stop ] && { rm -f $Q/stop; echo "worker $$ stopping"; drop_pid; exit 0; }
+    other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) owns the queue; exiting"; exit 0; }
     job=$(ls $Q/pending 2>/dev/null | sort | head -1)
     [ -n "$job" ] || { sleep 3; continue; }
     t=${job%.job}
     wait_for_memory $t
+    wait_for_disk $t
     take_lock
-    mv $Q/pending/$job $Q/running/$job
+    mv $Q/pending/$job $Q/running/$job 2>/dev/null || { drop_lock; continue; }
     date +%s > $Q/out/$t.started
     echo "run $t $(date '+%F %T')"
     zsh $Q/running/$job > $Q/out/$t.out 2>&1 &
@@ -193,6 +246,7 @@ worker() {
 }
 
 status() {
+  [ -f $Q/disk-low ] && echo "disk: $(cat $Q/disk-low)"
   echo "worker: $(worker_alive && echo "running (pid $(cat $Q/worker.pid))" || echo stopped)"
   if [ -d $L ]; then echo "engine lock: held by pid $(cat $L/pid 2>/dev/null) ($(ps -p $(cat $L/pid 2>/dev/null) -o etime= 2>/dev/null | tr -d ' ') elapsed)"; else echo "engine lock: free"; fi
   for j in $Q/running/*.job(N); do t=${${j:t}%.job}; echo "running: $t since $(date -r $(cat $Q/out/$t.started) '+%T')"; done

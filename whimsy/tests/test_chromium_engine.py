@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -191,6 +192,25 @@ class PublishTests(unittest.TestCase):
         self.assertIn("--prerelease", gh_calls[0])
         self.assertIn("--latest=false", gh_calls[0])
         self.assertEqual(pages_calls[0][0], engine.pages_path("dev"))
+
+    def test_pruned_dev_copies_are_unregistered_before_removal(self):
+        work = Path(tempfile.mkdtemp())
+        log = work / "ls.log"
+        stub = work / "lsregister"
+        stub.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n")
+        stub.chmod(0o755)
+        for n in (1, 2, 3):
+            (work / f"v1.0-dev.{n}" / "Whimsy.app" / "Contents" / "Helper.app").mkdir(parents=True)
+        (work / "v1.0").mkdir()
+        saved = (publish.WORK, publish.LSREGISTER)
+        publish.WORK, publish.LSREGISTER = str(work), str(stub)
+        try:
+            publish.prune_local_dev_copies(keep=2)
+        finally:
+            publish.WORK, publish.LSREGISTER = saved
+        self.assertEqual(sorted(x.name for x in work.iterdir() if x.is_dir()), ["v1.0", "v1.0-dev.2", "v1.0-dev.3"])
+        self.assertEqual(log.read_text().split("\n")[:-1], [f"-u {work}/v1.0-dev.1/Whimsy.app"])
+        shutil.rmtree(work)
 
 
 class AgreementTests(unittest.TestCase):
