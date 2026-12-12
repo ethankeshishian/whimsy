@@ -80,7 +80,7 @@ diff --git a/dom/media/webrtc/MediaTrackConstraints.cpp b/dom/media/webrtc/Media
      LogConstraintRange(c.mFrameRate);
      LogConstraintStringRange(c.mMediaSource);
      LogConstraintStringRange(c.mFacingMode);
-@@ -575,6 +612,186 @@
+@@ -575,6 +612,198 @@
  }
  
  /* static */
@@ -147,12 +147,24 @@ diff --git a/dom/media/webrtc/MediaTrackConstraints.cpp b/dom/media/webrtc/Media
 +    aRange.Intersect(aOther);
 +    return true;
 +  };
++  const auto intersectString = [](auto& aRange, const auto& aOther) {
++    if (!aRange.Intersects(aOther)) {
++      return false;
++    }
++    // An empty exact set allows any string, rather than no strings.
++    if (aRange.mExact.empty()) {
++      aRange.mExact = aOther.mExact;
++    } else {
++      aRange.Intersect(aOther);
++    }
++    return true;
++  };
 +  if (!intersect(c.mWidth, aSet.mWidth) ||
 +      !intersect(c.mHeight, aSet.mHeight) ||
 +      !intersect(c.mAspectRatio, aSet.mAspectRatio) ||
 +      !intersect(c.mFrameRate, aSet.mFrameRate) ||
-+      !intersect(c.mFacingMode, aSet.mFacingMode) ||
-+      !intersect(c.mResizeMode, aSet.mResizeMode)) {
++      !intersectString(c.mFacingMode, aSet.mFacingMode) ||
++      !intersectString(c.mResizeMode, aSet.mResizeMode)) {
 +    return false;
 +  }
 +  aConstraints = c;

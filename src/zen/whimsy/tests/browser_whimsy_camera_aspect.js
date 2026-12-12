@@ -148,6 +148,50 @@ add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
         1,
       );
       checkCameraAspect(square, 1, "applyConstraints with an exact ratio");
+      const native = await applyCameraAspect(
+        browser,
+        {
+          aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+          advanced: [
+            {
+              facingMode: "environment",
+              resizeMode: "none",
+              aspectRatio: 4 / 3,
+            },
+          ],
+        },
+        4 / 3,
+      );
+      checkCameraAspect(
+        native,
+        4 / 3,
+        "applyConstraints accepts advanced strings",
+      );
+      is(
+        native.settings.resizeMode,
+        "none",
+        "Reconfigured native mode is reported",
+      );
+      const skipped = await applyCameraAspect(
+        browser,
+        {
+          aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+          advanced: [
+            { facingMode: "user", resizeMode: "none", aspectRatio: 1 },
+          ],
+        },
+        WIDE_CAMERA_RATIO,
+      );
+      checkCameraAspect(
+        skipped,
+        WIDE_CAMERA_RATIO,
+        "Unsupported facing mode is skipped",
+      );
+      is(
+        skipped.settings.resizeMode,
+        "crop-and-scale",
+        "Skipped strings do not change resize mode",
+      );
       const restored = await applyCameraAspect(browser, {}, 4 / 3);
       checkCameraAspect(
         restored,
@@ -159,7 +203,7 @@ add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
 });
 
 add_task(async function test_camera_aspect_dimensions_and_advanced() {
-  for (const [constraints, ratio, width, height, label] of [
+  for (const [constraints, ratio, width, height, label, resizeMode] of [
     [{ aspectRatio: { exact: 1 } }, 1, 480, 480, "Exact square"],
     [
       { width: { ideal: 1280 }, aspectRatio: { ideal: WIDE_CAMERA_RATIO } },
@@ -214,6 +258,79 @@ add_task(async function test_camera_aspect_dimensions_and_advanced() {
       640,
       480,
       "Advanced native mode reports the selected resizeMode",
+      "none",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [{ facingMode: "environment", aspectRatio: 1 }],
+      },
+      1,
+      480,
+      480,
+      "Advanced supported facing mode is accepted",
+      "crop-and-scale",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [{ facingMode: "user", aspectRatio: 1 }],
+      },
+      WIDE_CAMERA_RATIO,
+      640,
+      360,
+      "Advanced unsupported facing mode is skipped atomically",
+      "crop-and-scale",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [
+          { facingMode: "environment", resizeMode: "none", aspectRatio: 4 / 3 },
+          { facingMode: "user", resizeMode: "crop-and-scale", aspectRatio: 1 },
+        ],
+      },
+      4 / 3,
+      640,
+      480,
+      "Conflicting later advanced strings retain the accepted native mode",
+      "none",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [{ resizeMode: "unsupported", aspectRatio: 1 }],
+      },
+      WIDE_CAMERA_RATIO,
+      640,
+      360,
+      "Advanced unsupported resize mode is skipped atomically",
+      "crop-and-scale",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [{ resizeMode: "none", aspectRatio: 1 }],
+      },
+      WIDE_CAMERA_RATIO,
+      640,
+      360,
+      "Advanced native mode with impossible ratio is skipped atomically",
+      "crop-and-scale",
+    ],
+    [
+      {
+        aspectRatio: { ideal: WIDE_CAMERA_RATIO },
+        advanced: [
+          { resizeMode: "none" },
+          { resizeMode: "crop-and-scale", aspectRatio: 1 },
+        ],
+      },
+      4 / 3,
+      640,
+      480,
+      "Conflicting resize mode cannot discard an earlier exact string",
+      "none",
     ],
     [
       {
@@ -232,11 +349,11 @@ add_task(async function test_camera_aspect_dimensions_and_advanced() {
       checkCameraAspect(snapshot, ratio, label);
       is(snapshot.settings.width, width, `${label}: width`);
       is(snapshot.settings.height, height, `${label}: height`);
-      if (constraints.advanced?.[0]?.resizeMode) {
+      if (resizeMode) {
         is(
           snapshot.settings.resizeMode,
-          "none",
-          "The accepted advanced resizeMode is reported",
+          resizeMode,
+          `${label}: the selected resizeMode is reported`,
         );
       }
     });

@@ -9,7 +9,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
  
    // Main thread only.
    const RefPtr<media::Refcountable<dom::MediaTrackSettings>> mSettings;
-@@ -159,6 +160,52 @@
+@@ -159,6 +160,55 @@
    return u"Fake Video Group"_ns;
  }
  
@@ -23,6 +23,8 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
 +  const gfx::IntSize defaults(
 +      aPrefs.mWidth ? aPrefs.mWidth : VIDEO_WIDTH_DEFAULT,
 +      aPrefs.mHeight ? aPrefs.mHeight : VIDEO_HEIGHT_DEFAULT);
++  const Maybe<nsString> facingMode = Some(NS_ConvertASCIItoUTF16(
++      GetEnumString(VideoFacingModeEnum::Environment)));
 +  const auto choose = [&](const NormalizedConstraintSet& c) {
 +    const bool crop =
 +        H::GetCameraResizeMode(c, aPrefs).valueOr(VideoResizeModeEnum::None) ==
@@ -30,7 +32,8 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
 +    const nsString mode = NS_ConvertASCIItoUTF16(
 +        GetEnumString(crop ? VideoResizeModeEnum::Crop_and_scale
 +                           : VideoResizeModeEnum::None));
-+    if (H::FitnessDistance(Some(mode), c.mResizeMode) == UINT32_MAX ||
++    if (H::FitnessDistance(facingMode, c.mFacingMode) == UINT32_MAX ||
++        H::FitnessDistance(Some(mode), c.mResizeMode) == UINT32_MAX ||
 +        (crop ? H::FeasibilityDistance(double(aPrefs.mFPS), c.mFrameRate)
 +              : H::FitnessDistance(double(aPrefs.mFPS), c.mFrameRate)) ==
 +            UINT32_MAX) {
@@ -62,7 +65,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
  uint32_t MediaEngineFakeVideoSource::GetBestFitnessDistance(
      const nsTArray<const NormalizedConstraintSet*>& aConstraintSets,
      const MediaEnginePrefs& aPrefs) const {
-@@ -167,6 +214,30 @@
+@@ -167,6 +217,31 @@
    uint64_t distance = 0;
  
  #ifdef MOZ_WEBRTC
@@ -82,7 +85,8 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
 +    if (!size) {
 +      return UINT32_MAX;
 +    }
-+    const Maybe<nsString> facingMode;
++    const Maybe<nsString> facingMode = Some(NS_ConvertASCIItoUTF16(
++        GetEnumString(VideoFacingModeEnum::Environment)));
 +    const uint64_t distance =
 +        uint64_t(
 +            MediaConstraintsHelper::VideoSizeFitnessDistance(*size, combined)) +
@@ -93,7 +97,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
    // distance is read from first entry only
    if (aConstraintSets.Length() >= 1) {
      const auto* cs = aConstraintSets.ElementAt(0);
-@@ -197,6 +268,8 @@
+@@ -197,6 +272,8 @@
      MediaTrackSettings& aOutSettings) const {
    MOZ_ASSERT(NS_IsMainThread());
    aOutSettings = *mSettings;
@@ -102,7 +106,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
  }
  
  void MediaEngineFakeVideoSource::GetCapabilities(
-@@ -227,6 +300,13 @@
+@@ -227,6 +304,13 @@
    heightRange.mMin.Construct(1);
    aOutCapabilities.mHeight.Construct(heightRange);
  
@@ -116,7 +120,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
    dom::DoubleRange frameRateRange;
    frameRateRange.mMax.Construct(double(MediaEnginePrefs::DEFAULT_VIDEO_FPS));
    frameRateRange.mMin.Construct(0);
-@@ -248,16 +328,38 @@
+@@ -248,16 +332,38 @@
    mOpts.mWidth = aPrefs.mWidth ? aPrefs.mWidth : VIDEO_WIDTH_DEFAULT;
    mOpts.mHeight = aPrefs.mHeight ? aPrefs.mHeight : VIDEO_HEIGHT_DEFAULT;
  
@@ -160,7 +164,7 @@ diff --git a/dom/media/webrtc/MediaEngineFake.cpp b/dom/media/webrtc/MediaEngine
  
    mOpts.mWidth = std::clamp(mOpts.mWidth, 1, VIDEO_WIDTH_MAX);
    mOpts.mHeight = std::clamp(mOpts.mHeight, 1, VIDEO_HEIGHT_MAX);
-@@ -352,6 +454,59 @@
+@@ -352,6 +458,59 @@
  nsresult MediaEngineFakeVideoSource::Reconfigure(
      const MediaTrackConstraints& aConstraints, const MediaEnginePrefs& aPrefs,
      const char** aOutBadConstraint) {
