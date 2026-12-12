@@ -290,6 +290,25 @@ def check_init_manifest():
             problems.append(f"{path}: INIT_TIERS {name!r} is first-use with no trigger, so it never runs")
 
 
+def check_test_manifests():
+    """Browser-chrome manifests take prefs only in [DEFAULT]. A per-test prefs
+    list makes the harness refuse the whole manifest, so no test in it runs,
+    while a lane's single-file run still passes."""
+    import tomllib
+    for path in sorted(glob.glob("src/**/browser*.toml", recursive=True)):
+        try:
+            data = tomllib.load(open(path, "rb"))
+        except Exception as e:
+            problems.append(f"{path}: not valid TOML: {e}")
+            continue
+        for section, value in data.items():
+            if section != "DEFAULT" and isinstance(value, dict) and "prefs" in value:
+                problems.append(
+                    f"{path}: [{section!r}] sets prefs; browser-chrome allows prefs only in "
+                    "[DEFAULT]. Set them in the test with SpecialPowers.pushPrefEnv"
+                )
+
+
 files = changed_files()
 known = ftl_ids()
 check_js_syntax(files)
@@ -307,6 +326,7 @@ check_patches()
 check_urls()
 check_icon_packs()
 check_init_manifest()
+check_test_manifests()
 
 overlay = subprocess.run([sys.executable, "whimsy/overlay.py", "check"], capture_output=True, text=True)
 if overlay.returncode:
