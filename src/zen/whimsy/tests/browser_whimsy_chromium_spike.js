@@ -328,15 +328,15 @@ async function startUntrustedTLSServer() {
 }
 
 // ---------------------------------------------------------------------------
-// The spike's own events (spike-cert, spike-permission, spike-media) aren't
-// part of the seam, so the test answers them. Anything nobody answers is
-// refused, so no request is left hanging.
+// The spike answers its private requests and the common media event.
+// Unsupported permission diagnostics have no req: native already dismissed
+// them. Anything else nobody answers is refused.
 
 const gSpikeEvents = [];
 let gSpikeResponder = null;
 const gOrigOnNativeEvent = WhimsyEngineTabs._onNativeEvent;
 WhimsyEngineTabs._onNativeEvent = function (tab, id, type, data) {
-  if (typeof type == "string" && type.startsWith("spike-")) {
+  if (typeof type == "string" && (type.startsWith("spike-") || type == "media")) {
     let parsed = {};
     try {
       parsed = JSON.parse(data);
@@ -353,7 +353,7 @@ WhimsyEngineTabs._onNativeEvent = function (tab, id, type, data) {
     } catch (e) {
       info(`spike responder threw: ${e}`);
     }
-    if (answer !== undefined) {
+    if (answer !== undefined && parsed.req !== undefined) {
       const reply =
         answer ||
         (type == "spike-permission" ? { result: "deny" } : { allow: false });
@@ -1127,55 +1127,19 @@ spike_task(async function test_gate10_handlers() {
     `confirm() Cancel -> ${conf}, prompt() -> ${prm}`
   );
 
-  // Permission prompts reach OnShowPermissionPrompt; Gecko's doorhanger
-  // anchors to the tab in below mode while CEF waits.
-  let panelInfo = null;
-  gSpikeResponder = entry => {
-    if (entry.type != "spike-permission") {
-      return null;
-    }
-    // Answered once the doorhanger has been looked at.
-    return undefined;
-  };
+  // Unsupported permission prompts are explicitly dismissed: Alloy's
+  // default IGNORE can leave the page waiting forever.
   const permStart = gSpikeEvents.length;
-  const geoP = evalIn(tab, GEO_SCRIPT.replace("5000)", "15000)"), 20000);
-  const permEvent = await waitFor(
-    () => gSpikeEvents.slice(permStart).find(e => e.type == "spike-permission"),
-    8000
-  );
-  if (permEvent) {
-    const shown = BrowserTestUtils.waitForEvent(PopupNotifications.panel, "popupshown");
-    PopupNotifications.show(
-      browser,
-      "whimsy-chromium-spike-geo",
-      `${permEvent.data.origin} wants your location`,
-      "geo-notification-icon",
-      { label: "Allow", accessKey: "A", callback() {} },
-      [{ label: "Block", accessKey: "B", callback() {} }]
-    );
-    await Promise.race([shown, timeout(5000)]);
-    WhimsyEngineTabs.syncLayout(window);
-    const pr = PopupNotifications.panel.getOuterScreenRect();
-    const px = pr.left - window.mozInnerScreenX + pr.width / 2;
-    const py = pr.top - window.mozInnerScreenY + pr.height / 2;
-    panelInfo = {
-      state: PopupNotifications.panel.state,
-      anchor: PopupNotifications.panel.anchorNode?.id || "",
-      rect: [pr.left, pr.top, pr.width, pr.height],
-      hit: svc().hitTestAt(state.id, px, py),
-      exclusions: WhimsyEngineTabs.collectOverlayExclusions(window).length,
-    };
-    PopupNotifications.getNotification("whimsy-chromium-spike-geo", browser)?.remove();
-    svc().respond(state.id, permEvent.data.req, JSON.stringify({ result: "deny" }));
-  }
-  const geoResult = await geoP;
-  measure(10, "permission handler", { permEvent: permEvent?.data, panelInfo, geoResult });
+  const geoResult = await evalIn(tab, GEO_SCRIPT, 8000);
+  const permEvent = gSpikeEvents.slice(permStart).find(e => e.type == "spike-permission");
+  measure(10, "permission handler", { permEvent: permEvent?.data, geoResult });
   gate(
     10,
-    permEvent && (permEvent.data.requested & GEO) && panelInfo?.state == "open"
+    permEvent && (permEvent.data.requested & GEO) &&
+      permEvent.data.result == "dismiss" && geoResult.startsWith("error 1 ")
       ? "PASS"
       : "FAIL",
-    `geolocation reached OnShowPermissionPrompt (requested ${permEvent?.data?.requested}); a Gecko doorhanger anchored on "${panelInfo?.anchor}" opened (${panelInfo?.state}, hit test ${panelInfo?.hit}); deny -> "${geoResult}"`
+    `geolocation reached OnShowPermissionPrompt and was dismissed; page got "${geoResult}"`
   );
 
   gSpikeResponder = () => null;
@@ -1190,11 +1154,11 @@ spike_task(async function test_gate10_handlers() {
 
   const mStart = gSpikeEvents.length;
   const cam = await evalIn(tab, CAM_SCRIPT, 8000);
-  const mEvent = gSpikeEvents.slice(mStart).find(e => e.type == "spike-media");
+  const mEvent = gSpikeEvents.slice(mStart).find(e => e.type == "media");
   gate(
     10,
-    mEvent ? "PASS" : "FAIL",
-    `camera: ${mEvent ? `reached OnRequestMediaAccessPermission (requested ${mEvent.data.requested}, origin ${mEvent.data.origin})` : "no media request"}; refused -> "${cam}"`
+    mEvent?.data.camera && cam.startsWith("rejected ") ? "PASS" : "FAIL",
+    `camera: ${mEvent ? `reached OnRequestMediaAccessPermission (camera ${mEvent.data.camera}, origin ${mEvent.data.origin})` : "no media request"}; refused -> "${cam}"`
   );
 });
 

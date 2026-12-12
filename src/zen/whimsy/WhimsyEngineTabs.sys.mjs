@@ -1850,13 +1850,13 @@ export const WhimsyEngineTabs = {
 
   _mediaWindowId: 0x7f000000,
 
-  // The capture devices WebKit uses (the system defaults).
+  // The capture devices the engine uses (the system defaults).
   _captureDevices(engine) {
     return parseJSON(this._svc(engine)?.defaultCaptureDevices?.() ?? "{}");
   },
 
   // Camera and microphone: Gecko's sharing doorhanger and site permissions.
-  // WebRTCParent's prompt runs on a stand-in actor for the WebKit page.
+  // WebRTCParent's prompt runs on a stand-in actor for the engine page.
   async _onMedia(tab, state, id, info) {
     const answer = allow =>
       this._respond(id, info.req, { allow: !!allow }, state.engine);

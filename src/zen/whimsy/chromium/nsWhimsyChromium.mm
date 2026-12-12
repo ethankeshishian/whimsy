@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -999,11 +1000,13 @@ void AnswerPending(uint32_t aReq, NSDictionary* aAnswer) {
     }
     case PendingKind::Permission: {
       auto* cb = static_cast<cef_permission_prompt_callback_t*>(p.mCallback);
+      // The common media prompt answers {allow}; retain the explicit result
+      // form for native callers and the spike.
       NSString* result = aAnswer[@"result"];
       cef_permission_request_result_t r = CEF_PERMISSION_RESULT_DISMISS;
-      if ([result isEqual:@"accept"]) {
+      if ([aAnswer[@"allow"] boolValue] || [result isEqual:@"accept"]) {
         r = CEF_PERMISSION_RESULT_ACCEPT;
-      } else if ([result isEqual:@"deny"]) {
+      } else if (aAnswer[@"allow"] || [result isEqual:@"deny"]) {
         r = CEF_PERMISSION_RESULT_DENY;
       } else if ([result isEqual:@"ignore"]) {
         r = CEF_PERMISSION_RESULT_IGNORE;
@@ -3400,12 +3403,26 @@ int CEF_CALLBACK OnRequestMediaAccess(cef_permission_handler_t*,
     Rel(aCallback);
     return 0;
   }
+  constexpr uint32_t devices = CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE |
+                               CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE;
+  // The common prompt covers devices, not desktop capture. Never retain an
+  // unsupported request: Alloy has no screen picker to answer it later.
+  if (!aRequested || (aRequested & ~devices)) {
+    aCallback->cancel(aCallback);
+    Rel(aCallback);
+    return 1;
+  }
+  const bool camera =
+      (aRequested & CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE) != 0;
+  const bool microphone =
+      (aRequested & CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE) != 0;
   uint32_t req =
       AddPending(PendingKind::Media, entry->mId, aCallback, aRequested);
-  NotifyListener(entry->mId, @"spike-media",
+  NotifyListener(entry->mId, @"media",
                  ToJSON(@{@"req" : @(req),
                           @"origin" : FromCef(aOrigin),
-                          @"requested" : @(aRequested)}));
+                          @"camera" : @(camera),
+                          @"microphone" : @(microphone)}));
   return 1;
 }
 
@@ -3420,13 +3437,31 @@ int CEF_CALLBACK OnShowPermissionPrompt(
     Rel(aCallback);
     return 0;
   }
+  constexpr uint32_t devices =
+      CEF_PERMISSION_TYPE_CAMERA_STREAM | CEF_PERMISSION_TYPE_MIC_STREAM;
+  if (!aRequested || (aRequested & ~devices)) {
+    // CEF's Alloy default is IGNORE, which can leave page promises pending.
+    // Explicitly dismiss unsupported prompts. Notifications use the page shim.
+    // Diagnostic only: there is no pending callback for the spike to answer.
+    NotifyListener(entry->mId, @"spike-permission",
+                   ToJSON(@{@"promptId" : @(aPromptId),
+                            @"origin" : FromCef(aOrigin),
+                            @"requested" : @(aRequested),
+                            @"result" : @"dismiss"}));
+    aCallback->cont(aCallback, CEF_PERMISSION_RESULT_DISMISS);
+    Rel(aCallback);
+    return 1;
+  }
+  const bool camera = (aRequested & CEF_PERMISSION_TYPE_CAMERA_STREAM) != 0;
+  const bool microphone = (aRequested & CEF_PERMISSION_TYPE_MIC_STREAM) != 0;
   uint32_t req =
       AddPending(PendingKind::Permission, entry->mId, aCallback, aRequested);
-  NotifyListener(entry->mId, @"spike-permission",
+  NotifyListener(entry->mId, @"media",
                  ToJSON(@{@"req" : @(req),
                           @"promptId" : @(aPromptId),
                           @"origin" : FromCef(aOrigin),
-                          @"requested" : @(aRequested)}));
+                          @"camera" : @(camera),
+                          @"microphone" : @(microphone)}));
   return 1;
 }
 
@@ -6055,8 +6090,48 @@ nsWhimsyChromium::NotifyAction(uint32_t aId, const nsAString& aEpoch,
 
 NS_IMETHODIMP
 nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
+  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
   aOut.AssignLiteral("{}");
+  Class deviceClass = NSClassFromString(@"AVCaptureDevice");
+  if (!deviceClass) {
+    [[NSBundle bundleWithPath:@"/System/Library/Frameworks/AVFoundation.framework"]
+        load];
+    deviceClass = NSClassFromString(@"AVCaptureDevice");
+  }
+  SEL defaultSel = NSSelectorFromString(@"defaultDeviceWithMediaType:");
+  if (!deviceClass || ![deviceClass respondsToSelector:defaultSel]) {
+    return NS_OK;
+  }
+  NSMutableDictionary* result = [NSMutableDictionary dictionary];
+  // AVMediaTypeVideo and AVMediaTypeAudio.
+  NSDictionary* kinds = @{@"camera" : @"vide", @"microphone" : @"soun"};
+  for (NSString* kind in kinds) {
+    id device = ((id (*)(id, SEL, id))objc_msgSend)(deviceClass, defaultSel,
+                                                    kinds[kind]);
+    if (!device) {
+      continue;
+    }
+    id name = [device valueForKey:@"localizedName"];
+    id uid = [device valueForKey:@"uniqueID"];
+    if (![name isKindOfClass:[NSString class]] || ![name length]) {
+      continue;
+    }
+    result[kind] = @{
+      @"name" : name,
+      @"id" : [uid isKindOfClass:[NSString class]] ? uid : name,
+    };
+  }
+  NSData* json = [NSJSONSerialization dataWithJSONObject:result
+                                                 options:0
+                                                   error:nil];
+  if (json) {
+    NSString* str = [[[NSString alloc] initWithData:json
+                                           encoding:NSUTF8StringEncoding]
+        autorelease];
+    nsCocoaUtils::GetStringForNSString(str, aOut);
+  }
   return NS_OK;
+  NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
 }
 
 // W32 gaps: the renderer that hosts the tab's main frame (RendererPidFor),
