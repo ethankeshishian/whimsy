@@ -35,6 +35,11 @@ print("")
 EOF
 )
 [ -z "$why" ] || fail "$why"
+# publish.py refuses a Dev build without a reviewed changelog group named for
+# its exact version, but only after the 2-hour build; refuse before it instead.
+# (12-11: a group named dev.1833 met a build numbered dev.1850.)
+notes=$(python3 -c 'import sys; sys.path.insert(0, "whimsy"); import generate_changelog, version; print(generate_changelog.missing(version.describe(".")["version"], ".") or "")')
+[ -z "$notes" ] || { echo "ship: refused: $notes (the version counts commits, so name the group for the commit that adds it)"; exit 1; }
 echo "ship: dev $(git rev-parse --short HEAD) has a green full verify of its own build"
 [ $check = 1 ] && exit 0
 exec $WHIMSY_TOOLS/queue.sh run --name ship -- npm run ship
