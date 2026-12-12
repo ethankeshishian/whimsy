@@ -89,6 +89,11 @@ if [ $vrc != 0 ]; then
   step verify red $(( $(date +%s) - ts )) "$failing failing file(s), $flaky flaky"
   { echo "$(git rev-parse --short $sha) red $(date '+%F %T'): $failing failing file(s)"; cat $run/failed.txt; } > $marker
   for f in ${(f)"$(head -12 $run/failed.txt)"}; do reasons+="failing: $f"; done
+  # A suite with no summary never ran (e.g. the harness refused a manifest);
+  # name it and its first harness ERROR, or "0 failing file(s)" hides it.
+  for suite in ${(f)"$(sed -n 's/^\([a-z-]*\): passed ?.*/\1/p' $run/verify.log)"}; do
+    reasons+="suite $suite did not run: $(grep -m1 ' ERROR ' .surfer/verify/$suite.log 2>/dev/null | sed 's/^.* ERROR //' | cut -c1-200)"
+  done
   red "verify red on $sha: $failing failing file(s) ($run/failed.txt); landings on $DEV blocked until a --fix lane turns it green"
 fi
 rm -f $marker

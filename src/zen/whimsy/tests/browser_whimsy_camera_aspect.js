@@ -110,6 +110,20 @@ async function applyCameraAspect(browser, constraints, ratio) {
   return cameraAspectSnapshot(browser);
 }
 
+// Browser-chrome manifests accept prefs only in [DEFAULT]; a per-test list
+// stops the whole manifest from running, so this file sets its own.
+add_setup(async function camera_aspect_prefs() {
+  await SpecialPowers.pushPrefEnv({ set: [
+    ["media.navigator.streams.fake", true],
+    ["media.navigator.permission.disabled", true],
+    ["media.getusermedia.window.focus_source.enabled", false],
+    ["media.navigator.video.resize_mode.enabled", true],
+    ["media.navigator.video.default_resize_mode", 1],
+    ["media.navigator.video.default_width", 640],
+    ["media.navigator.video.default_height", 480],
+  ] });
+});
+
 add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
   await withAspectCamera(
     { aspectRatio: { ideal: WIDE_CAMERA_RATIO } },
