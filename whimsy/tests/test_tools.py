@@ -748,10 +748,14 @@ class QueueTests(unittest.TestCase):
                         WHIMSY_QUEUE_YIELD="0", WHIMSY_ENGINE_BUSY=f"whimsy-test-engine-{os.path.basename(self.tmp)}",
                         # The Mac's real memory pressure must not stall or
                         # stop these tickets; tests set the level here.
-                        WHIMSY_PRESSURE_FILE=f"{self.tmp}/pressure", WHIMSY_MEM_POLL="0.2")
+                        WHIMSY_PRESSURE_FILE=f"{self.tmp}/pressure", WHIMSY_MEM_POLL="0.2",
+                        # Likewise the Mac's real free disk space.
+                        WHIMSY_FREE_FILE=f"{self.tmp}/free", WHIMSY_DISK_POLL="0.2")
         self.env.pop("WHIMSY_TICKET", None)
         self.pressure = Path(self.tmp) / "pressure"
         self.pressure.write_text("1")
+        self.free = Path(self.tmp) / "free"
+        self.free.write_text("999")
 
     def q(self, *args, timeout=60):
         return subprocess.run(["zsh", str(TOOLS / "queue.sh"), *args], env=self.env, capture_output=True, text=True, timeout=timeout)
@@ -887,6 +891,31 @@ class QueueTests(unittest.TestCase):
         self.pressure.write_text("1")
         self.assertEqual(self.q("wait", t).returncode, 0)
         self.assertEqual(out.read_text().strip(), "ran")
+        self.q("stop")
+
+    def test_a_ticket_waits_to_start_while_disk_is_low_and_old_runs_are_pruned(self):
+        runs = Path(self.tmp) / "runs" / "lane-a"
+        old, newest = runs / "20261101-000000", runs / "20261102-000000"
+        for d in (old, newest):
+            d.mkdir(parents=True)
+            os.utime(d, (time.time() - 30 * 86400,) * 2)
+        self.free.write_text("5")
+        out = Path(self.tmp) / "ran.txt"
+        t = self.q("submit", "--name", "waits", "--", "sh", "-c", f"echo ran > {out}").stdout.strip()
+        time.sleep(3)
+        self.assertFalse(out.exists(), "nothing starts while the disk is low")
+        self.assertIn("GB free", self.q("status").stdout)
+        self.assertFalse(old.exists(), "old run folders are pruned first")
+        self.assertTrue(newest.exists(), "each lane keeps its newest run")
+        self.free.write_text("999")
+        self.assertEqual(self.q("wait", t).returncode, 0)
+        self.assertEqual(out.read_text().strip(), "ran")
+        self.q("stop")
+
+    def test_a_ticket_that_fills_the_disk_is_stopped(self):
+        r = self.q("run", "--name", "filler", "--", "sh", "-c", f"echo 3 > {self.free}; sleep 60")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("GB of disk left", r.stdout)
         self.q("stop")
 
     def test_inside_a_ticket_run_executes_directly(self):
