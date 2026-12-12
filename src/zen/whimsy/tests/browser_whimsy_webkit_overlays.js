@@ -220,6 +220,51 @@ add_task(async function test_a_closed_panel_is_not_an_overlay() {
   }
 });
 
+add_task(async function test_top_layer_exclusions_escape_toolbar_clipping() {
+  // Like Zen's floating URL bar, a popover is painted by the viewport, not
+  // inside its toolbar's clip/opacity. Exercise real layout and painted pixels.
+  const ancestor = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  ancestor.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:clip;opacity:0";
+  const surface = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  surface.className = "whimsy-surface";
+  surface.setAttribute("popover", "manual");
+  surface.style.cssText = "position:fixed;inset:200px auto auto 300px;margin:0;width:240px;height:120px;padding:0;border:0;border-radius:0;background:rgb(32,192,128);color:rgb(32,192,128);opacity:1;visibility:visible";
+  ancestor.appendChild(surface);
+  document.documentElement.appendChild(ancestor);
+  try {
+    surface.showPopover();
+    const r = surface.getBoundingClientRect();
+    const expected = [Math.floor(r.left), Math.floor(r.top), Math.ceil(r.width), Math.ceil(r.height)];
+    const containsSurface = () => WhimsyEngineTabs.collectOverlayExclusions(window)
+      .some(rect => rect.slice(0, 4).every((v, i) => v == expected[i]));
+    Assert.ok(surface.matches(":popover-open"), "The surface is in the top layer");
+    Assert.equal(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), surface,
+      "The top-layer surface receives clicks outside its ancestor's clip");
+    const bitmap = await window.browsingContext.currentWindowGlobal.drawSnapshot(
+      new DOMRect(r.left + r.width / 2, r.top + r.height / 2, 1, 1), 1, "white"
+    );
+    try {
+      const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      Assert.deepEqual([...ctx.getImageData(0, 0, 1, 1).data], [32, 192, 128, 255],
+        "The surface is painted despite the clipped, transparent DOM ancestor");
+    } finally {
+      bitmap.close();
+    }
+    Assert.ok(containsSurface(), "The painted top-layer rectangle is excluded from the native hole");
+    surface.style.opacity = "0";
+    Assert.ok(!containsSurface(), "The surface's own zero opacity still removes its exclusion");
+    surface.style.opacity = "1";
+    surface.hidePopover();
+    Assert.ok(!containsSurface(), "Closing the surface removes its exclusion");
+  } finally {
+    surface.remove();
+    ancestor.remove();
+  }
+});
+
 
 add_task(async function test_webkit_native_copy_and_rounded_toast_motion() {
   const { HttpServer } = ChromeUtils.importESModule("resource://testing-common/httpd.sys.mjs");

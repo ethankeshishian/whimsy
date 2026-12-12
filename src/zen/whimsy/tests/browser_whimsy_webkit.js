@@ -832,16 +832,31 @@ add_webkit_task(async function test_overlays_first_mouse_shortcuts_and_focus_han
   closeToasts(window);
   WhimsyWebKit.syncLayout(window);
 
-  // 3. Open the command bar (#urlbar[open]) over the WebKit page: its rect is
-  //    subtracted from the hole so clicks on the command bar hit Gecko.
+  // 3. Wait for the real command-bar surface, not a stale breakout attribute.
+  // Its painted background must be subtracted from the native page's hole.
+  const urlbar = document.getElementById("urlbar");
+  const background = urlbar.querySelector(".urlbar-background");
   gURLBar.select();
   gURLBar.startQuery({ allowAutofill: false, event: new Event("command") });
   await TestUtils.waitForCondition(
-    () => gURLBar.hasAttribute("open") || gURLBar.hasAttribute("breakout-extend"),
-    "Command bar is open"
+    () => gURLBar.view.isOpen && urlbar.matches(":popover-open") &&
+      background.checkVisibility({ checkVisibilityCSS: true }) &&
+      Number(getComputedStyle(background).opacity) > 0.01 &&
+      Number(getComputedStyle(urlbar).opacity) > 0.01 &&
+      background.getBoundingClientRect().width > 1 &&
+      background.getBoundingClientRect().height > 1,
+    "Command bar view is open and its painted background is visible and laid out"
   );
   WhimsyWebKit.syncLayout(window);
-  const urlbarRect = document.getElementById("urlbar").getBoundingClientRect();
+  const backgroundRect = background.getBoundingClientRect();
+  const sources = [];
+  WhimsyEngineTabs.collectOverlayExclusions(window, sources);
+  Assert.ok(sources.some(source => source.selector == "#urlbar .urlbar-background" &&
+    source.rect.slice(0, 4).every((value, i) => value == [
+      Math.floor(backgroundRect.left), Math.floor(backgroundRect.top),
+      Math.ceil(backgroundRect.width), Math.ceil(backgroundRect.height),
+    ][i])), "The exclusion contains the painted command-bar background");
+  const urlbarRect = urlbar.getBoundingClientRect();
   const ux = Math.round(urlbarRect.left + urlbarRect.width / 2);
   const uy = Math.round(urlbarRect.top + urlbarRect.height / 2);
   Assert.equal(
@@ -849,6 +864,25 @@ add_webkit_task(async function test_overlays_first_mouse_shortcuts_and_focus_han
     "gecko",
     "Open command bar rectangle is subtracted from the hole so clicks on it hit Gecko, not WebKit"
   );
+  // Top-layer paint escapes the toolbar's clip and opacity. The native hole
+  // must follow that same ancestry even while the underlying toolbar is hidden.
+  const toolbarContainer = urlbar.parentElement;
+  const containerStyle = toolbarContainer.getAttribute("style");
+  try {
+    toolbarContainer.style.setProperty("overflow", "clip", "important");
+    toolbarContainer.style.setProperty("opacity", "0", "important");
+    Assert.ok(urlbar.matches(":popover-open"), "The command bar remains in the top layer");
+    WhimsyWebKit.syncLayout(window);
+    Assert.equal(WhimsyWebKit.hitTestAtTab(tab, ux, uy), "gecko",
+      "The visible command bar still takes Gecko clicks outside its transparent, clipped toolbar");
+  } finally {
+    if (containerStyle === null) {
+      toolbarContainer.removeAttribute("style");
+    } else {
+      toolbarContainer.setAttribute("style", containerStyle);
+    }
+    WhimsyWebKit.syncLayout(window);
+  }
   gURLBar.view.close();
   gURLBar.handleRevert();
   WhimsyWebKit.syncLayout(window);

@@ -2258,9 +2258,9 @@ export const WhimsyEngineTabs = {
       if (!el || !el.isConnected || el.hidden) {
         return false;
       }
-      // checkVisibility also checks display/content-visibility and opacity
-      // on ancestors. A toast in a faded/closed container is not painted.
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+      // Check box generation and CSS visibility here. Opacity follows the
+      // paint ancestry below; DOM ancestors above a top-layer box do not fade it.
+      if (!el.checkVisibility({ checkVisibilityCSS: true })) {
         return false;
       }
       const r = el.getBoundingClientRect();
@@ -2285,6 +2285,13 @@ export const WhimsyEngineTabs = {
             top = Math.max(top, clip.top);
             bottom = Math.min(bottom, clip.bottom);
           }
+        }
+        // A top-layer surface escapes its DOM ancestors' clips and opacity.
+        // In particular, Zen's floating URL bar can be over the page while
+        // its toolbar is clipped away. Only ancestors inside that surface
+        // participate in its visibility, as they do in Gecko's frame tree.
+        if (cur.matches(":popover-open") || cur.matches(":modal")) {
+          break;
         }
       }
       return right - left > 1 && bottom - top > 1;

@@ -93,8 +93,17 @@ async function gridPixels(browser, label) {
   return { geometry, pixels: result };
 }
 
+let gridFontInfoUpdates = 0;
+let gridFontInfoWindowDiscarded = false;
+
 async function gridPaintIdle(browser) {
-  const paints = await SpecialPowers.spawn(browser, [], async () => {
+  const fontUpdates = [];
+  const fontInfoUpdated = () => {
+    gridFontInfoUpdates++;
+    fontUpdates.push(ChromeUtils.dateNow());
+  };
+  Services.obs.addObserver(fontInfoUpdated, "font-info-updated");
+  const measure = () => SpecialPowers.spawn(browser, [], async () => {
     await ContentTaskUtils.waitForCondition(
       () => !content.windowUtils.isMozAfterPaintPending,
       "The adaptation paint has finished"
@@ -103,15 +112,36 @@ async function gridPaintIdle(browser) {
     const painted = () => count++;
     content.addEventListener("MozAfterPaint", painted);
     try {
+      // Use the same unrounded wall clock as the parent observer, so IPC
+      // before/after this interval cannot qualify as an in-window update.
+      const start = ChromeUtils.dateNow();
       // This is the measurement interval, not a settling sleep: every paint
       // in the full second fails, even if it eventually stops on its own.
       await new Promise(resolve => content.setTimeout(resolve, 1000));
-      return count;
+      return { count, start, end: ChromeUtils.dateNow() };
     } finally {
       content.removeEventListener("MozAfterPaint", painted);
     }
   });
-  is(paints, 0, "A settled adapted page emits no MozAfterPaint for one second");
+  try {
+    let result = await measure();
+    // gfxFontInfoLoader has no JS completion barrier; font-info-updated is
+    // conditional on a global reflow. Only that startup event may invalidate
+    // one window; a fresh full second must still contain zero paints.
+    if (!gridFontInfoWindowDiscarded && gridFontInfoUpdates == 1 &&
+        // Its reflow paints on a later refresh tick, so a notification just
+        // before the window opens can still land its one paint inside it.
+        fontUpdates.some(time => time >= result.start - 250 && time <= result.end)) {
+      gridFontInfoWindowDiscarded = true;
+      info("Platform font-info reflow invalidated the idle window; measuring a fresh full second");
+      result = await measure();
+    }
+    Assert.lessOrEqual(gridFontInfoUpdates, 1,
+      "The one-time platform font-info update does not repeat");
+    is(result.count, 0, "A settled adapted page emits no MozAfterPaint for one second");
+  } finally {
+    Services.obs.removeObserver(fontInfoUpdated, "font-info-updated");
+  }
 }
 
 async function gridFlagPaint(browser, active) {

@@ -8,7 +8,8 @@
         "Pressing Shift, Command, Option, or Control on its own in a Chromium tab no longer quits Whimsy, which could happen during Google Meet calls.",
         "Cameras in Firefox tabs follow a site's requested shape, so Google Meet and other video sites get the same widescreen picture they get in Chromium browsers.",
         "Automatic dark mode keeps dark squares and cells distinct from the darkened page, so crossword grids and similar layouts on sites like crosswithfriends.com keep their shape.",
-        "Scrollbars and form controls on pages darkened by automatic dark mode are dark too, including scroll areas inside the page, while scrollbars a site colours itself keep their colours."
+        "Scrollbars and form controls on pages darkened by automatic dark mode are dark too, including scroll areas inside the page, while scrollbars a site colours itself keep their colours.",
+        "Clicks on the command bar over a WebKit tab always reach the command bar instead of passing through to the page."
       ]
     },
     {
