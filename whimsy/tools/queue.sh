@@ -196,21 +196,31 @@ wait_for_disk() {
   echo "disk space recovered $(date '+%F %T')"
 }
 
+# One worker at a time. On 12-11 three were alive (11, 6, and 0 days old):
+# two picked the same pending ticket, the loser's mv failed, its zsh exited
+# 127, and that overwrote the winner's real exit code. So a worker exits if
+# another live one owns worker.pid, checks again before every ticket, and a
+# ticket belongs to whoever's mv into running/ succeeds.
+other_worker() { local p=$(cat $Q/worker.pid 2>/dev/null); [ -n "$p" ] && [ "$p" != $$ ] && kill -0 $p 2>/dev/null; }
+drop_pid() { [ "$(cat $Q/worker.pid 2>/dev/null)" = "$$" ] && rm -f $Q/worker.pid; }
+
 worker() {
+  other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) already runs; exiting"; exit 0; }
   echo $$ > $Q/worker.pid
   child= guard=
-  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; rm -f $Q/worker.pid; exit 143; }
+  cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; drop_pid; exit 143; }
   trap cleanup INT TERM
   echo "worker $$ started $(date '+%F %T')"
   while :; do
-    [ -f $Q/stop ] && { rm -f $Q/stop; echo "worker $$ stopping"; rm -f $Q/worker.pid; exit 0; }
+    [ -f $Q/stop ] && { rm -f $Q/stop; echo "worker $$ stopping"; drop_pid; exit 0; }
+    other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) owns the queue; exiting"; exit 0; }
     job=$(ls $Q/pending 2>/dev/null | sort | head -1)
     [ -n "$job" ] || { sleep 3; continue; }
     t=${job%.job}
     wait_for_memory $t
     wait_for_disk $t
     take_lock
-    mv $Q/pending/$job $Q/running/$job
+    mv $Q/pending/$job $Q/running/$job 2>/dev/null || { drop_lock; continue; }
     date +%s > $Q/out/$t.started
     echo "run $t $(date '+%F %T')"
     zsh $Q/running/$job > $Q/out/$t.out 2>&1 &

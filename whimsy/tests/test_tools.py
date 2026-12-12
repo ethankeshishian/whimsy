@@ -918,6 +918,19 @@ class QueueTests(unittest.TestCase):
         self.assertIn("GB of disk left", r.stdout)
         self.q("stop")
 
+    def test_a_second_worker_exits_and_each_ticket_runs_once(self):
+        self.assertEqual(self.q("start").returncode, 0)
+        first = (Path(self.tmp) / "queue" / "worker.pid").read_text().strip()
+        r = self.q("worker", timeout=20)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("already runs", r.stdout)
+        self.assertEqual((Path(self.tmp) / "queue" / "worker.pid").read_text().strip(), first)
+        out = Path(self.tmp) / "count.txt"
+        t = self.q("submit", "--name", "once", "--", "sh", "-c", f"echo x >> {out}").stdout.strip()
+        self.assertEqual(self.q("wait", t).returncode, 0)
+        self.assertEqual(out.read_text(), "x\n")
+        self.q("stop")
+
     def test_inside_a_ticket_run_executes_directly(self):
         env = dict(self.env, WHIMSY_TICKET="1-000001-outer")
         r = subprocess.run(["zsh", str(TOOLS / "queue.sh"), "run", "--", "sh", "-c", "echo inner; exit 5"], env=env,
