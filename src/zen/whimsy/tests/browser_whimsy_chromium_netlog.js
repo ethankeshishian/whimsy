@@ -271,9 +271,11 @@ WhimsyEngineTabs._onNativeEvent = function (tab, id, type, data) {
     gSpikeEvents.push(type);
     const reply =
       type == "spike-permission" ? { result: "deny" } : { allow: false };
-    try {
-      svc().respond(id, parsed.req, JSON.stringify(reply));
-    } catch {}
+    if (parsed.req !== undefined) {
+      try {
+        svc().respond(id, parsed.req, JSON.stringify(reply));
+      } catch {}
+    }
     return undefined;
   }
   return gOrigOnNativeEvent.call(this, tab, id, type, data);
