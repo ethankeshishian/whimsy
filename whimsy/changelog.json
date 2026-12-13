@@ -1,6 +1,15 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1853",
+      "date": "2026-12-12",
+      "title": "Camera and microphone in Chromium tabs",
+      "fixed": [
+        "Google Meet and other video sites in Chromium tabs show the camera and microphone prompt instead of waiting forever on their own \"Click Allow\" message.",
+        "Requests a Chromium tab can't ask about yet, such as screen sharing and location, get a clear answer, so pages stop waiting and can tell you what happened."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1851",
       "date": "2026-12-11",
       "title": "Steadier video calls and clearer grids",
