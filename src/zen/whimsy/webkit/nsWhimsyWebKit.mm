@@ -21,6 +21,7 @@
 #include "js/Conversions.h"
 #include "js/RootingAPI.h"
 #include "mozilla/ClearOnShutdown.h"
+#include "mozilla/Preferences.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/StaticPtr.h"
 #include "mozilla/dom/Promise.h"
@@ -2343,6 +2344,32 @@ nsWhimsyWebKit::CreateTab(mozIDOMWindowProxy* aWindow,
   } @catch (NSException* ex) {
   }
 
+  // No shipped default: only disposable smoke profiles enable this.
+  // WebKit's real capture pipeline and permission delegate remain active.
+  if (Preferences::GetBool("whimsy.webkit.testing.mockCaptureDevices", false)) {
+    // Keep WebKit's website state within this run as well. No persistent
+    // UUID store is ever used by the disposable smoke profile.
+    Class store = NSClassFromString(@"WKWebsiteDataStore");
+    [config setValue:[store performSelector:@selector(nonPersistentDataStore)]
+             forKey:@"websiteDataStore"];
+    id prefs = [config valueForKey:@"preferences"];
+    SEL mock = NSSelectorFromString(@"_setMockCaptureDevicesEnabled:");
+    SEL secure = NSSelectorFromString(@"_setMediaCaptureRequiresSecureConnection:");
+    SEL prompt = NSSelectorFromString(@"_setMockCaptureDevicesPromptEnabled:");
+    SEL devices = NSSelectorFromString(@"_setMediaDevicesEnabled:");
+    if (![prefs respondsToSelector:mock] || ![prefs respondsToSelector:secure] ||
+        ![prefs respondsToSelector:prompt] || ![prefs respondsToSelector:devices]) {
+      [config release];
+      [host release];
+      return NS_ERROR_NOT_AVAILABLE;  // Fail closed; never try real devices.
+    }
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(prefs, mock, YES);
+    // Mock sources otherwise auto-grant and skip our real permission delegate.
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(prefs, prompt, YES);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(prefs, devices, YES);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(prefs, secure, NO);
+  }
+
   // W32 epoch guard: Whimsy's isolated-world script and its message
   // handler.
   uint32_t newId = gNextId++;
@@ -3251,6 +3278,12 @@ nsWhimsyWebKit::EvaluateGuarded(uint32_t aId, const nsAString& aEpoch,
 NS_IMETHODIMP
 nsWhimsyWebKit::DefaultCaptureDevices(nsAString& aOut) {
   NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  if (Preferences::GetBool("whimsy.webkit.testing.mockCaptureDevices", false)) {
+    aOut.AssignLiteral(
+        "{\"camera\":{\"name\":\"Smoke mock camera\",\"id\":\"smoke-camera\"},"
+        "\"microphone\":{\"name\":\"Smoke mock microphone\",\"id\":\"smoke-microphone\"}}");
+    return NS_OK;
+  }
   aOut.AssignLiteral("{}");
   Class deviceClass = NSClassFromString(@"AVCaptureDevice");
   if (!deviceClass) {

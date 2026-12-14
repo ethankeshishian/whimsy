@@ -176,7 +176,12 @@ export const WhimsyChromiumEngine = {
 
   get root() {
     if (!this.rootDir) {
-      this.rootDir = Cu.isInAutomation
+      // Signed-app smoke uses a disposable profile and the normal signed
+      // installer/verifier. Never read, update, or remove the owner's engine.
+      const smoke = Services.prefs.getBoolPref(
+        "whimsy.chromium.testing.mockCaptureDevices", false
+      );
+      this.rootDir = Cu.isInAutomation || smoke
         ? PathUtils.join(PathUtils.profileDir, "engines", "chromium")
         : PathUtils.join(Services.dirsvc.get("UAppData", Ci.nsIFile).path, "Engines", "Chromium");
     }
