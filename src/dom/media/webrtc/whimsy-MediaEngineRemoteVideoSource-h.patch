@@ -1,15 +1,32 @@
 diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
 --- a/dom/media/webrtc/MediaEngineRemoteVideoSource.h
 +++ b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
-@@ -53,6 +53,7 @@
+@@ -14,2 +14,3 @@
+ #include "mozilla/Mutex.h"
++#include "mozilla/UniquePtr.h"
+ #include "mozilla/dom/MediaStreamTrackBinding.h"
+@@ -50,9 +51,20 @@
+     explicit CapabilityCandidate(webrtc::CaptureCapability aCapability,
+                                  uint32_t aDistance = 0)
+         : mCapability(aCapability), mDistance(aDistance) {}
++
++    CapabilityCandidate(const CapabilityCandidate& aOther)
++        : mCapability(aOther.mCapability),
++          mDistance(aOther.mDistance),
++          mConstraints(aOther.mConstraints ? MakeUnique<NormalizedConstraints>(
++                                                 *aOther.mConstraints)
++                                           : nullptr) {}
++    CapabilityCandidate(CapabilityCandidate&&) = default;
  
      const webrtc::CaptureCapability mCapability;
      uint32_t mDistance;
-+    NormalizedConstraints mConstraints;
++    // nsTArray may memmove candidates. Keep the address-sensitive std::set
++    // members in a separate allocation, including when a candidate is copied.
++    UniquePtr<NormalizedConstraints> mConstraints;
    };
  
    class CapabilityComparator {
-@@ -63,7 +64,7 @@
+@@ -63,7 +75,7 @@
      }
    };
  
@@ -18,7 +35,7 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/
                          const MediaEnginePrefs& aPrefs,
                          webrtc::CaptureCapability& aCapability,
                          const DistanceCalculation aCalculate,
-@@ -232,6 +233,10 @@
+@@ -232,6 +244,10 @@
    // The constraints we're currently operating under, for calculating incoming
    // video resolution.
    Maybe<NormalizedConstraints> mConstraints MOZ_GUARDED_BY(mMutex);

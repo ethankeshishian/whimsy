@@ -65,6 +65,11 @@ async function withAspectCamera(constraints, task) {
           const [track] = stream.getVideoTracks();
           const video = content.document.createElement("video");
           content.whimsyCameraAspectTest = { stream, track, video };
+          Assert.equal(
+            track.label,
+            "Fake Video Source",
+            "The capture-factory fake camera exercises the remote video source",
+          );
           video.muted = true;
           video.srcObject = stream;
           content.document.body.append(video);
@@ -113,15 +118,21 @@ async function applyCameraAspect(browser, constraints, ratio) {
 // Browser-chrome manifests accept prefs only in [DEFAULT]; a per-test list
 // stops the whole manifest from running, so this file sets its own.
 add_setup(async function camera_aspect_prefs() {
-  await SpecialPowers.pushPrefEnv({ set: [
-    ["media.navigator.streams.fake", true],
-    ["media.navigator.permission.disabled", true],
-    ["media.getusermedia.window.focus_source.enabled", false],
-    ["media.navigator.video.resize_mode.enabled", true],
-    ["media.navigator.video.default_resize_mode", 1],
-    ["media.navigator.video.default_width", 640],
-    ["media.navigator.video.default_height", 480],
-  ] });
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      // Exercise MediaEngineRemoteVideoSource and ChooseCapability, faking only
+      // the capture factory. streams.fake would bypass them via MediaEngineFake.
+      ["media.navigator.streams.fake", false],
+      ["media.getusermedia.camera.fake.force", true],
+      ["media.video_loopback_dev", ""],
+      ["media.navigator.permission.disabled", true],
+      ["media.getusermedia.window.focus_source.enabled", false],
+      ["media.navigator.video.resize_mode.enabled", true],
+      ["media.navigator.video.default_resize_mode", 1],
+      ["media.navigator.video.default_width", 640],
+      ["media.navigator.video.default_height", 480],
+    ],
+  });
 });
 
 add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
@@ -168,7 +179,6 @@ add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
           aspectRatio: { ideal: WIDE_CAMERA_RATIO },
           advanced: [
             {
-              facingMode: "environment",
               resizeMode: "none",
               aspectRatio: 4 / 3,
             },
@@ -179,7 +189,7 @@ add_task(async function test_camera_aspect_ideal_and_apply_constraints() {
       checkCameraAspect(
         native,
         4 / 3,
-        "applyConstraints accepts advanced strings",
+        "applyConstraints accepts an advanced resize mode",
       );
       is(
         native.settings.resizeMode,
@@ -277,12 +287,12 @@ add_task(async function test_camera_aspect_dimensions_and_advanced() {
     [
       {
         aspectRatio: { ideal: WIDE_CAMERA_RATIO },
-        advanced: [{ facingMode: "environment", aspectRatio: 1 }],
+        advanced: [{ aspectRatio: 1 }],
       },
       1,
       480,
       480,
-      "Advanced supported facing mode is accepted",
+      "Advanced square output is accepted",
       "crop-and-scale",
     ],
     [
@@ -300,7 +310,7 @@ add_task(async function test_camera_aspect_dimensions_and_advanced() {
       {
         aspectRatio: { ideal: WIDE_CAMERA_RATIO },
         advanced: [
-          { facingMode: "environment", resizeMode: "none", aspectRatio: 4 / 3 },
+          { resizeMode: "none", aspectRatio: 4 / 3 },
           { facingMode: "user", resizeMode: "crop-and-scale", aspectRatio: 1 },
         ],
       },
@@ -340,9 +350,9 @@ add_task(async function test_camera_aspect_dimensions_and_advanced() {
           { resizeMode: "crop-and-scale", aspectRatio: 1 },
         ],
       },
-      4 / 3,
-      640,
-      480,
+      WIDE_CAMERA_RATIO,
+      1280,
+      720,
       "Conflicting resize mode cannot discard an earlier exact string",
       "none",
     ],
@@ -386,8 +396,8 @@ add_task(async function test_camera_aspect_required_rejection_and_none() {
           height: { exact: 360 },
           aspectRatio: { exact: 1 },
         },
-        // The fake source's only native mode is 640x480. A square is possible
-        // through generated/cropped output, but cannot be claimed as native.
+        // The capture-factory camera has 640x480 and 1280x720 native modes.
+        // A square requires cropping; neither native mode is square.
         { resizeMode: "none", aspectRatio: { exact: 1 } },
       ]) {
         const result = await SpecialPowers.spawn(
@@ -446,8 +456,8 @@ add_task(async function test_camera_aspect_required_rejection_and_none() {
     async (browser, snapshot) => {
       checkCameraAspect(
         snapshot,
-        4 / 3,
-        "resizeMode none retains the native ratio",
+        WIDE_CAMERA_RATIO,
+        "resizeMode none selects the native wide mode",
       );
       is(snapshot.settings.resizeMode, "none", "Native mode is reported");
     },
@@ -479,21 +489,65 @@ add_task(async function test_camera_aspect_measured_controls() {
   await withAspectCamera(
     { width: { ideal: 1280 } },
     async (browser, snapshot) => {
-      // Gecko's fake generator has no Mac native mode table: without an aspect
-      // constraint its original allocator changes width independently of height
-      // (MediaEngineFake.cpp). Preserve that control. Real-camera width-only
-      // 1280x720 remains an integration check, not evidence supplied by this fake.
-      is(
-        snapshot.settings.width,
-        1280,
-        "Width-only fake allocation is unchanged",
+      // The capture-factory camera's wide mode satisfies width-only input
+      // without changing the native aspect ratio.
+      is(snapshot.settings.width, 1280, "Width-only selects the wide mode");
+      is(snapshot.settings.height, 720, "Width-only retains the native height");
+      checkCameraAspect(
+        snapshot,
+        WIDE_CAMERA_RATIO,
+        "Width-only camera control",
       );
-      is(
-        snapshot.settings.height,
-        480,
-        "Width-only fake retains its independent default height",
-      );
-      checkCameraAspect(snapshot, 1280 / 480, "Width-only fake control");
     },
   );
+});
+
+add_task(async function test_camera_meet_constraints_stop_and_reopen() {
+  // First replay Meet without aspectRatio (the legacy selection path), then
+  // include it to exercise per-candidate constraint copies and advanced sets.
+  const meet = { advanced: [{ resizeMode: "none" }, { facingMode: "user" }] };
+  for (const constraints of [
+    meet,
+    { ...meet, aspectRatio: { ideal: 16 / 9 } },
+  ]) {
+    await withAspectCamera(constraints, async (browser, initial) => {
+      ok(initial.videoWidth > 0, "Meet constraints deliver video");
+      const result = await SpecialPowers.spawn(
+        browser,
+        [constraints],
+        async (next) => {
+          const state = content.whimsyCameraAspectTest;
+          await state.track.applyConstraints(next);
+          await new Promise((resolve) =>
+            state.video.requestVideoFrameCallback(resolve),
+          );
+          const appliedWidth = state.video.videoWidth;
+          state.stream.getTracks().forEach((track) => track.stop());
+          const ended = state.track.readyState;
+          state.video.srcObject = null;
+          // Keep the replacement in the helper's state so its finally block
+          // stops it even if playback or an assertion fails.
+          state.stream = await content.navigator.mediaDevices.getUserMedia({
+            video: next,
+          });
+          [state.track] = state.stream.getVideoTracks();
+          state.video.srcObject = state.stream;
+          await state.video.play();
+          await new Promise((resolve) =>
+            state.video.requestVideoFrameCallback(resolve),
+          );
+          return { appliedWidth, ended, reopenedWidth: state.video.videoWidth };
+        },
+      );
+      ok(
+        result.appliedWidth > 0,
+        "Meet applyConstraints keeps delivering video",
+      );
+      is(result.ended, "ended", "The first track stops before reopening");
+      ok(
+        result.reopenedWidth > 0,
+        "Meet getUserMedia delivers video after stop",
+      );
+    });
+  }
 });
