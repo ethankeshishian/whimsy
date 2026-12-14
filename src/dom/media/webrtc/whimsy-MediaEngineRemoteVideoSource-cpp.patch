@@ -355,13 +355,13 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp b/dom/media/webrt
 +    // each capability. Independent width/height/ratio intersections can look
 +    // valid yet have no joint solution, so do not use FlattenedConstraints.
 +    for (auto& candidate : candidateSet) {
-+      candidate.mConstraints = aConstraints;
-+      candidate.mConstraints.mAdvanced.clear();
-+      const auto mode = H::GetCameraResizeMode(candidate.mConstraints, aPrefs)
++      candidate.mConstraints = MakeUnique<NormalizedConstraints>(aConstraints);
++      candidate.mConstraints->mAdvanced.clear();
++      const auto mode = H::GetCameraResizeMode(*candidate.mConstraints, aPrefs)
 +                            .map(&ToDistanceCalculation)
 +                            .valueOr(kFitness);
 +      candidate.mDistance =
-+          GetDistance(candidate.mCapability, candidate.mConstraints, mode);
++          GetDistance(candidate.mCapability, *candidate.mConstraints, mode);
 +    }
 +    candidateSet.RemoveElementsBy([](const auto& candidate) {
 +      return candidate.mDistance == UINT32_MAX;
@@ -373,13 +373,13 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp b/dom/media/webrt
 +      nsTArray<CapabilityCandidate> accepted;
 +      for (const auto& candidate : candidateSet) {
 +        auto next = candidate;
-+        if (!H::IntersectVideoConstraints(next.mConstraints, set)) {
++        if (!H::IntersectVideoConstraints(*next.mConstraints, set)) {
 +          continue;
 +        }
-+        const auto mode = H::GetCameraResizeMode(next.mConstraints, aPrefs)
++        const auto mode = H::GetCameraResizeMode(*next.mConstraints, aPrefs)
 +                              .map(&ToDistanceCalculation)
 +                              .valueOr(kFitness);
-+        next.mDistance = GetDistance(next.mCapability, next.mConstraints, mode);
++        next.mDistance = GetDistance(next.mCapability, *next.mConstraints, mode);
 +        if (next.mDistance != UINT32_MAX) {
 +          accepted.AppendElement(std::move(next));
 +        }
@@ -400,7 +400,7 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.cpp b/dom/media/webrt
 +    }
 +    TrimLessFitCandidates(candidateSet);
 +    aCapability = candidateSet[0].mCapability;
-+    aConstraints = candidateSet[0].mConstraints;
++    aConstraints = *candidateSet[0].mConstraints;
 +    return true;
    }
  
