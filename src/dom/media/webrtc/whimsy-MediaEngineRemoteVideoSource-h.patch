@@ -1,15 +1,16 @@
 diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
 --- a/dom/media/webrtc/MediaEngineRemoteVideoSource.h
 +++ b/dom/media/webrtc/MediaEngineRemoteVideoSource.h
-@@ -53,6 +53,7 @@
+@@ -53,6 +53,8 @@
  
      const webrtc::CaptureCapability mCapability;
      uint32_t mDistance;
 +    NormalizedConstraints mConstraints;
    };
++  friend struct ::nsTArray_RelocationStrategy<CapabilityCandidate>;
  
    class CapabilityComparator {
-@@ -63,7 +64,7 @@
+@@ -63,7 +65,7 @@
      }
    };
  
@@ -18,7 +19,7 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/
                          const MediaEnginePrefs& aPrefs,
                          webrtc::CaptureCapability& aCapability,
                          const DistanceCalculation aCalculate,
-@@ -232,6 +233,10 @@
+@@ -232,6 +234,10 @@
    // The constraints we're currently operating under, for calculating incoming
    // video resolution.
    Maybe<NormalizedConstraints> mConstraints MOZ_GUARDED_BY(mMutex);
@@ -29,3 +30,20 @@ diff --git a/dom/media/webrtc/MediaEngineRemoteVideoSource.h b/dom/media/webrtc/
  
    // Owning thread only.
    UniquePtr<MediaEnginePrefs> mPrefs;
+@@ -269,1 +275,16 @@
++// NormalizedConstraints contains std::set members whose internal pointers must
++// be repaired by construction, never copied with memmove when an array grows.
++// Keep the guards inside the specialization so they can name the private type.
++template <>
++struct nsTArray_RelocationStrategy<
++    mozilla::MediaEngineRemoteVideoSource::CapabilityCandidate> {
++  using Candidate = mozilla::MediaEngineRemoteVideoSource::CapabilityCandidate;
++  using Type = nsTArray_RelocateUsingMoveConstructor<Candidate>;
++
++  static_assert(
++      std::is_same_v<nsTArray_RelocationStrategy<Candidate>::Type,
++                     nsTArray_RelocateUsingMoveConstructor<Candidate>>);
++  static_assert(std::is_move_constructible_v<Candidate>);
++};
++
+ #endif /* MEDIAENGINE_REMOTE_VIDEO_SOURCE_H_ */
