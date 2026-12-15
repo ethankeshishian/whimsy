@@ -64,8 +64,8 @@ async function onMessage(msg, sender) {
     case "whimsyCookieLoad": {
       // Target the requesting document, not a frameId that a navigation may
       // already have reused (especially a new tab's initial about:blank).
-      if (!sender.documentId || !/^https?:\/\//.test(sender.url) ||
-          !(await frameRules()).r.length) {
+      // An empty compact ruleset can still run dynamic CMPs such as Sourcepoint.
+      if (!sender.documentId || !/^https?:\/\//.test(sender.url)) {
         throw new Error("Cookie banner document is no longer eligible");
       }
       const results = await browser.scripting.executeScript({

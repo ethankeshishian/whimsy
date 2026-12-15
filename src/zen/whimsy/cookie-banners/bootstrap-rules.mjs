@@ -11,10 +11,12 @@ import AutoConsent, { decodeRules } from "./autoconsent/autoconsent.mjs";
 // its host appears also covers shadow trees and same-origin iframe contents.
 const SELECTOR_STEPS = ["exists", "visible", "waitFor", "waitForVisible",
   "waitForThenClick", "click", "hide", "selector"];
-const API_SIGNALS = { EVAL_GDPR_LEGAL_COOKIE_DETECT_CMP: "GDPR_LC" };
+// 18.23.0 removed gdpr-legal-cookie and its GDPR_LC eval detector. Unknown
+// future eval-only detectors still take the eager path below until audited.
+const API_SIGNALS = {};
 
 // Dynamic CMPs are not in compact-rules.json. These are their detectCmp DOM
-// signals in Autoconsent 18.2.0, supplemented by their own prehide selectors.
+// signals in Autoconsent 18.23.0, supplemented by their own prehide selectors.
 // API-only Cookiebot/ConsentManager signals are checked by the bootstrap.
 // Sourcepoint-frame has URL-only detection; Admiral also has text detection.
 // The browser test checks the names against addDynamicRules on vendor updates.
@@ -27,7 +29,6 @@ export const DYNAMIC_SIGNALS = {
   Onetrust: "#onetrust-banner-sdk,#onetrust-pc-sdk",
   Klaro: ".klaro > .cookie-modal,.klaro > .cookie-notice",
   Uniconsent: ".unic .unic-box,.unic .unic-bar,.unic .unic-modal",
-  Conversant: ".cmp-root .cmp-receptacle",
   "tiktok.com": "tiktok-cookie-banner",
   Admiral: "div > div[class*=Card] > div[class*=Frame] > div[class*=Pills] > button[class*=Pills__StyledPill]",
 };
@@ -90,9 +91,9 @@ function needsSignal(step) {
 }
 
 export function bootstrapPlan(compact, url, mainFrame) {
-  if (!compact.r.length) {
-    return null;
-  }
+  // Dynamic CMPs (notably Sourcepoint in frames) are independent of the
+  // declarative ruleset. Since 18.23.0, ordinary subframes have no matching
+  // declarative rules; that must not disable their dynamic detectors.
   const selectors = new Set();
   const apis = new Set();
   const prehide = new Set([
