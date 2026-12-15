@@ -210,6 +210,22 @@ for (const awayFirst of [false, true]) {
       await assertProvider(tab, "alice", "Reopened after close");
     });
   });
+
+  add_task(async function close_keeps_plain_pin_without_sublabel() {
+    await withFixture(false, async ({ tab, home }) => {
+      gBrowser.selectedTab = tab;
+      await assertHidden(tab, "Open plain pinned tab");
+      if (awayFirst) {
+        await navigate(tab, page("plain-files-changed"));
+        await assertHidden(tab, "Plain pin away from home");
+      }
+      await gZenPinnedTabManager.onCloseTabShortcut(new CustomEvent("command"), tab);
+      await TestUtils.waitForCondition(() => tab.hasAttribute("pending") && !tab.selected, "Close unloads the plain pinned tab");
+      await assertHidden(tab, awayFirst ? "Plain pin closed after navigating" : "Plain pin closed at home");
+      await wake(tab, home);
+      await assertHidden(tab, "Plain pin reopened after close");
+    });
+  });
 }
 
 for (const isLive of [false, true]) {
