@@ -545,7 +545,7 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
     delete state.storage;
 
     SessionStore.setTabState(tab, state);
-    this.resetPinChangedUrl(tab);
+    this.resetPinChangedUrl(tab, initialState.entry.url);
   }
 
   async getFaviconAsBase64(pageUrl) {
@@ -1043,6 +1043,7 @@ class nsZenPinnedTabManager extends nsZenDOMOperatedFeature {
 
   resetPinChangedUrl(tab, location) {
     this._updatePinnedTabSublabel(tab, location);
+    window.gZenWindowSync?.syncTabSubtitle(tab, location);
     tab.removeAttribute("zen-pinned-changed");
     tab.removeAttribute("had-zen-pinned-changed");
     tab.style.removeProperty("--zen-original-tab-icon");
