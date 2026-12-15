@@ -191,6 +191,27 @@ add_setup(async () => {
   await ZenLiveFoldersManager.stateRestored.promise;
 });
 
+// Owner 12-15: closing a GitHub live-folder tab (Cmd+W resets and unloads a
+// pinned tab) must keep the pull request's author under it, whether it was
+// closed on the item page or after clicking around inside it.
+for (const awayFirst of [false, true]) {
+  add_task(async function close_keeps_live_folder_author() {
+    await withFixture(true, async ({ tab, home }) => {
+      gBrowser.selectedTab = tab;
+      await assertProvider(tab, "alice", "Open item");
+      if (awayFirst) {
+        await navigate(tab, page("files-changed"));
+        await assertHidden(tab, "Away inside the item");
+      }
+      await gZenPinnedTabManager.onCloseTabShortcut(new CustomEvent("command"), tab);
+      await TestUtils.waitForCondition(() => tab.hasAttribute("pending") && !tab.selected, "Close unloads the pinned tab");
+      await assertProvider(tab, "alice", awayFirst ? "Closed after navigating" : "Closed on the item page");
+      await wake(tab, home);
+      await assertProvider(tab, "alice", "Reopened after close");
+    });
+  });
+}
+
 for (const isLive of [false, true]) {
   add_task(async function first_navigation_discard_and_wake() {
     await withFixture(isLive, async setup => {
