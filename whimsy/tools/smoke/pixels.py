@@ -1,4 +1,5 @@
 """Small, dependency-free PNG decoder and strict background/blank checks."""
+import math
 import struct
 import zlib
 from pathlib import Path
@@ -75,6 +76,19 @@ def background_box(image, allowed, background=(24, 26, 30), tolerance=10):
             if max(abs(row[x*3+i]-background[i]) for i in range(3)) > tolerance:
                 left, top, right, bottom = min(left, x), min(top, y), max(right, x), max(bottom, y)
     return None if right < 0 else [left, top, right, bottom]
+
+
+def corner_masks(width, height, radii, scale):
+    """Pixel-space squares over a rounded frame's corners.
+
+    radii are CSS px (top-left, top-right, bottom-right, bottom-left), read
+    from the browser's own computed style, so only the clipped corners of
+    the content frame are skipped, never an overlay that happens to sit there.
+    """
+    # WebKit and Chromium views blend the arc up to 2 points past the radius.
+    tl, tr, br, bl = (math.ceil((r+3)*scale) if r else 0 for r in radii)
+    return [(x, y, s, s) for x, y, s in ((0, 0, tl), (width-tr, 0, tr),
+                                          (width-br, height-br, br), (0, height-bl, bl)) if s]
 
 
 def crop(image, rect):

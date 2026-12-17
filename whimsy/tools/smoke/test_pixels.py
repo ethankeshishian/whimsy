@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zlib
 
-from whimsy.tools.smoke.pixels import background_box, crop, lit, nonblank, read_png
+from whimsy.tools.smoke.pixels import background_box, corner_masks, crop, lit, nonblank, read_png
 
 BG = (24, 26, 30)
 
@@ -48,6 +48,22 @@ class PixelsTest(unittest.TestCase):
             inset=math.ceil(24-math.sqrt(max(0,24**2-dy**2)))
             image[2][y][(350+inset)*3:(950-inset)*3] = bytes(purple*(600-2*inset))
         self.assertEqual(background_box(image,[(40,40,300,169)]),[350,200,949,539])
+
+    def test_rounded_frame_corners_pass_but_overlay_near_corner_fails(self):
+        image = self.page()
+        # The window's light background shows through the frame's 5px corners at 2x.
+        for y in range(10):
+            dy = 10-y
+            inset = math.ceil(10-math.sqrt(max(0, 100-dy**2)))
+            image[2][y][:inset*3] = bytes((223,223,223)*inset)
+            image[2][699-y][(1000-inset)*3:] = bytes((223,223,223)*inset)
+        allowed = [(40,40,300,169)]
+        self.assertEqual(background_box(image, allowed)[:2], [0, 0])
+        masks = corner_masks(1000, 700, (5, 5, 5, 5), 2)
+        self.assertIsNone(background_box(image, allowed+masks))
+        image[2][30][30*3:31*3] = bytes((150,40,230))
+        self.assertEqual(background_box(image, allowed+masks), [30,30,30,30])
+        self.assertEqual(corner_masks(1000, 700, (0, 0, 0, 0), 2), [])
 
     def test_png_filters_and_crc(self):
         rows = [bytes((i*37+y*53)%256 for i in range(27)) for y in range(11)]

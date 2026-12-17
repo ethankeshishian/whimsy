@@ -21,10 +21,10 @@ from urllib.parse import urlsplit, parse_qs
 
 if __package__:
     from .marionette import Marionette
-    from .pixels import lit, read_png, crop, background_box, nonblank
+    from .pixels import lit, read_png, crop, background_box, corner_masks, nonblank
 else:
     from marionette import Marionette
-    from pixels import lit, read_png, crop, background_box, nonblank
+    from pixels import lit, read_png, crop, background_box, corner_masks, nonblank
 
 HERE = Path(__file__).resolve().parent
 ENGINES = ('firefox', 'webkit', 'chromium')
@@ -468,9 +468,20 @@ return v?{width:v.videoWidth,height:v.videoHeight,time:v.currentTime}:null;''')
 
     def capture(self, name, check_background=False):
         self.chrome('W.focus(); return true;')
-        geometry = self.chrome('''const r=T.linkedBrowser.getBoundingClientRect();
+        # radii: the rounded corners of whichever frame clips the page, read
+        # from each ancestor that shares that corner with the browser.
+        geometry = self.chrome('''const b=T.linkedBrowser, r=b.getBoundingClientRect();
+const radii=[0,0,0,0], near=(a,c)=>Math.abs(a-c)<=1;
+for (let el=b; el && el.nodeType==1; el=el.parentNode) {
+  const q=el.getBoundingClientRect(), s=W.getComputedStyle(el);
+  const corners=[[q.left,q.top,r.left,r.top,s.borderTopLeftRadius],
+    [q.right,q.top,r.right,r.top,s.borderTopRightRadius],
+    [q.right,q.bottom,r.right,r.bottom,s.borderBottomRightRadius],
+    [q.left,q.bottom,r.left,r.bottom,s.borderBottomLeftRadius]];
+  corners.forEach(([x,y,bx,by,v],i)=>{ if (near(x,bx)&&near(y,by)) radii[i]=Math.max(radii[i],parseFloat(v)||0); });
+}
 return {window:[W.screenX,W.screenY,W.outerWidth,W.outerHeight],
-viewport:[W.mozInnerScreenX+r.x,W.mozInnerScreenY+r.y,r.width,r.height]};''')
+viewport:[W.mozInnerScreenX+r.x,W.mozInnerScreenY+r.y,r.width,r.height],radii};''')
         self.capture_index += 1
         prefix = f'{self.engine}-{self.capture_index:03}-{name}'
         files = {}
@@ -504,6 +515,7 @@ viewport:[W.mozInnerScreenX+r.x,W.mozInnerScreenY+r.y,r.width,r.height]};''')
                     raise AssertionError(f'Viewport geometry mismatch: {expected}, {image[:2]}, scale {scale}')
                 allowed = [[(x-2)*scale,(y-2)*scale,(w+4)*scale,(h+4)*scale]
                            for x,y,w,h in stats['rects']]
+                allowed += corner_masks(image[0], image[1], geometry['radii'], scale)
                 box = background_box(image, allowed)
                 if box:
                     entry['foreign_box'] = {'capture': kind, 'pixels': box}
