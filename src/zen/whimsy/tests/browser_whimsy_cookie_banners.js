@@ -108,6 +108,14 @@ add_task(async function test_lazy_frame_loading() {
     "fallback.js", "autoconsent/content.js", "autoconsent/autoconsent.mjs", "autoconsent/compact-rules.json"]) {
     files[path] = await (await fetch(addon.getResourceURI(path).spec)).text();
   }
+  // 3ed451c8 (18.23.0) removed the generic frame-only Piano rule. Use the
+  // current Truecaller rule, changing only its URL in this test copy so the
+  // real frame flags, detectors and opt-out steps run on our local fixture.
+  const fixtureRules = JSON.parse(files["autoconsent/compact-rules.json"]);
+  const frameRule = fixtureRules.r.find(rule => rule[1] === "truecaller");
+  ok(frameRule, "The vendored Truecaller frame rule exists");
+  frameRule[3] = "^https://example\\.org/browser/zen/whimsy/tests/cookie_banner_frame\\.html(?:[?]|$)";
+  files["autoconsent/compact-rules.json"] = JSON.stringify(fixtureRules);
   const manifest = JSON.parse(files["manifest.json"]);
   delete files["manifest.json"];
   delete manifest.browser_specific_settings;
@@ -203,6 +211,9 @@ add_task(async function test_lazy_frame_loading() {
           dynamic: dynamic.rules.map(cmp => cmp.name).sort(),
           signals: Object.keys(DYNAMIC_SIGNALS).sort(), eager: plan.eager, apis: plan.apis,
           empty: bootstrapPlan({ v: 1, s: [], r: [] }, url, false),
+          sourcepoint: bootstrapPlan(filterCompactRules(rules,
+            { url: "https://example.org/index.html?message_id=test", mainFrame: false }),
+            "https://example.org/index.html?message_id=test", false),
         });
         return;
       }
@@ -250,9 +261,14 @@ add_task(async function test_lazy_frame_loading() {
     const plans = await extension.awaitMessage("plans");
     Assert.deepEqual(plans.dynamic, plans.signals, "Every dynamic CMP has an audited lazy signal");
     ok(!plans.eager, "Ordinary pages do not need an unconditional load");
-    Assert.deepEqual(plans.apis.sort(), ["Cookiebot", "GDPR_LC", "__cmp"].sort(),
+    // 18.23.0 removed gdpr-legal-cookie, including its GDPR_LC API path;
+    // Conversant also left addDynamicRules and the audited signal map.
+    Assert.deepEqual(plans.apis.sort(), ["Cookiebot", "__cmp"].sort(),
       "API-only detection paths also have lazy signals");
-    is(plans.empty, null, "An empty filtered frame ruleset does not load anything else");
+    ok(!plans.empty.eager, "An empty declarative ruleset still waits for dynamic signals");
+    ok(plans.empty.selectors.includes("#sp_privacy_manager_container"),
+      "Dynamic frame detectors survive an empty declarative ruleset");
+    ok(plans.sourcepoint.eager, "A Sourcepoint URL loads even without matching declarative rules");
 
     const empty = `${base}cookie_banner_none.html?probe=${probe}`;
     await BrowserTestUtils.withNewTab(empty, async browser => {
@@ -272,7 +288,7 @@ add_task(async function test_lazy_frame_loading() {
       is(state.loads, 0, "Mutation checks did not request an injection");
 
       // A late CMP must still load, even in a different site's frame. The
-      // Piano rule is explicitly frame-only in the shipped compact rules.
+      // Truecaller rule is explicitly frame-only in the shipped compact rules.
       const frame = `https://example.org/browser/zen/whimsy/tests/cookie_banner_frame.html?probe=${probe}`;
       await SpecialPowers.spawn(browser, [frame], url => {
         const child = content.document.createElement("iframe");
