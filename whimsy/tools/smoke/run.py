@@ -230,7 +230,10 @@ const installed=await E.verifiedInstall(); return installed?.manifest;''', async
             try:
                 self.chrome('''const {OSKeyStore}=ChromeUtils.importESModule('resource://gre/modules/OSKeyStore.sys.mjs');
 if (!OSKeyStore.STORE_LABEL.startsWith('Whimsy Smoke ')) throw Error('refusing to delete '+OSKeyStore.STORE_LABEL);
-await OSKeyStore.cleanup(); return true;''', asynchronous=True)
+// Sessions that never touched encrypted storage never made the item.
+const native=Cc['@mozilla.org/security/oskeystore;1'].getService(Ci.nsIOSKeyStore);
+if (await native.asyncSecretAvailable(OSKeyStore.STORE_LABEL)) await OSKeyStore.cleanup();
+return true;''', asynchronous=True)
             except Exception as error:
                 print(f'smoke: throwaway keychain item not removed: {error}', file=sys.stderr)
         if self.mn:
