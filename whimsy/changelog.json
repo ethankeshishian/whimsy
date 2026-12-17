@@ -1,8 +1,8 @@
 {
   "groups": [
     {
-      "version": "1.24b-w3-dev.1881",
-      "date": "2026-12-16",
+      "version": "1.24b-w3-dev.1885",
+      "date": "2026-12-17",
       "title": "One row per page in search",
       "fixed": [
         "Google Meet and other video sites in Chromium tabs show the camera and microphone prompt instead of waiting forever on their own \"Click Allow\" message.",
@@ -10,7 +10,9 @@
         "Joining a Google Meet call in a Firefox tab no longer crashes the tab.",
         "Search shows each page once: history rows for the same GitHub pull request, Google Maps place, Notion page, and similar pages collapse into one row, and an open tab takes the place of its page's history row. Tabs in other spaces or containers still appear separately.",
         "Closing a pinned tab with Command-W after it navigated away keeps the author's name in GitHub live folders.",
-        "Cookie banners are rejected on more sites with Autoconsent's latest rules, and pages without a cookie banner skip loading the rejecter."
+        "Cookie banners are rejected on more sites with Autoconsent's latest rules, and pages without a cookie banner skip loading the rejecter.",
+        "Developer Mode's bar on local sites sits above the page instead of covering its top edge.",
+        "Chromium tabs restore your scroll position on sites with strict security rules, such as GitHub and YouTube."
       ]
     },
     {
