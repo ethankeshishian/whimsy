@@ -118,6 +118,15 @@ async function gridPaintIdle(browser) {
     const DIAG = [];
     const cfont = (subj, topic, data) => DIAG.push("cfont@" + ChromeUtils.dateNow().toFixed(0) + ":" + JSON.stringify(data));
     Services.obs.addObserver(cfont, "font-info-updated");
+    DIAG.push("fonts0=" + content.document.fonts.status + "/" + content.document.fonts.size);
+    for (const ev of ["loading", "loadingdone", "loadingerror"]) {
+      content.document.fonts.addEventListener(ev, () => DIAG.push(ev + "@" + ChromeUtils.dateNow().toFixed(0)));
+    }
+    const ro = () => DIAG.push("reflow@" + ChromeUtils.dateNow().toFixed(0));
+    const ds = content.docShell;
+    const obs = { reflow: ro, reflowInterruptible: ro, QueryInterface: ChromeUtils.generateQI(["nsIReflowObserver", "nsISupportsWeakReference"]) };
+    ds.addWeakReflowObserver(obs);
+    content.__whimsyDiagObs = obs;
     const painted = e => { count++; DIAG.push("paint@" + ChromeUtils.dateNow().toFixed(0) + " rects=" + JSON.stringify([...e.clientRects].map(r => [r.x, r.y, r.width, r.height].map(Math.round))) + " reason=" + (e.paintCount ?? "")); };
     content.addEventListener("MozAfterPaint", painted);
     try {
