@@ -61,6 +61,9 @@ headed=()
 rest=(${files:|headed})
 [ ${#rest} -lt $jobs ] && jobs=${#rest}
 
+# Old orphaned servers can keep ports while serving a deleted objdir.
+python3 $WHIMSY_TOOLS/orphans.py || exit 1
+
 # Round-robin chunks.
 typeset -A chunk
 i=0
