@@ -1,0 +1,30 @@
+diff --git a/testing/mochitest/runtests.py b/testing/mochitest/runtests.py
+index 613030c..1a29144 100644
+--- a/testing/mochitest/runtests.py
++++ b/testing/mochitest/runtests.py
+@@ -412,13 +412,18 @@ class MessageLogger:
+ 
+ 
+ def _port_in_use(port):
+-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+-        try:
+-            s.bind(("127.0.0.1", port))
+-            return False
+-        except OSError:
+-            return True
++    # Whimsy: the WebSocket server listens on 0.0.0.0, and macOS lets
++    # 127.0.0.1 bind beside a wildcard listener, so check both. Otherwise
++    # a parallel run reuses another run's WebSocket port: its own server
++    # dies at startup and its sockets fail once the other run ends.
++    for host in ("127.0.0.1", "0.0.0.0"):
++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
++            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++            try:
++                s.bind((host, port))
++            except OSError:
++                return True
++    return False
+ 
+ 
+ def _port_diagnostic_hint(port):
