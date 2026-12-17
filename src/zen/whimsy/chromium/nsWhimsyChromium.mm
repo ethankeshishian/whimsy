@@ -1078,10 +1078,34 @@ void CancelPendingForTab(uint32_t aTabId) {
   }
 }
 
-// evaluate(): the result comes back as a console message.
+// evaluate(): the result comes back as a console message, or (for the
+// main frame) as the answer to a DevTools Runtime.evaluate.
 std::map<uint32_t, RefPtr<Promise>> gEvalPromises;
 uint32_t gNextEvalId = 1;
 NSString* const kEvalPrefix = @"\u0001whimsy-eval:";
+
+// Settled from a fresh runnable, outside CefDoMessageLoopWork.
+static void SettleEval(uint32_t aKey, bool aFailed, NSString* aText) {
+  auto it = gEvalPromises.find(aKey);
+  if (it == gEvalPromises.end()) {
+    return;
+  }
+  RefPtr<Promise> promise = it->second;
+  gEvalPromises.erase(it);
+  nsAutoString text;
+  if (aText) {
+    AssignNS(text, aText);
+  }
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "WhimsyChromium::EvalDone",
+      [promise, aFailed, text = nsString(text)] {
+        if (aFailed) {
+          promise->MaybeRejectWithOperationError(NS_ConvertUTF16toUTF8(text));
+        } else {
+          promise->MaybeResolve(text);
+        }
+      }));
+}
 // W32 gaps: Whimsy's script in every frame of a Chromium page.
 //
 // Sound: CEF says nothing about whether a page is audible (its
@@ -2508,10 +2532,82 @@ static NSString* CanvasColourScript(cef_color_t aBase) {
 std::map<std::pair<int, int>, uint32_t> gCanvasReads;
 int gNextCanvasRead = 1 << 30;
 
+// evaluate()'s Runtime.evaluate calls, by browser and DevTools message id,
+// to their gEvalPromises key. Runtime.evaluate runs the script as eval()
+// would (statements, a completion value), as WebKit's evaluateJavaScript
+// does, but a page's CSP or Trusted Types can't refuse it as they refuse
+// the page's own eval().
+std::map<std::pair<int, int>, uint32_t> gEvalReads;
+int gNextEvalRead = 1 << 29;
+
+static bool OnEvalRead(cef_browser_t* aBrowser, int aMessageId, int aSuccess,
+                       const void* aResult, size_t aSize) {
+  auto it = gEvalReads.find({aBrowser->get_identifier(aBrowser), aMessageId});
+  if (it == gEvalReads.end()) {
+    return false;
+  }
+  uint32_t key = it->second;
+  gEvalReads.erase(it);
+  NSData* data = aResult ? [NSData dataWithBytes:aResult length:aSize] : nil;
+  id obj = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                  options:0
+                                                    error:nil]
+                : nil;
+  NSDictionary* answer = [obj isKindOfClass:[NSDictionary class]] ? obj : @{};
+  if (!aSuccess) {
+    id message = answer[@"message"];
+    SettleEval(key, true,
+               [message isKindOfClass:[NSString class]] ? message
+                                                        : @"Evaluation failed");
+    return true;
+  }
+  NSDictionary* details = answer[@"exceptionDetails"];
+  if ([details isKindOfClass:[NSDictionary class]]) {
+    // String(x) of what was thrown: an Error's first description line.
+    NSDictionary* thrown = details[@"exception"];
+    id text = [thrown isKindOfClass:[NSDictionary class]]
+                  ? (thrown[@"description"] ?: thrown[@"value"])
+                  : nil;
+    if ([text isKindOfClass:[NSString class]]) {
+      text = [[(NSString*)text componentsSeparatedByString:@"\n"] firstObject];
+    } else if (text) {
+      text = [NSString stringWithFormat:@"%@", text];
+    } else {
+      text = details[@"text"];
+    }
+    SettleEval(key, true, [text isKindOfClass:[NSString class]] ? text : @"");
+    return true;
+  }
+  // As the console path: a string as is, undefined or null as "", anything
+  // else as JSON.
+  NSDictionary* result = answer[@"result"];
+  id value = [result isKindOfClass:[NSDictionary class]] ? result[@"value"] : nil;
+  NSString* text = @"";
+  if ([value isKindOfClass:[NSString class]]) {
+    text = value;
+  } else if (value && value != [NSNull null]) {
+    NSData* json = [NSJSONSerialization
+        dataWithJSONObject:value
+                   options:NSJSONWritingFragmentsAllowed
+                     error:nil];
+    text = json ? [[NSString alloc] initWithData:json
+                                        encoding:NSUTF8StringEncoding]
+                : @"null";
+  } else if ([result isKindOfClass:[NSDictionary class]] &&
+             result[@"unserializableValue"]) {
+    text = @"null";  // JSON.stringify(NaN)
+  }
+  SettleEval(key, false, text);
+  return true;
+}
+
 static void CEF_CALLBACK OnCanvasRead(cef_dev_tools_message_observer_t*,
                                       cef_browser_t* aBrowser, int aMessageId,
                                       int aSuccess, const void* aResult,
                                       size_t aSize) {
+  if (OnEvalRead(aBrowser, aMessageId, aSuccess, aResult, aSize)) {
+    return;
+  }
   auto it =
       gCanvasReads.find({aBrowser->get_identifier(aBrowser), aMessageId});
   if (it == gCanvasReads.end()) {
@@ -2570,6 +2666,45 @@ static cef_dev_tools_message_observer_t* CanvasReadObserver() {
   return &observer;
 }
 
+// The DevTools observer (canvas reads and evaluate()), once per browser.
+static void WatchDevTools(cef_browser_host_t* aHost, int aBrowserId) {
+  if (!gDevToolsObservers.count(aBrowserId)) {
+    gDevToolsObservers[aBrowserId] =
+        aHost->add_dev_tools_message_observer(aHost, CanvasReadObserver());
+  }
+}
+
+// evaluate() in the main frame through Runtime.evaluate (see gEvalReads).
+static bool EvaluateThroughDevTools(TabEntry* aEntry, uint32_t aKey,
+                                    const nsAString& aScript) {
+  cef_browser_host_t* host = HostOf(aEntry);
+  if (!host) {
+    return false;
+  }
+  WatchDevTools(host, aEntry->mBrowserId);
+  int messageId = gNextEvalRead++;
+  NSDictionary* message = @{
+    @"id" : @(messageId),
+    @"method" : @"Runtime.evaluate",
+    @"params" : @{
+      @"expression" : nsCocoaUtils::ToNSString(aScript),
+      @"returnByValue" : @YES,
+      @"awaitPromise" : @YES,
+    },
+  };
+  NSData* json = [NSJSONSerialization dataWithJSONObject:message
+                                                 options:0
+                                                   error:nil];
+  // Recorded first: the answer can arrive before send returns.
+  gEvalReads[{aEntry->mBrowserId, messageId}] = aKey;
+  bool sent = json && host->send_dev_tools_message(host, json.bytes, json.length);
+  if (!sent) {
+    gEvalReads.erase({aEntry->mBrowserId, messageId});
+  }
+  Rel(host);
+  return sent;
+}
+
 // The canvas is still transparent after the page's frames have landed.
 // Chromium applies the right colour at its next swap, which a still page
 // never makes, so: ask it for one more frame (the forced redraw behind a
@@ -2581,10 +2716,7 @@ static void RecolourStaleCanvas(TabEntry* aEntry) {
     return;
   }
   int browserId = aEntry->mBrowserId;
-  if (!gDevToolsObservers.count(browserId)) {
-    gDevToolsObservers[browserId] =
-        host->add_dev_tools_message_observer(host, CanvasReadObserver());
-  }
+  WatchDevTools(host, browserId);
   CefStr screenshot(@"Page.captureScreenshot");
   host->execute_dev_tools_method(host, 0, screenshot.get(), nullptr);
   int messageId = gNextCanvasRead++;
@@ -2821,11 +2953,7 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
       uint32_t key = uint32_t([[rest substringToIndex:colon.location]
           longLongValue]);
       NSString* json = [rest substringFromIndex:colon.location + 1];
-      auto it = gEvalPromises.find(key);
-      if (it != gEvalPromises.end()) {
-        RefPtr<Promise> promise = it->second;
-        gEvalPromises.erase(it);
-        // Settled from a fresh runnable, outside CefDoMessageLoopWork.
+      if (gEvalPromises.count(key)) {
         NSDictionary* parsed = nil;
         NSData* data = [json dataUsingEncoding:NSUTF8StringEncoding];
         id obj = data ? [NSJSONSerialization JSONObjectWithData:data
@@ -2836,21 +2964,8 @@ int CEF_CALLBACK OnConsoleMessage(cef_display_handler_t*,
           parsed = obj;
         }
         bool failed = [parsed[@"e"] isKindOfClass:[NSString class]];
-        nsAutoString text;
         id r = failed ? parsed[@"e"] : parsed[@"r"];
-        if ([r isKindOfClass:[NSString class]]) {
-          AssignNS(text, r);
-        }
-        NS_DispatchToMainThread(NS_NewRunnableFunction(
-            "WhimsyChromium::EvalDone",
-            [promise, failed, text = nsString(text)] {
-              if (failed) {
-                promise->MaybeRejectWithOperationError(
-                    NS_ConvertUTF16toUTF8(text));
-              } else {
-                promise->MaybeResolve(text);
-              }
-            }));
+        SettleEval(key, failed, [r isKindOfClass:[NSString class]] ? r : nil);
       }
     }
     return 1;
@@ -4685,6 +4800,7 @@ NSDictionary* DoShutdown(NSString* aReason, bool aDeferCef) {
   gChromiumDownloads.clear();
   gRequestedDownloads.clear();
   gEvalPromises.clear();
+  gEvalReads.clear();
   for (auto& [key, ctx] : gContexts) {
     RelContext(ctx);
   }
@@ -5569,6 +5685,15 @@ static nsresult EvaluateIn(uint32_t aId, const nsAString& aFrameKey,
     if (!frame) {
       return NS_ERROR_NOT_AVAILABLE;
     }
+  } else if (!aTargeted) {
+    uint32_t key = gNextEvalId++;
+    gEvalPromises[key] = promise;
+    if (EvaluateThroughDevTools(entry, key, aScript)) {
+      promise.forget(aOutPromise);
+      return NS_OK;
+    }
+    gEvalPromises.erase(key);
+    frame = MainFrameOf(entry);
   } else {
     frame = MainFrameOf(entry);
   }

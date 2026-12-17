@@ -21,16 +21,21 @@ from urllib.parse import urlsplit, parse_qs
 
 if __package__:
     from .marionette import Marionette
-    from .pixels import read_png, crop, background_box, nonblank
+    from .pixels import lit, read_png, crop, background_box, nonblank
 else:
     from marionette import Marionette
-    from pixels import read_png, crop, background_box, nonblank
+    from pixels import lit, read_png, crop, background_box, nonblank
 
 HERE = Path(__file__).resolve().parent
 ENGINES = ('firefox', 'webkit', 'chromium')
 SCENARIOS = ('meet', 'pixels', 'pip', 'gum', 'resolution', 'jitsi', 'youtube', 'wikipedia', 'github')
+# Floating calls (WhimsyCallPip) exist only in Firefox tabs.
+ENGINE_SCENARIOS = {'webkit': set(SCENARIOS)-{'pip'}, 'chromium': set(SCENARIOS)-{'pip'}}
 MODULES = '''
-const W = Services.wm.getMostRecentWindow('navigator:browser');
+// A document PiP window is also a navigator:browser window, so prefer the
+// window that holds the smoke tab over whichever was focused last.
+const W = [...Services.wm.getEnumerator('navigator:browser')].find(w => w.__smokeTab) ||
+  Services.wm.getMostRecentWindow('navigator:browser');
 const {WhimsyWebKit: WK} = ChromeUtils.importESModule('resource:///modules/whimsy/WhimsyWebKit.sys.mjs');
 const {WhimsyEngineTabs: ET} = ChromeUtils.importESModule('resource:///modules/whimsy/WhimsyEngineTabs.sys.mjs');
 const T = W.__smokeTab;
@@ -180,6 +185,13 @@ class Browser:
             identity = self.mn.script("return {profile:Services.dirsvc.get('ProfD',Ci.nsIFile).path,pid:Services.appinfo.processID};")
             if Path(identity['profile']).resolve() != Path(self.profile.name).resolve() or identity['pid'] != self.process.pid:
                 raise RuntimeError('Marionette connected to a different process/profile; refusing to control it')
+            # The self-signed app can't read the user's "Whimsy Encrypted
+            # Storage" item without a keychain password dialog. Like
+            # OSKeyStoreTestUtils, use a throwaway item this app creates
+            # (and so may read), and delete it on exit.
+            self.chrome('''const {OSKeyStore}=ChromeUtils.importESModule('resource://gre/modules/OSKeyStore.sys.mjs');
+OSKeyStore.STORE_LABEL='Whimsy Smoke '+Services.uuid.generateUUID().toString().slice(1,9); return true;''')
+            self.keystore = True
             self.chrome('''W.focus(); W.moveTo(W.screen.availLeft+16,W.screen.availTop+16);
 W.resizeTo(Math.min(1100,W.screen.availWidth-32),Math.min(800,W.screen.availHeight-32));
 W.__smokeCrashes=[];
@@ -214,6 +226,16 @@ const installed=await E.verifiedInstall(); return installed?.manifest;''', async
             raise
 
     def __exit__(self, *_):
+        if self.mn and getattr(self, 'keystore', False):
+            try:
+                self.chrome('''const {OSKeyStore}=ChromeUtils.importESModule('resource://gre/modules/OSKeyStore.sys.mjs');
+if (!OSKeyStore.STORE_LABEL.startsWith('Whimsy Smoke ')) throw Error('refusing to delete '+OSKeyStore.STORE_LABEL);
+// Sessions that never touched encrypted storage never made the item.
+const native=Cc['@mozilla.org/security/oskeystore;1'].getService(Ci.nsIOSKeyStore);
+if (await native.asyncSecretAvailable(OSKeyStore.STORE_LABEL)) await OSKeyStore.cleanup();
+return true;''', asynchronous=True)
+            except Exception as error:
+                print(f'smoke: throwaway keychain item not removed: {error}', file=sys.stderr)
         if self.mn:
             self.mn.close()
         if self.process:
@@ -247,7 +269,8 @@ const installed=await E.verifiedInstall(); return installed?.manifest;''', async
         return result
 
     def page(self, body):
-        source = 'JSON.stringify((()=>{'+body+'})())'
+        # undefined becomes null, so every engine returns JSON text.
+        source = 'JSON.stringify((()=>{'+body+'})() ?? null)'
         if self.engine == 'firefox':
             self.mn.context('content')
             try:
@@ -258,14 +281,42 @@ const installed=await E.verifiedInstall(); return installed?.manifest;''', async
             value = self.chrome('return await ET.evaluateInTab(T,arguments[0]);', [source], True)
         return json.loads(value) if value is not None else None
 
+    def click(self, selector):
+        # A real, trusted click through WebDriver, the way a person starts
+        # playback; it also gives the page user activation.
+        if self.engine != 'firefox':
+            return False
+        self.mn.context('content')
+        try:
+            element = self.mn.command('WebDriver:FindElement', {'using': 'css selector', 'value': selector})
+            element = element.get('value', element)
+            self.mn.command('WebDriver:ElementClick', {'id': next(iter(element.values()))})
+        finally:
+            self.mn.context('chrome')
+        return True
+
     def open(self, url):
         self.chrome('''
 if (T) W.gBrowser.removeTab(T);
 W.__smokeTab=W.gBrowser.addTab(arguments[0],{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
 W.gBrowser.selectedTab=W.__smokeTab; W.focus(); return true;
 ''', [self.local])
+        # Marionette's content context stays on the tab it last switched to,
+        # not the selected one, so point it at the fixture tab.
+        handle = self.chrome('''const {NavigableManager}=ChromeUtils.importESModule('chrome://remote/content/shared/NavigableManager.sys.mjs');
+return NavigableManager.getIdForBrowser(W.__smokeTab.linkedBrowser);''')
+        self.mn.context('content')
+        self.mn.command('WebDriver:SwitchToWindow', {'handle': handle, 'focus': False})
+        self.mn.context('chrome')
         wait_for(lambda: self.page('return document.readyState==="complete" && !!window.smoke;'),
                  15, 'fixture load') if self.engine == 'firefox' else None
+        if self.engine != 'firefox':
+            # The native engine service comes up a moment after the window;
+            # until then the Engine menu doesn't offer it either.
+            # Only a tab showing a web page can switch engines, so wait for
+            # the fixture to commit first, as a person would.
+            wait_for(lambda: self.chrome('return WK.canUseEngine(T,arguments[0]) && /^https?:/.test(T.linkedBrowser.currentURI.spec);', [self.engine]),
+                     20, self.engine+' engine available for the loaded tab')
         self.chrome('''
 const ok=await WK.setTabEngine(T,arguments[0],{persistSite:false,waitForLoad:false});
 if (!ok) throw Error('Engine selection refused: '+arguments[0]); return true;
@@ -364,17 +415,56 @@ return panel.state==='open' ? 'other' : 'none';
         return stats
 
     def video(self, local=False, seconds=10):
+        last = {}
         def ready():
             if local:
-                stats = self.page('return smokeStats();')
+                stats = last['stats'] = self.page('return smokeStats();')
                 if stats['error']:
                     raise RuntimeError(stats['error'])
-                return stats if stats['width'] > 0 and not stats['paused'] and stats['colors'] >= 8 else None
+                if stats['width'] <= 0 or stats['paused'] or not stats['hash']:
+                    return None
+                # A real camera's frame has detail. Gecko's fake camera paints
+                # one solid color that shifts every frame, so accept that only
+                # once two different non-black frames have arrived.
+                hashes = last.setdefault('hashes', set())
+                hashes.add(stats['hash'])
+                return stats if stats['colors'] >= 8 or len(hashes) >= 2 else None
             return self.page('''const v=[...document.querySelectorAll('video')].find(v=>v.videoWidth>0 && !v.paused && v.readyState>=2);
 return v?{width:v.videoWidth,height:v.videoHeight,time:v.currentTime}:null;''')
-        first = wait_for(ready, seconds, 'video plays with videoWidth > 0')
-        wait_for(lambda: (s := ready()) and s['time'] > first['time']+.1, 5, 'advancing video frames')
+        try:
+            first = wait_for(ready, seconds, 'video plays with videoWidth > 0')
+        except TimeoutError as error:
+            raise TimeoutError(f'{error}; last stats {last.get("stats")}') from None
+        # Network video may still be buffering its next segment.
+        wait_for(lambda: (s := ready()) and s['time'] > first['time']+.1, 5 if local else 15, 'advancing video frames')
         return first
+
+    def os_windows(self):
+        helper = Path(__file__).with_name('windows.swift')
+        out = subprocess.run(['swift', str(helper), str(self.process.pid)], check=True,
+                             capture_output=True, text=True, timeout=60).stdout
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    def capture_window(self, rect, path):
+        # Capture only this app's window, never a screen region: a region
+        # also grabs whatever of the owner's desktop overlaps it.
+        error = None
+        for attempt in range(3):
+            found = self.os_windows()
+            near = lambda w: sum(abs(a-b) for a,b in zip(w['rect'], rect))
+            wins = [w for w in found if near(w) <= 8]
+            if not wins:
+                error = f'No window of pid {self.process.pid} at {rect}; windows {found}'
+            else:
+                # A window that was just replaced (e.g. one PiP closing as
+                # another opens) can vanish between listing and capture.
+                done = subprocess.run(['screencapture', '-x', '-o', '-t', 'png', '-l', str(min(wins, key=near)['id']), str(path)],
+                                      capture_output=True, text=True, timeout=15)
+                if done.returncode == 0 and path.exists():
+                    return
+                error = f'screencapture failed for {rect}: {done.stderr.strip()}'
+            time.sleep(.5)
+        raise RuntimeError(error)
 
     def capture(self, name, check_background=False):
         self.chrome('W.focus(); return true;')
@@ -385,16 +475,16 @@ viewport:[W.mozInnerScreenX+r.x,W.mozInnerScreenY+r.y,r.width,r.height]};''')
         prefix = f'{self.engine}-{self.capture_index:03}-{name}'
         files = {}
         images = {}
-        for kind, rect in geometry.items():
-            path = self.output/f'{prefix}-{kind}.png'
-            rect = [round(v) for v in rect]
-            if min(rect[2:]) <= 0:
-                raise RuntimeError(f'Invalid capture region: {rect}')
-            subprocess.run(['screencapture', '-x', '-t', 'png', '-R'+','.join(map(str, rect)), str(path)],
-                           check=True, capture_output=True, timeout=15)
-            files[kind] = str(path)
-            images[kind] = read_png(path)
-            if not nonblank(images[kind]):
+        path = self.output/f'{prefix}-window.png'
+        self.capture_window(geometry['window'], path)
+        files['window'] = files['viewport'] = str(path)
+        images['window'] = read_png(path)
+        scale = images['window'][0]/geometry['window'][2]
+        vx, vy, vw, vh = geometry['viewport']
+        wx, wy, _, _ = geometry['window']
+        images['viewport'] = crop(images['window'], [(vx-wx)*scale,(vy-wy)*scale,vw*scale,vh*scale])
+        for kind, image in images.items():
+            if not nonblank(image):
                 raise AssertionError(f'Blank {kind} capture: {path}')
         entry = {'files': files, 'geometry': geometry}
         self.evidence['captures'].append(entry)
@@ -456,28 +546,54 @@ viewport:[W.mozInnerScreenX+r.x,W.mozInnerScreenY+r.y,r.width,r.height]};''')
             if mode == 'document':
                 self.page("smokeDocumentPip(); return true;")
             before = self.chrome("return [...Services.wm.getEnumerator(null)].map(w=>w.windowUtils.outerWindowID);")
+            os_before = {w['id'] for w in self.os_windows()}
             self.chrome('''W.__smokeOther=W.gBrowser.addTab('about:blank',{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
 W.gBrowser.selectedTab=W.__smokeOther; return true;''')
             def windows():
                 return self.chrome('''return [...Services.wm.getEnumerator(null)].filter(w=>w!==W && !w.closed &&
-!arguments[0].includes(w.windowUtils.outerWindowID)).map(w=>({
-id:w.windowUtils.outerWindowID,url:w.location.href,rect:[w.screenX,w.screenY,w.outerWidth,w.outerHeight]}));''', [before])
-            wins = wait_for(windows, 10, 'automatic '+mode+' PiP window')
+!arguments[0].includes(w.windowUtils.outerWindowID) &&
+w.location.href!=='chrome://browser/content/webrtcIndicator.xhtml').map(w=>({
+id:w.windowUtils.outerWindowID,url:w.location.href,state:w.document.readyState,rect:[w.screenX,w.screenY,w.outerWidth,w.outerHeight]}));''', [before])
+            # A new PiP window first appears at a placeholder size; wait
+            # until every new window has laid out and stopped resizing.
+            seen = {}
+            def settled():
+                found = windows()
+                if not found or any(min(w['rect'][2:]) < 100 or document_busy(w) for w in found):
+                    seen.clear()
+                    return None
+                key = json.dumps([w['rect'] for w in found])
+                if seen.get('key') != key:
+                    seen['key'] = key
+                    return None
+                return found
+            document_busy = lambda w: w.get('state') not in (None, 'complete')
+            try:
+                wins = wait_for(settled, 10, 'automatic '+mode+' PiP window')
+            except TimeoutError as error:
+                raise TimeoutError(f'{error}; new windows {windows()}') from None
+            # Gecko can report a document PiP window at its opener's frame
+            # before macOS places it, so take the windows macOS shows as new.
+            def opened():
+                found = [w for w in self.os_windows() if w['id'] not in os_before and min(w['rect'][2:]) >= 100]
+                return found if len(found) >= len(wins) else None
+            wins = wait_for(opened, 5, 'on-screen '+mode+' PiP window')
             captures = []
             for index, win in enumerate(wins):
                 rect = [round(v) for v in win['rect']]
                 images = []
                 for frame in range(2):
                     path = self.output/f'{self.engine}-{mode}-pip-{index}-{frame}.png'
-                    subprocess.run(['screencapture','-x','-t','png','-R'+','.join(map(str,rect)),str(path)],
-                                   check=True, capture_output=True, timeout=15)
+                    self.capture_window(rect, path)
                     image = read_png(path)
                     scale = image[0]/rect[2]
                     # Inspect the video area, excluding the title bar, window
                     # borders, and bottom controls. This works for remote Gecko
                     # player browsers and native/document players alike.
                     image = crop(image, [8*scale,36*scale,image[0]-16*scale,image[1]-100*scale])
-                    if not nonblank(image):
+                    # Gecko's fake camera paints one shifting color, so a lit
+                    # solid frame counts; the frozen check below still applies.
+                    if not nonblank(image) and not lit(image):
                         raise AssertionError(f'PiP video area is blank: {path}')
                     images.append(image)
                     captures.append(str(path))
@@ -516,15 +632,45 @@ id:w.windowUtils.outerWindowID,url:w.location.href,rect:[w.screenX,w.screenY,w.o
                     self.allow_prompt(required=True)
                 self.video()
         elif name == 'jitsi':
-            # Only the prejoin page's own automatic preview. No join/name/form
-            # selectors, keyboard events, or form submission anywhere here.
+            # Only the prejoin page's own preview. No join/name/form selectors,
+            # keyboard events, or form submission anywhere here. Jitsi may
+            # first show its own "Allow microphone and camera" primer; that
+            # button only asks the browser for access, so click just it.
+            def primer():
+                if self.chrome("return !!W.PopupNotifications.getNotification('webRTC-shareDevices',T.linkedBrowser);"):
+                    return 'prompt'
+                return self.page('''const b=[...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button]')]
+.find(b=>/^allow microphone and camera$/i.test(b.textContent.trim()));
+if (b) { b.click(); return 'clicked'; }
+return null;''')
+            wait_for(primer, 15, 'Jitsi prejoin page')
             self.allow_prompt(required=True)
             self.video()
-            if not self.page("return !!document.querySelector('[data-testid=prejoin-screen],.prejoin-preview-dropdown-container,.prejoin-screen');"):
-                raise AssertionError('Jitsi prejoin screen not found; refusing further interaction')
+            if not self.page("return !!document.querySelector('[data-testid=\\'prejoin.screen\\'],[data-testid=prejoin-screen],#prejoinVideo,.prejoin-screen');"):
+                hints = self.page('''return [...new Set([...document.querySelectorAll('[class*=prejoin i],[data-testid*=prejoin i],[id*=prejoin i]')]
+.map(e=>e.localName+(e.id?'#'+e.id:'')+'['+(e.dataset.testid||'')+'] .'+String(e.className).slice(0,60)))].slice(0,15);''')
+                raise AssertionError(f'Jitsi prejoin screen not found; refusing further interaction; candidates {hints}')
         elif name == 'youtube':
-            self.page("const v=document.querySelector('video'); if(!v) throw Error('YouTube video missing'); v.muted=true; v.play().catch(()=>{}); return true;")
-            self.video()
+            # Start it the way a person does: click the player's play button.
+            # Without user activation YouTube can reset an autoplayed video
+            # to "unstarted" at 0:00 right after it starts.
+            wait_for(lambda: self.page("return !!document.querySelector('#movie_player video');"), 15, 'YouTube player')
+            self.page("const v=document.querySelector('#movie_player video'); v.muted=true; return true;")
+            self.click('#movie_player .ytp-large-play-button')
+            # Other engines have no WebDriver click yet; ask the video itself.
+            def playing():
+                return self.page('''const v=document.querySelector('video'); if(!v) return null;
+v.muted=true; if (v.paused) v.play().catch(()=>{});
+return !v.paused && v.readyState>=2 && v.videoWidth>0;''')
+            try:
+                wait_for(playing, 20, 'YouTube video starts playing')
+                self.video(seconds=20)
+            except TimeoutError as error:
+                state = self.page('''const v=document.querySelector('video'), p=document.querySelector('#movie_player');
+return v && {paused:v.paused,time:v.currentTime,ready:v.readyState,width:v.videoWidth,ended:v.ended,
+error:v.error?.code, player:p && String(p.className).match(/(ad-showing|paused-mode|playing-mode|buffering-mode|unstarted-mode|ended-mode)/g),
+activation:navigator.userActivation?.hasBeenActive};''')
+                raise TimeoutError(f'{error}; player {state}') from None
         self.alive()
         self.capture(name)
         self.evidence[name] = self.page('return {url:location.href,title:document.title,text:document.body.innerText.slice(0,200)};')
@@ -594,7 +740,7 @@ def main(argv=None):
             try:
                 with Browser(app, engine, output, local) as browser:
                     prepared = False
-                    for scenario in scenarios:
+                    for scenario in (s for s in scenarios if s in ENGINE_SCENARIOS.get(engine, SCENARIOS)):
                         entry = {'engine': engine, 'scenario': scenario, 'status': 'FAIL'}
                         start = time.monotonic()
                         record_start = len(server.records)

@@ -185,6 +185,11 @@ function startLocalTestServer() {
                 }
               } else if (path.startsWith("/login")) {
                 body = `<!doctype html><html><head><meta charset="utf-8"><title>Login</title></head><body><form id="f" method="POST" action="/page2"><input id="u" name="username" autocomplete="username"><input id="p" name="password" type="password" autocomplete="current-password"><input id="cc" name="cc-number" autocomplete="cc-number"><button id="s">Sign in</button></form></body></html>`;
+              } else if (path.startsWith("/strict-csp")) {
+                // GitHub and YouTube: no eval() and Trusted Types required.
+                extraHeaders =
+                  "Content-Security-Policy: script-src 'none'; require-trusted-types-for 'script'\r\n";
+                body = pageHtml("Strict CSP", "Strict CSP", "/page1");
               } else if (path.startsWith("/fr")) {
                 body = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Page en français</title></head><body><p>${"Bonjour, ceci est une page entièrement rédigée en français pour vérifier que Chromium ne propose pas de traduction. ".repeat(
                   20
@@ -1026,6 +1031,17 @@ const NOTIF = 1 << 15;
 const GEO_SCRIPT = `new Promise(r => { try { navigator.geolocation.getCurrentPosition(() => r('position'), e => r('error ' + e.code + ' ' + e.message), {timeout: 4000}); } catch (x) { r('throw ' + x); } setTimeout(() => r('no answer in 5 s'), 5000); })`;
 const NOTIF_SCRIPT = `(typeof Notification == 'undefined') ? 'Notification undefined' : Promise.race([Notification.requestPermission(), new Promise(r => setTimeout(() => r('no answer in 5 s'), 5000))])`;
 const CAM_SCRIPT = `(!navigator.mediaDevices) ? 'no mediaDevices' : Promise.race([navigator.mediaDevices.getUserMedia({video: true}).then(s => { s.getTracks().forEach(t => t.stop()); return 'stream'; }, e => 'rejected ' + e.name), new Promise(r => setTimeout(() => r('no answer in 5 s'), 5000))])`;
+
+// Whimsy's evaluate() runs its own script, so a page's CSP that forbids
+// eval() (GitHub, YouTube) can't refuse it, as WebKit's evaluateJavaScript.
+spike_task(async function test_evaluate_ignores_page_csp() {
+  const tab = await openChromiumTab("/strict-csp", "Strict CSP");
+  is(await evalIn(tab, "document.title"), "Strict CSP", "An expression's value");
+  is(await evalIn(tab, "window.__x = 6; window.__x * 7"), "42", "Statements return their completion value as JSON");
+  is(await evalIn(tab, "Promise.resolve({a: 1})"), '{"a":1}', "A promise is awaited");
+  is(await evalIn(tab, "undefined"), "", "undefined is empty");
+  is(await evalIn(tab, "throw new Error('nope')"), "error: Error: nope", "A throw rejects with String(error)");
+});
 
 spike_task(async function test_gate10_no_handlers() {
   const tab = await openChromiumTab();

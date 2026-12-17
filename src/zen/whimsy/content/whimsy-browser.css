@@ -2067,6 +2067,16 @@ tab[whimsy-devmode][selected] {
   background: color-mix(in srgb, #f5d90a 16%, transparent);
   border-bottom: 1px solid color-mix(in srgb, #f5d90a 45%, transparent);
 }
+/* Zen collapses the navbar wrapper to a thin gap when the toolbar lives in
+   the sidebar; the bar would then overflow it and cover the page's top
+   rows. While the bar shows, the wrapper grows to fit it. */
+#zen-appcontent-navbar-wrapper:has(> #zen-appcontent-navbar-container > #whimsy-devmode-bar:not([hidden])),
+#zen-appcontent-navbar-container:has(> #whimsy-devmode-bar:not([hidden])) {
+  height: auto !important;
+  max-height: none !important;
+  overflow: visible !important;
+  opacity: 1 !important;
+}
 .whimsy-devmode-url {
   flex: 1;
   overflow: hidden;
