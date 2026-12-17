@@ -81,19 +81,18 @@ python3 $WHIMSY_TOOLS/buildstate.py record $sha --kind $build_kind --by "verify-
 step build ok $(( $(date +%s) - ts )) $build_kind
 
 ts=$(date +%s)
+# verify.sh owns the memory-limited parallel path for every ship gate.
 WHIMSY_ROOT=$R sh $SRC/whimsy/verify.sh $MODE > $run/verify.log 2>&1; vrc=$?
 cp .surfer/verify/failed.txt $run/failed.txt 2>/dev/null; cp .surfer/verify/flaky.txt $run/flaky.txt 2>/dev/null
-failing=$(grep -c . $run/failed.txt 2>/dev/null || echo 0)
-flaky=$(grep -c . $run/flaky.txt 2>/dev/null || echo 0)
+failing=$(awk 'NF {n++} END {print n+0}' $run/failed.txt 2>/dev/null || echo 0)
+flaky=$(awk 'NF {n++} END {print n+0}' $run/flaky.txt 2>/dev/null || echo 0)
 if [ $vrc != 0 ]; then
   step verify red $(( $(date +%s) - ts )) "$failing failing file(s), $flaky flaky"
   { echo "$(git rev-parse --short $sha) red $(date '+%F %T'): $failing failing file(s)"; cat $run/failed.txt; } > $marker
   for f in ${(f)"$(head -12 $run/failed.txt)"}; do reasons+="failing: $f"; done
-  # A suite with no summary never ran (e.g. the harness refused a manifest);
-  # name it and its first harness ERROR, or "0 failing file(s)" hides it.
-  for suite in ${(f)"$(sed -n 's/^\([a-z-]*\): passed ?.*/\1/p' $run/verify.log)"}; do
-    reasons+="suite $suite did not run: $(grep -m1 ' ERROR ' .surfer/verify/$suite.log 2>/dev/null | sed 's/^.* ERROR //' | cut -c1-200)"
-  done
+  # Includes chunk startup errors, crashes, port failures, and suites with
+  # no summary, even when failed.txt contains zero identifiable files.
+  for why in ${(f)"$(sed -n 's/^REASON //p' $run/verify.log)"}; do reasons+="$why"; done
   red "verify red on $sha: $failing failing file(s) ($run/failed.txt); landings on $DEV blocked until a --fix lane turns it green"
 fi
 rm -f $marker

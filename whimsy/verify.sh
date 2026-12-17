@@ -1,7 +1,9 @@
 #!/bin/sh
 # After a build: run the Whimsy tests and Zen's tab/UI suites, and save
 # screenshots of the real window to $WHIMSY_SHOTS (default .surfer/shots).
-#   sh whimsy/verify.sh          everything
+#   sh whimsy/verify.sh          everything (3 memory-limited parallel chunks)
+#   sh whimsy/verify.sh --list   print the full file inventory without running
+# WHIMSY_VERIFY_CHUNKS lowers concurrency (1-3); all ship gates share this path.
 #   sh whimsy/verify.sh quick    Whimsy tests + screenshots only
 #   sh whimsy/verify.sh gate     the updater's gate; also retries Zen's failing
 #                                test files once
@@ -9,15 +11,33 @@
 # on retry is listed in .surfer/verify/flaky.txt for the next wave to fix.
 # $WHIMSY_ROOT names the checkout to verify when this file runs from a
 # worktree (whimsy/tools/verify-dev.sh).
-HEADED_PY="$(cd "$(dirname "$0")" && pwd)/tools/headed.py"
-cd "${WHIMSY_ROOT:-$(dirname "$0")/..}"
+TOOLS="$(cd "$(dirname "$0")" && pwd)/tools"
+HEADED_PY="$TOOLS/headed.py"
+PLAN_PY="$TOOLS/verify_plan.py"
+cd "${WHIMSY_ROOT:-$(dirname "$0")/..}" || exit 2
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH" _ZO_DOCTOR=0
 export WHIMSY_SHOTS="${WHIMSY_SHOTS:-$PWD/.surfer/shots}"
 MODE="${1:-all}"
+CHUNKS="${WHIMSY_VERIFY_CHUNKS:-3}"
+case "$MODE" in all|quick|gate|--list) ;; *) echo "unknown verify mode: $MODE" >&2; exit 2;; esac
+case "$CHUNKS" in *[!0-9]*|'') echo "invalid chunk count: $CHUNKS" >&2; exit 2;; esac
+if [ "$MODE" = --list ]; then
+  # Dry-run inventory, before touching output directories or the engine.
+  for suite in zen/whimsy/tests zen/tests/tabs zen/tests/ui; do
+    python3 "$PLAN_PY" list "$suite" || exit 1
+  done
+  exit 0
+fi
+start_time=$(date +%s)
+# Upgrade the old serial timings once, before clearing this run's logs.
+if [ ! -d .surfer/verify/parallel-last ] && [ -f .surfer/verify/whimsy.log ]; then
+  mkdir -p .surfer/verify/parallel-last
+  cp .surfer/verify/whimsy.log .surfer/verify/parallel-last/
+fi
 rm -rf "$WHIMSY_SHOTS" && mkdir -p "$WHIMSY_SHOTS" .surfer/verify
 # Only this run's logs: vfail.py reads every .raw in the folder, and old
 # retries made W24's handoff count 9 failing files after a green run.
-rm -f .surfer/verify/*.log .surfer/verify/*.raw .surfer/verify/failed.txt
+rm -f .surfer/verify/*.log .surfer/verify/*.raw .surfer/verify/*.exit .surfer/verify/*.reason .surfer/verify/failed.txt
 : > .surfer/verify/flaky.txt
 # vfail.py reads every *.raw here, so a run must start without the last
 # runs' logs: a retry log left from an earlier run (or a suite this mode
@@ -31,8 +51,9 @@ status=0
 
 mochitest() { # mochitest <log> <paths...>
   out=$1; shift
+  raw="$PWD/${out%.log}.raw"
   (cd engine && ./mach test $([ -n "${WHIMSY_HEADED:-}" ] || echo --headless) \
-    "--setpref=security.sandbox.content.mac.testing_read_path2=$ROOT/src" "--log-raw=$ROOT/${out%.log}.raw" "$@") > "$out" 2>&1
+    "--setpref=security.sandbox.content.mac.testing_read_path2=$ROOT/src" "--log-raw=$raw" "--testrun-manifest-file=tests-whimsy-verify-$(basename "$out" .log).json" "$@") > "$out" 2>&1
 }
 
 # Prints "passed failed" for a log.
@@ -46,12 +67,32 @@ run() { # run <name> <paths...>
   name=$1; shift
   log=.surfer/verify/$name.log
   mochitest "$log" "$@"
-  test_exit=$?
+  check_run "$name" "$?"
+}
+
+check_run() { # check_run <name> <harness exit>
+  name=$1; test_exit=$2
+  log=.surfer/verify/$name.log
   set -- $(counts "$log")
   echo "$name: passed $1, failed $2"
-  if [ "$test_exit" != "0" ] || [ "$2" != "0" ] || ! [ "$1" -gt 0 ] 2>/dev/null; then
+  python3 "$TOOLS/reason.py" "$log" --exit "$test_exit" > ".surfer/verify/$name.reason"
+  verdict=$?
+  if grep -qE 'PROCESS-CRASH|TEST-UNEXPECTED-CRASH|Traceback|application crashed|Exiting due to channel error|killed by SIG|MOZ_CRASH' "$log"; then
+    echo "REASON $name: crash or harness traceback (see $log)"
+    verdict=1
+  fi
+  # Bind failures must never be retried away, even with a test summary.
+  if grep -qE 'Address already in use|EADDRINUSE|Unable to start' "$log"; then
+    echo "REASON $name: a server could not bind its port"
+    return 1
+  fi
+  if [ "$verdict" != 0 ]; then
     echo "$name: harness exit $test_exit"
-    grep -E "^FAIL|TEST-UNEXPECTED" "$log" | grep -v "finished in" | cut -c1-220 | sort -u | head -15
+    sed -n 's/^REASON /REASON '"$name"': /p; /^FAIL /p' ".surfer/verify/$name.reason"
+    # Keep the first harness ERROR (notably invalid manifest prefs), even
+    # when no file started and vfail consequently has no failing file name.
+    first_error=$(grep -m1 ' ERROR ' "$log" | sed 's/^.* ERROR //' | cut -c1-200)
+    [ -z "$first_error" ] || echo "REASON $name: $first_error"
     return 1
   fi
 }
@@ -60,13 +101,17 @@ run() { # run <name> <paths...>
 # but a real breakage still does.
 run_with_retry() { # run_with_retry <name> <path>
   if run "$1" "$2"; then return 0; fi
+  retry_log "$1" "$2"
+}
+
+retry_log() { # retry_log <completed run name> <suite, or empty for individual retries>
   # A missing summary, empty run, or crash is not a flaky test failure.
   # Only retry a completed suite with identifiable failing test files.
   set -- "$1" "$2" $(counts ".surfer/verify/$1.log")
   if ! [ "$3" -gt 0 ] 2>/dev/null || ! [ "$4" -gt 0 ] 2>/dev/null; then
     return 1
   fi
-  if grep -Eq 'PROCESS-CRASH|TEST-UNEXPECTED-CRASH|Traceback' ".surfer/verify/$1.log"; then
+  if grep -Eq 'PROCESS-CRASH|TEST-UNEXPECTED-CRASH|Traceback|application crashed|Exiting due to channel error|killed by SIG|MOZ_CRASH|Address already in use|EADDRINUSE|Unable to start' ".surfer/verify/$1.log"; then
     return 1
   fi
   # Any file that didn't end PASS, OK, or SKIP failed: FAIL, but also
@@ -81,7 +126,7 @@ run_with_retry() { # run_with_retry <name> <path>
   bad=""
   for f in $retry_files; do
     target=$f rest=""
-    if [ "$f" = "$last" ]; then target=$2 rest="--start-at=$(basename "$f")"; fi
+    if [ -n "$2" ] && [ "$f" = "$last" ]; then target=$2 rest="--start-at=$(basename "$f")"; fi
     if run "$1-retry-$(basename "$f" .js)" $rest "$target"; then
       echo "  $f passed on retry (flaky)"
       echo "$f" >> .surfer/verify/flaky.txt
@@ -107,7 +152,7 @@ wait_for_foreground() { # wait_for_foreground <name>
       echo "$1: waiting for secure keyboard input to be released (held by $(ps -p "$pid" -o comm= 2>/dev/null || echo "pid $pid"))"
     fi
     if [ "$waited" -ge 1800 ]; then
-      echo "$1: not run: secure keyboard input still held after 30 minutes, so its window can't take focus"
+      echo "REASON $1: not run: secure keyboard input still held after 30 minutes, so its window can't take focus"
       return 1
     fi
     sleep 10
@@ -130,13 +175,15 @@ if [ -n "$DOWNLOADS_DIR" ] && [ -d "$DOWNLOADS_DIR" ]; then
   LC_ALL=C ls -A "$DOWNLOADS_DIR" 2>/dev/null | LC_ALL=C sort > .surfer/verify/downloads-before.txt
 fi
 
-run_with_retry whimsy zen/whimsy/tests || status=1
+. "$TOOLS/verify-parallel.inc.sh"
+run_parallel || status=1
 # Tests that need a real window (native events, WebKit tabs) carry
 # tags = "whimsy-headed" and skip-if headless in browser.toml: the run above
 # skips them, so run just those headed. A file skipped headless without the
 # tag would run nowhere, so that fails the verify.
 if ! python3 "$HEADED_PY" --engine engine check zen/whimsy/tests; then
   echo "whimsy-native: browser.toml has a file skipped headless that no headed run picks up"
+  echo "REASON whimsy-native: manifest headed coverage check failed"
   status=1
 fi
 wait_for_foreground whimsy-native &&
@@ -175,11 +222,16 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "gate" ]; then
   fi
 fi
 
+# Remove only our run manifests, after every browser has exited. Stale
+# manifests bloat the test server directory listing used by page tests.
+rm -f engine/obj-*/_tests/testing/mochitest/tests-whimsy-verify-*.json
+
+echo "Wall clock: $(( $(date +%s) - start_time ))s ($CHUNKS Whimsy chunks)"
 echo "Screenshots: $WHIMSY_SHOTS"
 ls "$WHIMSY_SHOTS"
 # Record the result for `npm run promote`: only a green full run (all or
 # gate) of a clean checkout, testing a full build of that same commit, lets
 # it move the release tag (.surfer/verify/verified.json).
 python3 whimsy/updater/updater.py record-verify "$MODE" "$status" || true
-python3 whimsy/vfail.py || true
+python3 "$TOOLS/../vfail.py" --log-dir "$PWD/.surfer/verify" || true
 exit $status

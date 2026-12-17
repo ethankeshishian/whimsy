@@ -46,14 +46,31 @@
     });
   }
 
-  function matches(selector) {
+  function matches(selector, chain = false) {
     try {
       if (selector.startsWith("xpath/")) {
         return !!document.evaluate(selector.slice(6), document, null,
           XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
       }
       // aria/, text/, and pierce/ selectors are unsupported by Autoconsent too.
-      return !!document.querySelector(selector);
+      const first = document.querySelector(selector);
+      if (!chain || !first) {
+        return !!first;
+      }
+      // A chain can enter shadow hosts and same-origin frames. A cross-origin
+      // frame cannot be inspected by the parent runner; its own bootstrap
+      // handles consent. Do not load the parent merely for a broad frame URL.
+      const accessible = node => {
+        if (node.localName !== "iframe" && node.localName !== "frame") {
+          return true;
+        }
+        try {
+          return node.contentDocument?.location.origin === document.location.origin;
+        } catch (e) {
+          return false;
+        }
+      };
+      return accessible(first) || [...document.querySelectorAll(selector)].some(accessible);
     } catch (e) {
       return false;
     }
@@ -115,9 +132,11 @@
       ? textOf([document.documentElement], Infinity, Infinity) : textOf(added);
     added.clear();
     fullText = false;
-    if (plan.eager || apiPresent() || plan.selectors.some(matches) ||
-        // Broad text signals only load the real detectors, never choose consent.
-        /\bcookies?\b|\b(consent preferences|privacy choices)\b|Admiral/i.test(text)) {
+    // Broad text signals only load the real detectors, never choose consent.
+    if (plan.eager || apiPresent() || plan.selectors.some(selector => matches(selector)) ||
+        plan.chains.some(selector => matches(selector, true)) ||
+        (plan.textFallback && /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) ||
+        (plan.admiralText && /Admiral/i.test(text))) {
       load();
     }
   }
