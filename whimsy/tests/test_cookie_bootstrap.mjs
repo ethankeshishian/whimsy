@@ -24,7 +24,7 @@ for (const mainFrame of [true, false]) {
   eq(plan.eager, false, 'plain main/subframe does not load eagerly');
   const visit = step => {
     for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-      if (step[key]) ok(plan.selectors.includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
+      if (step[key]) ok((Array.isArray(step[key]) ? plan.chains : plan.selectors).includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
     }
     if (step.if) visit(step.if);
     for (const key of ['any','then','else']) step[key]?.forEach(visit);
@@ -44,7 +44,7 @@ for (const mainFrame of [true,false]) {
  const plan=bootstrapPlan(everyContext,'https://example.com/',mainFrame);
  function visit(step) {
   for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-   if(step[key])ok(plan.selectors.includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
+   if(step[key])ok((Array.isArray(step[key])?plan.chains:plan.selectors).includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
   }
   if(step.if)visit(step.if);
   for(const key of ['any','then','else'])step[key]?.forEach(visit);
@@ -56,10 +56,16 @@ for (const mainFrame of [true,false]) {
   for(const selector of rule.prehideSelectors)ok(plan.prehide.includes(selector),'all-rules prehide retained');
  }
 }
-eq(bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', false), null, 'empty frame short circuit');
+const emptyPlan = bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', false);
+eq(emptyPlan.eager, false, 'empty declarative rules still wait for dynamic signals');
+ok(emptyPlan.selectors.includes('#sp_privacy_manager_container'), 'empty declarative rules retain Sourcepoint signals');
+const sourcepointURL = 'https://example.org/index.html?message_id=test';
+const sourcepointCompact = filterCompactRules(all, {url: sourcepointURL, mainFrame: false});
+eq(sourcepointCompact.r.length, 0, 'Sourcepoint needs no matching declarative rule');
+eq(bootstrapPlan(sourcepointCompact, sourcepointURL, false).eager, true, 'Sourcepoint URL signal survives empty declarative rules');
 const custom = encodeRules([{name:'test',detectCmp:[{any:[{exists:['#host','.inner']},{exists:'xpath//div[@role="dialog"]'}]}],detectPopup:[{if:{exists:'#gate'},then:[{visible:'#then'}],else:[{exists:'#else'}]}],optOut:[],prehideSelectors:['#hidden']}]);
 const customPlan=bootstrapPlan(custom,'https://example.com/',true);
-for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#hidden']) ok(customPlan.selectors.includes(s),'chain/XPath/conditional signal retained');
+for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#hidden']) ok([...customPlan.selectors,...customPlan.chains].includes(s),'chain/XPath/conditional signal retained');
 eq(customPlan.eager,false,'nested branches have positive signals');
 const noDOM = encodeRules([{name:'test',detectCmp:[{eval:'UNKNOWN_FUTURE_API'}],detectPopup:[],optOut:[]}]);
 eq(bootstrapPlan(noDOM,'https://example.com/',true).eager,true,'unknown non-DOM detector fails toward coverage');
@@ -78,6 +84,7 @@ const lateURL = 'https://example.com/browser/zen/whimsy/tests/cookie_banner_none
 const lateCompact = filterCompactRules(all, {url: lateURL, mainFrame: true});
 const latePlan = bootstrapPlan(lateCompact, lateURL, true);
 latePlan.selectors = groupSelectors(latePlan.selectors);
+latePlan.chains = groupSelectors(latePlan.chains);
 ok(latePlan.selectors.every(s => !s.includes(incomplete) || s.endsWith(incomplete)),
   'real filtered plan isolates the EOF-recovered selector');
 
@@ -85,7 +92,7 @@ const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
 function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
   let now = 0, next = 1, full = false, style = null, observer, finishLoad;
   let queries = 0, fullScans = 0, visits = 0;
-  const tasks = new Map(), requests = [], matches = new Set();
+  const tasks = new Map(), requests = [], matches = new Set(), elements = new Map();
   const docEvents = new Map(), winEvents = new Map(), messages = [];
   const add = (map, n, f, options) => {
     if (!map.has(n)) map.set(n, new Map());
@@ -105,6 +112,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   });
   const body = node('', [], 'BODY'), html = node('', [body], 'HTML');
   const doc = {body, documentElement: html, head: null, readyState: 'loading',
+    location: {origin: 'https://example.com'},
     createElement(name) {
       const element = node('', [], name.toUpperCase());
       Object.defineProperty(element, 'textContent', {set(data) {this.children = [node(data)];}});
@@ -124,7 +132,8 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
         return null;
       }};
     },
-    querySelector(s) { queries++; return matches.has(s) ? {} : null; },
+    querySelector(s) { queries++; return elements.get(s)?.[0] || (matches.has(s) ? {} : null); },
+    querySelectorAll(s) { queries++; return elements.get(s) || (matches.has(s) ? [{}] : []); },
     evaluate(s) { queries++; return {singleNodeValue: matches.has('xpath/' + s) ? {} : null}; },
     addEventListener: (n, f, o) => add(docEvents, n, f, o),
     removeEventListener: (n, f) => remove(docEvents, n, f),
@@ -158,7 +167,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   };
   vm.runInNewContext(code, context);
   const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
-  return {doc, win, node, matches, requests, tasks, flush, context,
+  return {doc, win, node, matches, elements, requests, tasks, flush, context,
     style: () => style, full: () => full, observer: () => observer,
     queries: () => queries, scans: () => fullScans, visits: () => visits,
     listeners: () => [...docEvents, ...winEvents].filter(([, f]) => f.size).map(([n]) => n).sort(),
@@ -178,7 +187,52 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
   };
 }
-const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], apis: ['Cookiebot', 'GDPR_LC', '__cmp'], eager: false};
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
+// Execute real empty-rules plans: keep a lightweight dynamic watch rather than
+// returning null (late CMPs still need to work), but never plan/request a load
+// merely because ordinary text mentions cookies.
+for (const mainFrame of [true, false]) {
+  const plan = bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', mainFrame);
+  eq(plan.eager, false, 'empty rules + no signal = no eager load plan');
+  eq(plan.textFallback, false, 'empty rules do not enable generic text fallback');
+  const s = surface(plan); await s.flush();
+  s.doc.body.children.push(s.node('This article explains cookies and consent preferences'));
+  s.emitWin('load'); await s.advance(11000);
+  eq(s.full(), false, 'empty rules + no dynamic signal = no load');
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 0, 'empty rules without a signal never request injection');
+  s.mutate([s.node('Privacy choices: learn about cookies')]); await s.advance(500);
+  eq(s.full(), false, 'empty rules + generic text mutation = no load');
+  s.matches.add(plan.selectors[0]); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'empty rules + dynamic DOM signal = load');
+  for (const name of plan.apis) {
+    const api = surface(plan); await api.flush();
+    api.win.wrappedJSObject[name] = {}; api.emitWin('load'); await api.advance(500);
+    eq(api.full(), true, 'empty rules + dynamic API signal = load');
+  }
+}
+{
+  const plan = bootstrapPlan(sourcepointCompact, sourcepointURL, false);
+  const s = surface(plan); await s.flush(); await s.advance(500);
+  eq(s.full(), true, 'empty rules + Sourcepoint URL signal = load');
+}
+{
+  const s = surface(latePlan); await s.flush(); s.emitWin('load'); await s.advance(500);
+  const frameSignal = latePlan.chains.find(selector => selector.includes('iframe[src*=cookie]'));
+  ok(frameSignal, 'real cookieform-iframe chain is included');
+  // Model the browser fixture: only its cross-origin iframe matches the
+  // grouped query. No child document is accessible to the parent runner.
+  const crossOrigin = {localName: 'iframe', contentDocument: null};
+  s.elements.set(frameSignal, [crossOrigin]); s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'cross-origin CMP frame does not load the ordinary parent');
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 0, 'cross-origin chain host requests no parent injection');
+  crossOrigin.contentDocument = {location: {origin: 'https://example.org'}};
+  s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'a visible cross-origin document is still not a parent chain signal');
+  const sameOrigin = {localName: 'iframe', contentDocument: {location: s.doc.location}};
+  s.elements.set(frameSignal, [crossOrigin, sameOrigin]); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'accessible chain match survives a cross-origin first result');
+}
+
 {
   const s = surface(latePlan); await s.flush(); s.emitWin('load'); await s.advance(500);
   eq(s.full(), false, 'real filtered late document starts lazy');
@@ -299,7 +353,7 @@ for (const event of ['DOMContentLoaded', 'load']) {
 // Run the actual addon bundle, including init/start/findCmp/detectPopup/optOut,
 // with DOM geometry and extension transport stubs. No load event is dispatched
 // to the complete document. Compare its result with a document_start injection.
-async function runContent(readyState) {
+async function runContent(readyState, frameFixture = false) {
   let now = 0, next = 1, answered = false;
   const timers = new Map(), listeners = new Map(), reports = [], messages = [];
   const events = new Map();
@@ -313,6 +367,9 @@ async function runContent(readyState) {
     querySelector(s) {return styles.get(s.replace(/^style#|^#/, '')) || null;},
     querySelectorAll(s) {
       if (s === 'html') return [html];
+      if (frameFixture && !answered && ['#consent #btn-accept-necessary',
+        '#consent-dialog #btn-accept-necessary'].includes(s)) return [button];
+      if (frameFixture) return [];
       if (!answered && ['#cookie-notice :is(#cn-refuse-cookie, #cn-close-notice)',
         '#cookie-notice #cn-refuse-cookie'].includes(s)) return [button];
       if (!answered && s === '#cookie-notice.cookie-notice-visible #cn-notice-buttons') return [popup];
@@ -322,7 +379,19 @@ async function runContent(readyState) {
   const background = fs.readFileSync(base + 'background.js', 'utf8');
   const config = vm.runInNewContext(background.slice(background.indexOf('const CONFIG'),
     background.indexOf('let rulesPromise')) + '; CONFIG;');
-  const context = {document: doc, location: {href: lateURL}, crypto: {randomUUID: () => 'test-' + next++},
+  const url = frameFixture ? 'https://example.org/browser/zen/whimsy/tests/cookie_banner_frame.html?probe=test' : lateURL;
+  let compact = lateCompact;
+  if (frameFixture) {
+    // Execute the browser test's exact test-only URL mapping, then use the
+    // real filter and runner to verify the replacement fixture's rule steps.
+    const test = fs.readFileSync('src/zen/whimsy/tests/browser_whimsy_cookie_banners.js', 'utf8');
+    const files = {'autoconsent/compact-rules.json': JSON.stringify(all)};
+    vm.runInNewContext(test.slice(test.indexOf('  const fixtureRules ='),
+      test.indexOf('  const manifest =')), {files, ok});
+    compact = filterCompactRules(JSON.parse(files['autoconsent/compact-rules.json']), {url, mainFrame: false});
+    eq(compact.r.map(r => r[1]), ['truecaller'], 'local frame fixture retains only the current frame rule');
+  }
+  const context = {document: doc, location: {href: url}, crypto: {randomUUID: () => 'test-' + next++},
     HTMLStyleElement: Style, HTMLElement: class {}, URL, console,
     setTimeout(f, ms) {const id = next++; timers.set(id, {f, at: now + ms}); return id;},
     clearTimeout(id) {timers.delete(id);},
@@ -330,14 +399,14 @@ async function runContent(readyState) {
     addEventListener(n, f) {events.set(n, f);}, removeEventListener(n) {events.delete(n);},
     getComputedStyle() {return {position: 'static', display: 'block'};},
   };
-  context.window = context; context.top = context;
+  context.window = context; context.top = frameFixture ? {} : context;
   const deliver = m => context.setTimeout(() => {for (const f of listeners.values()) f(m);}, 0);
   context.chrome = {runtime: {
     onMessage: {addListener(f) {listeners.set(f, f);}}, connect() {},
     async sendMessage(m) {
       messages.push(m.type);
       if (m.type === 'report') reports.push(JSON.parse(JSON.stringify(m.state)));
-      if (m.type === 'init') deliver({type: 'initResp', config, rules: {compact: lateCompact}});
+      if (m.type === 'init') deliver({type: 'initResp', config, rules: {compact}});
       if (m.type === 'eval') deliver({type: 'evalResp', id: m.id, result: false});
     },
   }};
@@ -354,13 +423,14 @@ async function runContent(readyState) {
   }
   ok(answered, readyState + ': actual vendored bundle clicks Reject with the real filtered rules');
   ok(reports.some(s => s.findCmpAttempts === 1), readyState + ': first findCmp pass started');
-  ok(reports.some(s => s.detectedCmps.includes('dfactory-cookie-notice')),
+  ok(reports.some(s => s.detectedCmps.includes(frameFixture ? 'truecaller' : 'dfactory-cookie-notice')),
     readyState + ': expected CMP detected');
   ok(reports.some(s => s.lifecycle === 'runningOptOut'), readyState + ': rule optOut started');
   eq(events.has('load'), false, readyState + ': runner never waits for a load event');
 }
 await runContent('loading');
 await runContent('complete');
+await runContent('complete', true);
 
 // Run the real background module with an API stub to check document targeting.
 const sent=[],injected=[];let listener;
@@ -369,6 +439,12 @@ globalThis.fetch=async()=>({json:async()=>all});
 let background=fs.readFileSync(base+'background.js','utf8').replace(/from "(\.\/[^\"]+)"/g,(_,path)=>'from '+JSON.stringify(pathToFileURL(base+path).href));
 await import('data:text/javascript;base64,'+Buffer.from(background).toString('base64'));
 const sender={tab:{id:12},frameId:3,documentId:'frame-document',url:'https://example.com/'};
+eq(filterCompactRules(all, {url: sender.url, mainFrame: false}).r.length, 0, 'injection regression uses an empty declarative ruleset');
+const framePlan = await listener({type:'whimsyCookieBootstrap'}, sender);
+eq(framePlan.eager, false, 'background returns a lazy dynamic-only frame plan');
+eq(framePlan.textFallback, false, 'background keeps empty-rule generic text fallback disabled');
+const parentPlan = await listener({type:'whimsyCookieBootstrap'}, {...sender, frameId:0, url:lateURL});
+ok(parentPlan.chains.some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
 await listener({type:'whimsyCookieLoad'},sender);
 eq(injected[0].target,{tabId:12,documentIds:['frame-document']},'full scripts pinned to document, not reused frameId');
 eq(injected[0].files,['fallback.js','autoconsent/content.js'],'fallback precedes Autoconsent');eq(injected[0].injectImmediately,true,'early injection requested');

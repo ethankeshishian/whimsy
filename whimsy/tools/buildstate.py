@@ -11,7 +11,7 @@ tested a stale XUL or raced `build binaries` against regenerated headers
 The record is .surfer/verify/engine-built.json in the main checkout:
 
     {"state": "built" | "building" | "unknown", "commit", "tree", "kind",
-     "at", "by", "updater_at"}
+     "at", "by", "updater_at", "firefox_version"}
 
 lane.sh and verify-dev.sh write "building" before a build and "built" after
 it succeeds (and pin the commit at refs/whimsy/engine-built); a ticket queued by hand that builds (queue.sh) writes "unknown".
@@ -37,6 +37,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import buildkind  # noqa: E402
@@ -88,6 +89,29 @@ def _commit(repo, ref):
     return _git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
 
 
+def firefox_version(repo):
+    try:
+        lines = (Path(repo) / "engine/config/milestone.txt").read_text().splitlines()
+        return next((line.strip() for line in reversed(lines) if line.strip() and not line.lstrip().startswith("#")), None)
+    except OSError:
+        return None
+
+
+def missing_build(repo, rec):
+    """A source record cannot stand in for deleted build outputs."""
+    obj = Path(repo) / "engine" / os.environ.get("WHIMSY_OBJDIR", "obj-aarch64-apple-darwin")
+    if not obj.is_dir():
+        return f"engine objdir is missing: {obj}"
+    app = obj / "dist/Whimsy.app"
+    if not app.is_dir():
+        return f"built app is missing: {app}"
+    version = rec.get("firefox_version")
+    current = firefox_version(repo)
+    if version and version != current:
+        return f"engine Firefox version changed: {version} -> {current or 'missing milestone.txt'}"
+    return None
+
+
 def begin(repo, ref="HEAD", by=""):
     """Before a build: until it succeeds the engine is in no known state."""
     _write(repo, {"state": "building", "commit": _commit(repo, ref), "at": _now(), "by": by})
@@ -104,6 +128,7 @@ def record(repo, ref="HEAD", kind="", by=""):
     _git(repo, "update-ref", PIN, sha)
     _write(repo, {"state": "built", "commit": sha, "tree": _git(repo, "rev-parse", f"{sha}^{{tree}}"),
                   "kind": kind, "at": _now(), "by": by,
+                  "firefox_version": firefox_version(repo),
                   "updater_at": updater.get("at") if updater else None})
 
 
@@ -118,6 +143,9 @@ def base(repo):
     updater = _read(os.path.join(repo, UPDATER_RECORD))
     if not rec:
         return None, "no engine build is recorded"
+    missing = missing_build(repo, rec)
+    if missing:
+        return None, missing
     rec_at, up_at = _when(rec.get("at")), _when((updater or {}).get("at"))
     if updater and up_at and updater.get("at") != rec.get("updater_at") and (rec_at is None or up_at > rec_at):
         if updater.get("dirty"):

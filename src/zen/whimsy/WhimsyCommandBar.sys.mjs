@@ -195,32 +195,108 @@ export function attachSearchFavicons(results, win = null) {
   return results;
 }
 
-// Drops later results with the same title and host as an earlier one, on
-// Arc's hosts only. The heuristic (first) result always stays.
+// Strip one trailing site name, leaving title content and other suffixes alone.
+function dedupTitle(title, host) {
+  const suffix = title.match(/\s+[·|–—-]\s+([^·|–—-]+)$/);
+  if (!suffix) {
+    return title;
+  }
+  // The site's name is its base label, optionally preceded by subdomain
+  // labels read right to left: "GitHub" for github.com, "Google Maps" for
+  // maps.google.com, "Google Cloud console" for console.cloud.google.com.
+  let labels;
+  try {
+    const base = Services.eTLD.getBaseDomainFromHost(host).split(".")[0];
+    const sub = host.slice(0, host.length - Services.eTLD.getBaseDomainFromHost(host).length);
+    labels = [base, ...sub.split(".").filter(Boolean).reverse()];
+  } catch (e) {
+    return title;
+  }
+  const names = new Set();
+  for (let n = 1; n <= labels.length; n++) {
+    names.add(labels.slice(0, n).join(""));
+  }
+  return names.has(suffix[1].toLowerCase().replace(/\s+/g, ""))
+    ? title.slice(0, suffix.index).trim()
+    : title;
+}
+
+// Same-page fragments collapse everywhere; title/host matching is limited
+// to Arc's hosts. Keep the first position, preferring an open tab's row.
+// Every open tab stays its own row: a tab absorbs the history or bookmark
+// rows of its page, but two tabs (other containers, other spaces) never
+// merge. The heuristic first row never participates in deduplication.
 export function dedupResults(results) {
-  const seen = new Set();
-  return results.filter((result, i) => {
-    const url = result.payload?.url;
-    const title = (result.payload?.title ?? "").trim();
-    if (!url || !title || (i == 0 && result.heuristic)) {
-      return true;
-    }
-    let host;
+  const TAB_SWITCH = lazy.UrlbarShared.RESULT_TYPE.TAB_SWITCH;
+  const keysOf = result => {
+    let url;
     try {
-      host = new URL(url).hostname.replace(/^www\./, "");
+      url = new URL(result.payload?.url);
     } catch (e) {
-      return true;
+      return [];
     }
-    if (!DEDUP_HOSTS.has(host)) {
-      return true;
+    url.hash = "";
+    const keys = ["url:" + url.href];
+    const host = url.hostname.replace(/^www\./, "");
+    const title = (result.payload?.title ?? "").trim();
+    if (title && DEDUP_HOSTS.has(host)) {
+      keys.push(`title:${host}\n${dedupTitle(title, host)}`);
     }
-    const key = `${host}\n${title}`;
-    if (seen.has(key)) {
-      return false;
+    return keys;
+  };
+  const parents = results.map((_, i) => i);
+  const root = i => {
+    while (parents[i] != i) {
+      i = parents[i];
     }
-    seen.add(key);
-    return true;
-  });
+    return i;
+  };
+  const join = (a, b) => {
+    const first = root(a);
+    const current = root(b);
+    parents[Math.max(first, current)] = Math.min(first, current);
+  };
+  const skip = (result, i) => i == 0 && result.heuristic;
+  // Pass 1: rows that aren't tabs group by their keys. A row can join two
+  // groups (same URL, different title); merging both keeps later fragments
+  // on the earliest group's position.
+  const seen = new Map();
+  for (const [i, result] of results.entries()) {
+    if (skip(result, i) || result.type == TAB_SWITCH) {
+      continue;
+    }
+    for (const key of keysOf(result)) {
+      if (seen.has(key)) {
+        join(seen.get(key), i);
+      }
+      seen.set(key, i);
+    }
+  }
+  // Pass 2: each tab joins the first matching group no other tab has taken.
+  const tabbed = new Set();
+  for (const [i, result] of results.entries()) {
+    if (skip(result, i) || result.type != TAB_SWITCH) {
+      continue;
+    }
+    for (const key of keysOf(result)) {
+      if (seen.has(key) && !tabbed.has(root(seen.get(key)))) {
+        join(seen.get(key), i);
+        break;
+      }
+    }
+    tabbed.add(root(i));
+  }
+  const kept = new Map();
+  for (const [i, result] of results.entries()) {
+    const group = root(i);
+    if (
+      !kept.has(group) ||
+      (result.type == TAB_SWITCH && kept.get(group).type != TAB_SWITCH)
+    ) {
+      kept.set(group, result);
+    }
+  }
+  return [...kept.values()];
 }
 
 // #16: Arc's Cmd+T "New ..." actions open a fresh doc/meeting/issue before
@@ -783,7 +859,6 @@ export const WhimsyCommandBar = {
       win.WhimsyCommandBarMotion = new CommandBarMotion(win);
     }
     this.initSlashFilter(win);
-    this.initDedup(win);
     this.linkAppearanceActions();
     this.addZenActionKeywords();
     this.gateZenActions();
@@ -883,34 +958,17 @@ export const WhimsyCommandBar = {
     return attachSearchFavicons(results, win);
   },
 
-  initResultsHook(win) {
-    const controller = win.gURLBar?.controller;
-    if (!controller || controller._whimsyResultsHooked) {
+  // Called by the shared view hook before Firefox renders each result batch.
+  prepareResults(win, queryContext) {
+    if (!queryContext?.results?.length) {
       return;
     }
-    controller._whimsyResultsHooked = true;
-    controller._whimsyDedup = true;
-    const receiveResults = controller.receiveResults;
-    const self = this;
-    controller.receiveResults = function (queryContext) {
-      try {
-        if (queryContext?.results?.length) {
-          if (Services.prefs.getBoolPref(DEDUP_FEATURE_PREF, true) && queryContext.results.length > 1) {
-            queryContext.results = dedupResults(queryContext.results);
-          }
-          if (Services.prefs.getBoolPref(SEARCH_FAVICONS_FEATURE_PREF, true)) {
-            self.attachSearchFavicons(queryContext.results, win);
-          }
-        }
-      } catch (e) {
-        console.error("Whimsy: command bar results hook", e);
-      }
-      return receiveResults.call(this, queryContext);
-    };
-  },
-
-  initDedup(win) {
-    this.initResultsHook(win);
+    if (Services.prefs.getBoolPref(DEDUP_FEATURE_PREF, true)) {
+      queryContext.results = dedupResults(queryContext.results);
+    }
+    if (Services.prefs.getBoolPref(SEARCH_FAVICONS_FEATURE_PREF, true)) {
+      this.attachSearchFavicons(queryContext.results, win);
+    }
   },
 
   initSlashFilter(win) {

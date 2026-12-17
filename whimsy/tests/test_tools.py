@@ -465,6 +465,12 @@ class BuildStateTests(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "dev")
         self.commit("src/zen/whimsy/a.css", "a {}\n", "base")
         self.base = self.head()
+        obj = os.environ.get("WHIMSY_OBJDIR", "obj-aarch64-apple-darwin")
+        self.app = Path(self.repo) / "engine" / obj / "dist/Whimsy.app"
+        self.app.mkdir(parents=True)
+        self.milestone = Path(self.repo) / "engine/config/milestone.txt"
+        self.milestone.parent.mkdir(parents=True)
+        self.milestone.write_text("# Firefox version\n145.0\n")
 
     def tearDown(self):
         shutil.rmtree(self.repo, ignore_errors=True)
@@ -500,6 +506,35 @@ class BuildStateTests(unittest.TestCase):
         self.assertEqual(self.need(), "faster")
         buildstate.invalidate(self.repo, by="hand build")
         self.assertEqual(self.need(), "full")
+
+    def test_missing_objdir_or_app_overrides_a_built_record(self):
+        buildstate.record(self.repo, "HEAD", "faster", by="test")
+        self.assertEqual(self.need(), "faster")
+        shutil.rmtree(self.app)
+        kind, why = buildstate.need(self.repo)
+        self.assertEqual(kind, "full")
+        self.assertIn("built app is missing", why)
+        self.assertIn("Whimsy.app", why)
+        shutil.rmtree(self.app.parent.parent)
+        kind, why = buildstate.need(self.repo)
+        self.assertEqual(kind, "full")
+        self.assertIn("objdir is missing", why)
+
+    def test_firefox_version_is_recorded_and_changes_force_full(self):
+        buildstate.record(self.repo, "HEAD", "faster", by="test")
+        record_path = Path(self.repo) / buildstate.RECORD
+        rec = json.loads(record_path.read_text())
+        self.assertEqual(rec["firefox_version"], "145.0")
+        self.assertEqual(self.need(), "faster")
+        self.milestone.write_text("# upgraded engine\n146.0\n")
+        kind, why = buildstate.need(self.repo)
+        self.assertEqual(kind, "full")
+        self.assertIn("145.0 -> 146.0", why)
+        self.milestone.unlink()
+        self.assertEqual(self.need(), "full")
+        del rec["firefox_version"]
+        record_path.write_text(json.dumps(rec))
+        self.assertEqual(self.need(), "faster", "legacy records need no version field")
 
     def test_the_diff_from_the_built_commit_counts_not_just_the_lane(self):
         buildstate.record(self.repo, "HEAD", "faster", by="test")
@@ -556,6 +591,10 @@ class BuildStateTests(unittest.TestCase):
         out = subprocess.run([*cli, "need", "--to", "HEAD", "--at-least", "backend"], env=env,
                              capture_output=True, text=True).stdout
         self.assertEqual(out.split("\t")[0], "backend")
+        shutil.rmtree(self.app)
+        out = subprocess.run([*cli, "need"], env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertTrue(out.startswith("full\tFULL build: built app is missing:"), out)
         subprocess.run([*cli, "invalidate", "--by", "cli"], env=env, check=True)
         self.assertEqual(subprocess.run([*cli, "base"], env=env, capture_output=True, text=True).stdout, "")
 

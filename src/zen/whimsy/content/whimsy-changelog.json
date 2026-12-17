@@ -1,12 +1,16 @@
 {
   "groups": [
     {
-      "version": "1.24b-w3-dev.1853",
-      "date": "2026-12-12",
-      "title": "Camera and microphone in Chromium tabs",
+      "version": "1.24b-w3-dev.1878",
+      "date": "2026-12-16",
+      "title": "One row per page in search",
       "fixed": [
         "Google Meet and other video sites in Chromium tabs show the camera and microphone prompt instead of waiting forever on their own \"Click Allow\" message.",
-        "Requests a Chromium tab can't ask about yet, such as screen sharing and location, get a clear answer, so pages stop waiting and can tell you what happened."
+        "Requests a Chromium tab can't ask about yet, such as screen sharing and location, get a clear answer, so pages stop waiting and can tell you what happened.",
+        "Joining a Google Meet call in a Firefox tab no longer crashes the tab.",
+        "Search shows each page once: history rows for the same GitHub pull request, Google Maps place, Notion page, and similar pages collapse into one row, and an open tab takes the place of its page's history row. Tabs in other spaces or containers still appear separately.",
+        "Closing a pinned tab with Command-W after it navigated away keeps the author's name in GitHub live folders.",
+        "Cookie banners are rejected on more sites with Autoconsent's latest rules, and pages without a cookie banner skip loading the rejecter."
       ]
     },
     {

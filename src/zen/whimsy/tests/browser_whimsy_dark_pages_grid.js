@@ -134,6 +134,12 @@ async function gridPaintIdle(browser) {
         fontUpdates.some(time => time >= result.start - 250 && time <= result.end)) {
       gridFontInfoWindowDiscarded = true;
       info("Platform font-info reflow invalidated the idle window; measuring a fresh full second");
+      // Firefox paints a global font reflow twice, with or without dark
+      // pages: at once, then a composite 260-650 ms later (measured W33).
+      // Start the fresh second once that has passed.
+      const last = Math.max(...fontUpdates);
+      await TestUtils.waitForCondition(() => ChromeUtils.dateNow() - last >= 1000,
+        "The font-info reflow's delayed paint has passed");
       result = await measure();
     }
     Assert.lessOrEqual(gridFontInfoUpdates, 1,
