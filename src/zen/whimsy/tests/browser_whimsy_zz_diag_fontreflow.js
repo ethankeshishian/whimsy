@@ -36,7 +36,7 @@ add_task(async function diag() {
   for (const mode of ["always", "off", "always", "off"]) {
     await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.dark-pages", true], [MODE, mode], [SITES, "{}"], ["whimsy.dark-pages.offered", true], ["whimsy.dark-pages.dim-images", false], ["ui.useOverlayScrollbars", 0]] });
     await BrowserTestUtils.withNewTab(GRID_PAGE, async browser => {
-      if (mode == "always") { await darkState(browser, "dark"); }
+      await darkState(browser, mode == "always" ? "generated" : "original");
       await probe(browser, mode);
     });
     await SpecialPowers.popPrefEnv();
