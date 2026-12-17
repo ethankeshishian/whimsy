@@ -198,6 +198,11 @@ add_task(function test_dedup_edges() {
     row(PR + "#fragment", "Second"),
   ];
   Assert.deepEqual(dedupResults(bridge), [bridge[0]], "URL and title keys merge overlapping groups");
+  const tabIn = (url, title, id) => ({ ...row(url, title), type: UrlbarShared.RESULT_TYPE.TAB_SWITCH, userContext: id });
+  const twins = [row(PR, PR_TITLE), tabIn(PR, PR_TITLE, 0), tabIn(PR + "#x", PR_TITLE + " · GitHub", 1)];
+  Assert.deepEqual(dedupResults(twins), [twins[1], twins[2]], "Two open tabs on one page stay two rows; the history row folds into the first");
+  const lone = [tabIn(PR, PR_TITLE, 0), tabIn(PR, PR_TITLE, 2)];
+  Assert.deepEqual(dedupResults(lone), lone, "Tabs never merge with each other, even with no other row");
   const invalid = [row(null, "x"), row("not a url", "x")];
   Assert.deepEqual(dedupResults(invalid), invalid, "Missing and invalid URLs stay");
   is(getSearchFavicon("SearXNG"), null, "Engine names match whole words");
