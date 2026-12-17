@@ -104,6 +104,11 @@ async function gridPaintIdle(browser) {
   };
   Services.obs.addObserver(fontInfoUpdated, "font-info-updated");
   const measure = () => SpecialPowers.spawn(browser, [], async () => {
+    // A parent font-info update reaches this process ahead of this task (same
+    // IPC channel), but its reflow runs on the next refresh tick, before any
+    // paint is pending. Let that tick run, then wait for its paint.
+    await new Promise(resolve =>
+      content.requestAnimationFrame(() => content.requestAnimationFrame(resolve)));
     await ContentTaskUtils.waitForCondition(
       () => !content.windowUtils.isMozAfterPaintPending,
       "The adaptation paint has finished"
