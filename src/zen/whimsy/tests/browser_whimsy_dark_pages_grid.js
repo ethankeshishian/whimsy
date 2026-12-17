@@ -101,6 +101,7 @@ async function gridPaintIdle(browser) {
   const fontInfoUpdated = () => {
     gridFontInfoUpdates++;
     fontUpdates.push(ChromeUtils.dateNow());
+    dump("WHIMSYDIAG pfont@" + ChromeUtils.dateNow().toFixed(0) + "\n");
   };
   Services.obs.addObserver(fontInfoUpdated, "font-info-updated");
   const measure = () => SpecialPowers.spawn(browser, [], async () => {
@@ -114,7 +115,10 @@ async function gridPaintIdle(browser) {
       "The adaptation paint has finished"
     );
     let count = 0;
-    const painted = () => count++;
+    const DIAG = [];
+    const cfont = (subj, topic, data) => DIAG.push("cfont@" + ChromeUtils.dateNow().toFixed(0) + ":" + JSON.stringify(data));
+    Services.obs.addObserver(cfont, "font-info-updated");
+    const painted = e => { count++; DIAG.push("paint@" + ChromeUtils.dateNow().toFixed(0) + " rects=" + JSON.stringify([...e.clientRects].map(r => [r.x, r.y, r.width, r.height].map(Math.round))) + " reason=" + (e.paintCount ?? "")); };
     content.addEventListener("MozAfterPaint", painted);
     try {
       // Use the same unrounded wall clock as the parent observer, so IPC
@@ -123,8 +127,11 @@ async function gridPaintIdle(browser) {
       // This is the measurement interval, not a settling sleep: every paint
       // in the full second fails, even if it eventually stops on its own.
       await new Promise(resolve => content.setTimeout(resolve, 1000));
-      return { count, start, end: ChromeUtils.dateNow() };
+      const end = ChromeUtils.dateNow();
+      dump("WHIMSYDIAG start=" + start.toFixed(0) + " end=" + end.toFixed(0) + " " + DIAG.join(" ") + "\n");
+      return { count, start, end };
     } finally {
+      Services.obs.removeObserver(cfont, "font-info-updated");
       content.removeEventListener("MozAfterPaint", painted);
     }
   });
