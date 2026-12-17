@@ -1,0 +1,86 @@
+<!doctype html><meta charset="utf-8"><title>Whimsy media smoke</title>
+<style>
+html,body { margin:0; width:100%; height:100%; overflow:hidden; background:rgb(24,26,30); color:white; font:16px system-ui; }
+#tile { position:absolute; left:40px; top:40px; width:min(640px,calc(100vw - 80px)); aspect-ratio:16/9; border-radius:24px; overflow:hidden; background:#000; }
+video { width:100%; height:100%; object-fit:cover; }
+#controls { position:absolute; left:40px; top:min(430px,70vh); display:flex; gap:8px; padding:8px; background:rgb(24,26,30); }
+button { font:inherit; padding:8px; }
+</style>
+<div id="tile"><video autoplay muted playsinline></video></div>
+<div id="controls"><button id="preview">Preview</button><button id="join">Join</button><button id="camera" aria-label="Turn camera off">Camera</button><button id="leave" aria-label="Leave call">Leave</button></div>
+<script>
+'use strict';
+const video = document.querySelector('video');
+const meet = {width:{ideal:1280},height:{ideal:720},aspectRatio:{ideal:1.7777777778},frameRate:{ideal:30},resizeMode:'crop-and-scale',advanced:[{resizeMode:'none'},{facingMode:'user'}]};
+const audio = {echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+window.smoke = {pending:false,error:null,events:[],devices:[],recorded:0,inCall:false};
+let stream, peers=[];
+function stop() { peers.forEach(p=>p.close()); peers=[]; if (stream) stream.getTracks().forEach(t=>t.stop()); stream=null; video.srcObject=null; }
+async function record() {
+  const recorder = new MediaRecorder(stream);
+  const chunks=[];
+  const done = new Promise((resolve,reject)=>{recorder.onstop=resolve;recorder.onerror=reject;});
+  recorder.ondataavailable=e=>{if(e.data.size) chunks.push(e.data);};
+  recorder.start();
+  await new Promise(r=>setTimeout(r,600));
+  recorder.stop(); await done;
+  const blob=new Blob(chunks,{type:recorder.mimeType});
+  if (!blob.size) throw Error('Empty capture recording');
+  const response=await fetch('/record?type='+encodeURIComponent(blob.type),{method:'POST',body:blob});
+  if (!response.ok) throw Error('Recording upload failed');
+  smoke.recorded+=blob.size;
+}
+async function acquire(constraints) {
+  stop();
+  stream=await navigator.mediaDevices.getUserMedia(constraints);
+  video.srcObject=stream; await video.play();
+  smoke.devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput').map(d=>({id:d.deviceId,label:d.label}));
+  smoke.events.push({constraints,settings:stream.getTracks().map(t=>t.getSettings())});
+  await record();
+}
+function task(action) {
+  smoke.pending=true; smoke.error=null;
+  Promise.resolve().then(action).catch(e=>{smoke.error=e.name+': '+e.message;}).finally(()=>{smoke.pending=false;});
+}
+preview.onclick=()=>task(()=>acquire({video:true,audio:true}));
+join.onclick=()=>task(async()=>{
+  await acquire({video:{...meet,deviceId:{exact:smoke.devices[0].id}},audio});
+  // A real local peer connection delivers the recorded camera as remote
+  // video. Call PiP intentionally avoids floating a call's own self-view.
+  const a=new RTCPeerConnection(), b=new RTCPeerConnection(); peers=[a,b];
+  const remote=new MediaStream();
+  b.ontrack=e=>remote.addTrack(e.track);
+  const pendingA=[],pendingB=[];
+  const ice=(peer,pending,candidate)=>{if(!candidate)return;if(peer.remoteDescription)peer.addIceCandidate(candidate).catch(e=>{smoke.error=String(e);});else pending.push(candidate);};
+  a.onicecandidate=e=>ice(b,pendingB,e.candidate);
+  b.onicecandidate=e=>ice(a,pendingA,e.candidate);
+  stream.getTracks().forEach(t=>a.addTrack(t,stream));
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await Promise.all(pendingB.splice(0).map(c=>b.addIceCandidate(c)));
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+  await Promise.all(pendingA.splice(0).map(c=>a.addIceCandidate(c)));
+  video.srcObject=remote;await video.play();smoke.inCall=true;
+});
+camera.onclick=()=>{const t=stream.getVideoTracks()[0];t.enabled=!t.enabled;camera.setAttribute('aria-label',t.enabled?'Turn camera off':'Turn camera on');};
+leave.onclick=()=>{stop();smoke.inCall=false;};
+// Commands still call the real MediaDevices and MediaStreamTrack APIs.
+window.smokeAcquire=(constraints)=>task(()=>acquire(constraints));
+window.smokeApply=(constraints)=>task(async()=>{await stream.getVideoTracks()[0].applyConstraints(constraints);smoke.events.push({apply:constraints,settings:stream.getVideoTracks()[0].getSettings()});await record();});
+window.smokeDocumentPip=()=>navigator.mediaSession.setActionHandler('enterpictureinpicture',async()=>{
+  try {
+    const pip=await documentPictureInPicture.requestWindow({width:480,height:320});
+    pip.document.body.style.cssText='margin:0;background:#181a1e;display:grid;place-items:center;height:100vh';
+    video.style.cssText='width:100%;height:100%;object-fit:contain';
+    pip.document.body.append(video);
+    pip.addEventListener('pagehide',()=>document.getElementById('tile').append(video),{once:true});
+  } catch(e) {smoke.error=e.name+': '+e.message;}
+});
+window.smokeStats=()=>{
+  const c=document.createElement('canvas');c.width=32;c.height=18;
+  let hash=0,colors=new Set();
+  if(video.videoWidth){const ctx=c.getContext('2d');ctx.drawImage(video,0,0,32,18);const data=ctx.getImageData(0,0,32,18).data;for(let i=0;i<data.length;i+=4){hash=(hash*31+data[i]+data[i+1]+data[i+2])>>>0;colors.add((data[i]>>4)+','+(data[i+1]>>4)+','+(data[i+2]>>4));}}
+  return {...smoke,width:video.videoWidth,height:video.videoHeight,time:video.currentTime,paused:video.paused,hash,colors:colors.size,tracks:stream?.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled})),rects:['tile','controls'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return [r.x,r.y,r.width,r.height];}),viewport:[innerWidth,innerHeight]};
+};
+</script>

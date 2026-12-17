@@ -1,0 +1,23 @@
+diff --git a/dom/media/systemservices/fake_video_capture/device_info_fake.h b/dom/media/systemservices/fake_video_capture/device_info_fake.h
+--- a/dom/media/systemservices/fake_video_capture/device_info_fake.h
++++ b/dom/media/systemservices/fake_video_capture/device_info_fake.h
+@@ -5,6 +5,8 @@
+ #ifndef DOM_MEDIA_SYSTEMSERVICES_FAKE_VIDEO_CAPTURE_DEVICE_INFO_FAKE_H_
+ #define DOM_MEDIA_SYSTEMSERVICES_FAKE_VIDEO_CAPTURE_DEVICE_INFO_FAKE_H_
+ 
++#include <cstdlib>
++
+ #include "modules/video_capture/device_info_impl.h"
+ 
+ namespace webrtc::videocapturemodule {
+@@ -21,7 +23,9 @@
+ 
+   // Implementation of DeviceInfoImpl.
+   int32_t Init() override { return 0; }
+-  uint32_t NumberOfDevices() override { return 1; }
++  uint32_t NumberOfDevices() override {
++    return std::getenv("WHIMSY_SMOKE_CAMERA_TABLES") ? 2 : 1;
++  }
+   int32_t GetDeviceName(uint32_t aDeviceNumber, char* aDeviceNameUTF8,
+                         uint32_t aDeviceNameLength, char* aDeviceUniqueIdUTF8,
+                         uint32_t aDeviceUniqueIdUTF8Length,

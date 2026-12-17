@@ -1,0 +1,15 @@
+diff --git a/dom/media/MediaManager.cpp b/dom/media/MediaManager.cpp
+--- a/dom/media/MediaManager.cpp
++++ b/dom/media/MediaManager.cpp
+@@ -2205,7 +2205,10 @@
+       } else {
+         ensureDev(VIDEO_DEV_NAME, &videoDev, nullptr);
+         // Loopback prefs take precedence over fake prefs
+-        if (fakeByPref && videoDev.IsEmpty()) {
++        // The factory fake keeps RemoteVideoSource, ChooseCapability, and
++        // Cameras IPC real. streams.fake still supplies the fake microphone.
++        if (fakeByPref && videoDev.IsEmpty() &&
++            !Preferences::GetBool("media.getusermedia.camera.fake.force", false)) {
+           type = DeviceType::Fake;
+         } else {
+           // For groupId correlation we need the audio device name.

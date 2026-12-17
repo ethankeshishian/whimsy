@@ -19,7 +19,7 @@ the installed build's ID, so a signed but older build is refused as a
 downgrade, whatever update.xml claims (security-full-3 M3).
 
 1. `mach package`: a standalone app (omni.ja, update metadata).
-2. Ad-hoc code signing (free: new users approve it once in System Settings).
+2. Ad-hoc code signing (free: new users approve it once in System Settings), then the signed-app smoke gate.
 3. Whimsy-<version>.dmg with an Applications shortcut, for first installs.
 4. A full .mar update signed with Whimsy's key. Installed Whimsys only accept
    .mar files signed by it (whimsy/engine_overrides.py puts the public
@@ -152,6 +152,32 @@ def sign_app(app):
     a silently ad-hoc fallback would quietly reintroduce the same bug."""
     run(["sh", SIGN_SH, app])
     run(["codesign", "--verify", "--deep", "--strict", app])
+
+
+def smoke_app(app):
+    """Gate the exact signed bundle, including dry-run packaging."""
+    command = [sys.executable, os.path.join(ROOT, "whimsy", "tools", "smoke", "run.py"),
+               "--app", app]
+    print("publish: running signed-app smoke", flush=True)
+    process = None
+    try:
+        process = subprocess.Popen(command, cwd=ROOT)
+        code = process.wait(timeout=1800)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"publish: smoke failed: {error}") from error
+    finally:
+        if process is not None and process.poll() is None:
+            # Let the runner clean up its isolated app sessions and recordings.
+            # subprocess.run(timeout=...) would SIGKILL it and orphan the apps.
+            process.terminate()
+            try:
+                process.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    if code:
+        raise SystemExit(f"publish: smoke failed: exit {code}; "
+                         "see whimsy/tools/smoke/results/<version>.json")
 
 
 def make_dmg(app, out, version):
@@ -433,6 +459,9 @@ def prune_dev_releases(repo):
 
 def main():
     dry = "--dry-run" in sys.argv
+    skip_smoke = "--skip-smoke" in sys.argv
+    if skip_smoke and not dry:
+        raise SystemExit("publish: --skip-smoke is only usable with --dry-run")
     channel = sys.argv[sys.argv.index("--channel") + 1] if "--channel" in sys.argv else "release"
     if channel not in ("release", "dev"):
         raise SystemExit("publish: --channel is release or dev")
@@ -485,6 +514,10 @@ def main():
     shutil.copytree(app, signed_app, symlinks=True)
     version.write_bundle(signed_app, release)
     sign_app(signed_app)
+    if skip_smoke:
+        print("publish: smoke skipped for dry-run diagnostics", flush=True)
+    else:
+        smoke_app(signed_app)
     dmg = os.path.join(out, f"Whimsy-{release['version']}-macos-arm64.dmg")
     make_dmg(signed_app, dmg, release["version"])
     mar = os.path.join(out, "whimsy-macos-arm64.mar")

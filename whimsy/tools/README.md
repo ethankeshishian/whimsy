@@ -260,3 +260,84 @@ npm run test:tools                 # python3 -m unittest, no engine needed
 repositories, the patch check, the URL resolver, the build-kind rules, the
 log classifier on real W24 log excerpts (`whimsy/tests/fixtures/logs`), the
 engine-overrides ledger and the queue's ordering.
+
+
+## Signed-app smoke gate
+
+`publish.py` runs `smoke/run.py` against the copied bundle **after**
+`sign_app(signed_app)` and **before** DMG/MAR creation. Failure stops publishing,
+including `--dry-run`. The app is neither rebuilt nor changed by smoke.
+`--skip-smoke` is accepted only together with `--dry-run`, for packaging
+investigation; it cannot publish. The gate always runs the full matrix.
+
+```sh
+python3 whimsy/tools/smoke/run.py --app '/absolute/path/to/Whimsy.app'
+python3 whimsy/tools/smoke/run.py --app '/absolute/path/to/Whimsy.app' --only firefox,meet
+python3 whimsy/tools/smoke/run.py --app '/absolute/path/to/Whimsy.app' --only webkit,pixels,pip
+python3 -m unittest discover -s whimsy/tools/smoke -p 'test_*.py' -v
+python3 whimsy/publish.py --dry-run --skip-smoke
+```
+
+`--only` accepts engines `firefox`, `webkit`, and `chromium`, and scenarios
+`meet`, `pixels`, `pip`, `gum`, `resolution`, `jitsi`, `youtube`, `wikipedia`,
+and `github`. Pixel/PiP diagnostics prepare a full local call first. A partial
+run is marked `complete_gate: false`; it is never used by publishing.
+
+Run on macOS with an unlocked interactive desktop, working network access,
+and screen capture available to the launching terminal/service. The runner
+uses only Python's standard library, `codesign`, and `screencapture -R`.
+It raises the isolated browser window before capturing both its viewport and
+its full on-screen region, including native child windows over the page.
+It does not use Quartz, AppleScript, compiled helpers, Selenium, or a development
+engine. Missing signatures, native mock support, engine processes, permission
+prompts, recordings, PiP frames, sites, or screen capture fail the gate.
+
+Each engine gets a new temporary profile, its own Marionette loopback port,
+and its own launched process group. Cleanup signals only that process group.
+No installed app, existing profile, existing window, TCC grant, or user's
+Chromium runtime installation is changed. WebKit uses an ephemeral store.
+Chromium downloads the channel's real signed runtime with the normal installer
+and verifier into the disposable profile; its verified manifest is recorded.
+The runtime must already be published and compatible with this app. Downloads,
+network errors, or website changes can turn the gate red; they are not skipped.
+
+The local dark fixture uses the real camera/mic prompt's Allow button, real
+`getUserMedia`, `applyConstraints`, stop/restart, device switching, camera
+controls, and `MediaRecorder`. Its joined call uses a real local WebRTC peer
+connection, so automatic call PiP gets received video rather than a self-view.
+PiP checks the rendered video area for non-blank and changing frames, and
+checks closure on returning to the call. Where Document PiP is supported, it
+also exercises the site's MediaSession handler and document window. Jitsi is
+prejoin-only: the runner never types a name, submits a form, or presses Join.
+
+Only capture devices are substituted. Neither native mock pref has a shipped
+default; the native getters default to false. WebKit requires
+`whimsy.webkit.testing.mockCaptureDevices`, and uses
+`_setMockCaptureDevicesEnabled:YES`, `_setMockCaptureDevicesPromptEnabled:YES`,
+`_setMediaDevicesEnabled:YES`, and the local HTTP secure-connection exception.
+A missing selector refuses view creation. Chromium requires
+`whimsy.chromium.testing.mockCaptureDevices`, and adds only the fake-device
+switch (`device-count=2`), preserving CEF's media permission callback.
+
+Firefox uses the existing `media.getusermedia.camera.fake.force` factory seam,
+plus `WHIMSY_SMOKE_CAMERA_TABLES=1`. The `MediaManager` overlay keeps video on
+`MediaEngineRemoteVideoSource` when this low-level camera pref is set, while
+`media.navigator.streams.fake` supplies the microphone and suppresses Gecko's
+OS authorization request. `media.navigator.permission.disabled` remains false,
+and the real sharing prompt must appear. The fake factory preserves
+`ChooseCapability`, CamerasChild/Parent IPC, VideoEngine, and video rendering.
+Two published AVFoundation dumps are replayed with duplicate entries and
+integer FPS conversion (195 C920 entries, and 120 FaceTime HD entries).
+Source: [recorded AVFoundation output](https://gist.github.com/jkuri/afb373b72138dc22aecd892f3af1e4e1).
+The dump does not identify pixel subtypes; the generator delivers I420.
+These describe the recorded camera variants, not every revision of those models.
+
+The runner verifies the app's signature and compiled mock markers before
+launching. It records binary hashes, the signed Chromium manifest, prompt
+latency, camera settings, process liveness, screenshots, and actual captured
+media under `whimsy/tools/smoke/results/<version>/<run-id>/`. The latest atomic
+JSON report is `whimsy/tools/smoke/results/<version>.json`; each run retains its
+own `report.json`. Generated results are ignored by Git. Any failed scenario,
+setup, cleanup, unsupported capture encoding, or missing matrix row exits 1.
+Native compilation and a full signed-app run are required before calling this
+gate green; Python tests alone do not validate browser behavior.

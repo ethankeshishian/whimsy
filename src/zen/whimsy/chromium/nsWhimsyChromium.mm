@@ -67,6 +67,7 @@
 
 #include "gfxPlatform.h"
 #include "mozilla/ClearOnShutdown.h"
+#include "mozilla/Preferences.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/Services.h"
 #include "mozilla/SpinEventLoopUntil.h"
@@ -1902,6 +1903,11 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
   }
   if (!gSwitches) {
     gSwitches = [[NSMutableArray alloc] init];
+  }
+  // Device substitution only: the real CEF media permission callbacks run.
+  // Deliberately never set use-fake-ui-for-media-stream.
+  if (Preferences::GetBool("whimsy.chromium.testing.mockCaptureDevices", false)) {
+    AppendSwitch(aCmd, @"use-fake-device-for-media-stream", @"device-count=2");
   }
   // W8: the mock keychain stores cookies under a fixed key, so only test
   // automation uses it; the real path shares Gecko's keychain item.
@@ -6091,6 +6097,12 @@ nsWhimsyChromium::NotifyAction(uint32_t aId, const nsAString& aEpoch,
 NS_IMETHODIMP
 nsWhimsyChromium::DefaultCaptureDevices(nsAString& aOut) {
   NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+  if (Preferences::GetBool("whimsy.chromium.testing.mockCaptureDevices", false)) {
+    aOut.AssignLiteral(
+        "{\"camera\":{\"name\":\"Smoke mock camera\",\"id\":\"smoke-camera\"},"
+        "\"microphone\":{\"name\":\"Smoke mock microphone\",\"id\":\"smoke-microphone\"}}");
+    return NS_OK;
+  }
   aOut.AssignLiteral("{}");
   Class deviceClass = NSClassFromString(@"AVCaptureDevice");
   if (!deviceClass) {
