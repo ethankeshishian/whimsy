@@ -30,6 +30,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyCommandBar: "resource:///modules/whimsy/WhimsyCommandBar.sys.mjs",
   WhimsySheets: "resource:///modules/whimsy/WhimsySheets.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
@@ -489,6 +490,13 @@ export const WhimsyAlreadyOpen = {
           WhimsyAlreadyOpen.dropDuplicateSidebarRows(win, queryContext);
         } catch (e) {
           console.error("Whimsy: open tab rows", e);
+        }
+        // Firefox 159's child controller notifies this view on every query.
+        // Cmd+L, floating and Cmd+T bars all use this same window's gURLBar.
+        try {
+          lazy.WhimsyCommandBar.prepareResults(win, queryContext);
+        } catch (e) {
+          console.error("Whimsy: command bar results", e);
         }
         const result = origOnQueryResults.apply(this, arguments);
         try {
