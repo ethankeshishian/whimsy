@@ -58,6 +58,7 @@ async function onMessage(msg, sender) {
       const plan = bootstrapPlan(await frameRules(), sender.url, frameId === 0);
       if (plan) {
         plan.selectors = groupSelectors(plan.selectors);
+        plan.chains = groupSelectors(plan.chains);
       }
       return plan;
     }

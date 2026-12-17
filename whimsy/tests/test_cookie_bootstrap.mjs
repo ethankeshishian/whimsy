@@ -24,7 +24,7 @@ for (const mainFrame of [true, false]) {
   eq(plan.eager, false, 'plain main/subframe does not load eagerly');
   const visit = step => {
     for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-      if (step[key]) ok(plan.selectors.includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
+      if (step[key]) ok((Array.isArray(step[key]) ? plan.chains : plan.selectors).includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
     }
     if (step.if) visit(step.if);
     for (const key of ['any','then','else']) step[key]?.forEach(visit);
@@ -44,7 +44,7 @@ for (const mainFrame of [true,false]) {
  const plan=bootstrapPlan(everyContext,'https://example.com/',mainFrame);
  function visit(step) {
   for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-   if(step[key])ok(plan.selectors.includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
+   if(step[key])ok((Array.isArray(step[key])?plan.chains:plan.selectors).includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
   }
   if(step.if)visit(step.if);
   for(const key of ['any','then','else'])step[key]?.forEach(visit);
@@ -65,7 +65,7 @@ eq(sourcepointCompact.r.length, 0, 'Sourcepoint needs no matching declarative ru
 eq(bootstrapPlan(sourcepointCompact, sourcepointURL, false).eager, true, 'Sourcepoint URL signal survives empty declarative rules');
 const custom = encodeRules([{name:'test',detectCmp:[{any:[{exists:['#host','.inner']},{exists:'xpath//div[@role="dialog"]'}]}],detectPopup:[{if:{exists:'#gate'},then:[{visible:'#then'}],else:[{exists:'#else'}]}],optOut:[],prehideSelectors:['#hidden']}]);
 const customPlan=bootstrapPlan(custom,'https://example.com/',true);
-for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#hidden']) ok(customPlan.selectors.includes(s),'chain/XPath/conditional signal retained');
+for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#hidden']) ok([...customPlan.selectors,...customPlan.chains].includes(s),'chain/XPath/conditional signal retained');
 eq(customPlan.eager,false,'nested branches have positive signals');
 const noDOM = encodeRules([{name:'test',detectCmp:[{eval:'UNKNOWN_FUTURE_API'}],detectPopup:[],optOut:[]}]);
 eq(bootstrapPlan(noDOM,'https://example.com/',true).eager,true,'unknown non-DOM detector fails toward coverage');
@@ -84,6 +84,7 @@ const lateURL = 'https://example.com/browser/zen/whimsy/tests/cookie_banner_none
 const lateCompact = filterCompactRules(all, {url: lateURL, mainFrame: true});
 const latePlan = bootstrapPlan(lateCompact, lateURL, true);
 latePlan.selectors = groupSelectors(latePlan.selectors);
+latePlan.chains = groupSelectors(latePlan.chains);
 ok(latePlan.selectors.every(s => !s.includes(incomplete) || s.endsWith(incomplete)),
   'real filtered plan isolates the EOF-recovered selector');
 
@@ -91,7 +92,7 @@ const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
 function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
   let now = 0, next = 1, full = false, style = null, observer, finishLoad;
   let queries = 0, fullScans = 0, visits = 0;
-  const tasks = new Map(), requests = [], matches = new Set();
+  const tasks = new Map(), requests = [], matches = new Set(), elements = new Map();
   const docEvents = new Map(), winEvents = new Map(), messages = [];
   const add = (map, n, f, options) => {
     if (!map.has(n)) map.set(n, new Map());
@@ -111,6 +112,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   });
   const body = node('', [], 'BODY'), html = node('', [body], 'HTML');
   const doc = {body, documentElement: html, head: null, readyState: 'loading',
+    location: {origin: 'https://example.com'},
     createElement(name) {
       const element = node('', [], name.toUpperCase());
       Object.defineProperty(element, 'textContent', {set(data) {this.children = [node(data)];}});
@@ -130,7 +132,8 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
         return null;
       }};
     },
-    querySelector(s) { queries++; return matches.has(s) ? {} : null; },
+    querySelector(s) { queries++; return elements.get(s)?.[0] || (matches.has(s) ? {} : null); },
+    querySelectorAll(s) { queries++; return elements.get(s) || (matches.has(s) ? [{}] : []); },
     evaluate(s) { queries++; return {singleNodeValue: matches.has('xpath/' + s) ? {} : null}; },
     addEventListener: (n, f, o) => add(docEvents, n, f, o),
     removeEventListener: (n, f) => remove(docEvents, n, f),
@@ -164,7 +167,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   };
   vm.runInNewContext(code, context);
   const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
-  return {doc, win, node, matches, requests, tasks, flush, context,
+  return {doc, win, node, matches, elements, requests, tasks, flush, context,
     style: () => style, full: () => full, observer: () => observer,
     queries: () => queries, scans: () => fullScans, visits: () => visits,
     listeners: () => [...docEvents, ...winEvents].filter(([, f]) => f.size).map(([n]) => n).sort(),
@@ -184,7 +187,52 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
   };
 }
-const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], apis: ['Cookiebot', 'GDPR_LC', '__cmp'], eager: false};
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
+// Execute real empty-rules plans: keep a lightweight dynamic watch rather than
+// returning null (late CMPs still need to work), but never plan/request a load
+// merely because ordinary text mentions cookies.
+for (const mainFrame of [true, false]) {
+  const plan = bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', mainFrame);
+  eq(plan.eager, false, 'empty rules + no signal = no eager load plan');
+  eq(plan.textFallback, false, 'empty rules do not enable generic text fallback');
+  const s = surface(plan); await s.flush();
+  s.doc.body.children.push(s.node('This article explains cookies and consent preferences'));
+  s.emitWin('load'); await s.advance(11000);
+  eq(s.full(), false, 'empty rules + no dynamic signal = no load');
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 0, 'empty rules without a signal never request injection');
+  s.mutate([s.node('Privacy choices: learn about cookies')]); await s.advance(500);
+  eq(s.full(), false, 'empty rules + generic text mutation = no load');
+  s.matches.add(plan.selectors[0]); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'empty rules + dynamic DOM signal = load');
+  for (const name of plan.apis) {
+    const api = surface(plan); await api.flush();
+    api.win.wrappedJSObject[name] = {}; api.emitWin('load'); await api.advance(500);
+    eq(api.full(), true, 'empty rules + dynamic API signal = load');
+  }
+}
+{
+  const plan = bootstrapPlan(sourcepointCompact, sourcepointURL, false);
+  const s = surface(plan); await s.flush(); await s.advance(500);
+  eq(s.full(), true, 'empty rules + Sourcepoint URL signal = load');
+}
+{
+  const s = surface(latePlan); await s.flush(); s.emitWin('load'); await s.advance(500);
+  const frameSignal = latePlan.chains.find(selector => selector.includes('iframe[src*=cookie]'));
+  ok(frameSignal, 'real cookieform-iframe chain is included');
+  // Model the browser fixture: only its cross-origin iframe matches the
+  // grouped query. No child document is accessible to the parent runner.
+  const crossOrigin = {localName: 'iframe', contentDocument: null};
+  s.elements.set(frameSignal, [crossOrigin]); s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'cross-origin CMP frame does not load the ordinary parent');
+  eq(s.requests.filter(r => r === 'whimsyCookieLoad').length, 0, 'cross-origin chain host requests no parent injection');
+  crossOrigin.contentDocument = {location: {origin: 'https://example.org'}};
+  s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'a visible cross-origin document is still not a parent chain signal');
+  const sameOrigin = {localName: 'iframe', contentDocument: {location: s.doc.location}};
+  s.elements.set(frameSignal, [crossOrigin, sameOrigin]); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'accessible chain match survives a cross-origin first result');
+}
+
 {
   const s = surface(latePlan); await s.flush(); s.emitWin('load'); await s.advance(500);
   eq(s.full(), false, 'real filtered late document starts lazy');
@@ -392,6 +440,11 @@ let background=fs.readFileSync(base+'background.js','utf8').replace(/from "(\.\/
 await import('data:text/javascript;base64,'+Buffer.from(background).toString('base64'));
 const sender={tab:{id:12},frameId:3,documentId:'frame-document',url:'https://example.com/'};
 eq(filterCompactRules(all, {url: sender.url, mainFrame: false}).r.length, 0, 'injection regression uses an empty declarative ruleset');
+const framePlan = await listener({type:'whimsyCookieBootstrap'}, sender);
+eq(framePlan.eager, false, 'background returns a lazy dynamic-only frame plan');
+eq(framePlan.textFallback, false, 'background keeps empty-rule generic text fallback disabled');
+const parentPlan = await listener({type:'whimsyCookieBootstrap'}, {...sender, frameId:0, url:lateURL});
+ok(parentPlan.chains.some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
 await listener({type:'whimsyCookieLoad'},sender);
 eq(injected[0].target,{tabId:12,documentIds:['frame-document']},'full scripts pinned to document, not reused frameId');
 eq(injected[0].files,['fallback.js','autoconsent/content.js'],'fallback precedes Autoconsent');eq(injected[0].injectImmediately,true,'early injection requested');

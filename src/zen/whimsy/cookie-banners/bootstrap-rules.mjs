@@ -95,16 +95,19 @@ export function bootstrapPlan(compact, url, mainFrame) {
   // declarative ruleset. Since 18.23.0, ordinary subframes have no matching
   // declarative rules; that must not disable their dynamic detectors.
   const selectors = new Set();
+  const chains = new Set();
   const apis = new Set();
   const prehide = new Set([
     // AutoConsent.prehideElements' globalHidden, including in subframes.
     "#didomi-popup,.didomi-popup-container,.didomi-popup-notice,.didomi-consent-popup-preferences,#didomi-notice,.didomi-popup-backdrop,.didomi-screen-medium",
   ]);
   let eager = false;
+  let textFallback = false;
+  let admiralText = false;
   const add = selector => {
     const first = Array.isArray(selector) ? selector[0] : selector;
     if (first) {
-      selectors.add(first);
+      (Array.isArray(selector) ? chains : selectors).add(first);
     }
   };
   const visit = step => {
@@ -125,6 +128,7 @@ export function bootstrapPlan(compact, url, mainFrame) {
         (ctx.urlPattern && !url.match(ctx.urlPattern))) {
       continue;
     }
+    textFallback = true;
     rule.prehideSelectors.forEach(selector => { prehide.add(selector); add(selector); });
     rule.detectCmp.forEach(visit);
     rule.detectPopup.forEach(visit);
@@ -139,6 +143,7 @@ export function bootstrapPlan(compact, url, mainFrame) {
     if (!(cmp.name in DYNAMIC_SIGNALS)) {
       eager = true; // A new vendored dynamic CMP needs a signal audit.
     }
+    admiralText ||= cmp.name === "Admiral";
     add(DYNAMIC_SIGNALS[cmp.name]);
     cmp.prehideSelectors?.forEach(selector => { prehide.add(selector); add(selector); });
     if (cmp.name === "Cybotcookiebot") {
@@ -153,5 +158,8 @@ export function bootstrapPlan(compact, url, mainFrame) {
           ["message_id", "requestUUID", "consentUUID"].some(key => parsed.searchParams.has(key)));
     }
   }
-  return { selectors: [...selectors], prehide: [...prehide].join(","), eager, apis: [...apis] };
+  // Empty declarative rulesets retain dynamic watches, but generic cookie
+  // text is not evidence of a dynamic CMP. Admiral has its own text signal.
+  return { selectors: [...selectors], chains: [...chains],
+    prehide: [...prehide].join(","), eager, apis: [...apis], textFallback, admiralText };
 }
