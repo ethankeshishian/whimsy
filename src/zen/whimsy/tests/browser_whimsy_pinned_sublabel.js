@@ -191,6 +191,43 @@ add_setup(async () => {
   await ZenLiveFoldersManager.stateRestored.promise;
 });
 
+// Owner 12-15: closing a GitHub live-folder tab (Cmd+W resets and unloads a
+// pinned tab) must keep the pull request's author under it, whether it was
+// closed on the item page or after clicking around inside it.
+for (const awayFirst of [false, true]) {
+  add_task(async function close_keeps_live_folder_author() {
+    await withFixture(true, async ({ tab, home }) => {
+      gBrowser.selectedTab = tab;
+      await assertProvider(tab, "alice", "Open item");
+      if (awayFirst) {
+        await navigate(tab, page("files-changed"));
+        await assertHidden(tab, "Away inside the item");
+      }
+      await gZenPinnedTabManager.onCloseTabShortcut(new CustomEvent("command"), tab);
+      await TestUtils.waitForCondition(() => tab.hasAttribute("pending") && !tab.selected, "Close unloads the pinned tab");
+      await assertProvider(tab, "alice", awayFirst ? "Closed after navigating" : "Closed on the item page");
+      await wake(tab, home);
+      await assertProvider(tab, "alice", "Reopened after close");
+    });
+  });
+
+  add_task(async function close_keeps_plain_pin_without_sublabel() {
+    await withFixture(false, async ({ tab, home }) => {
+      gBrowser.selectedTab = tab;
+      await assertHidden(tab, "Open plain pinned tab");
+      if (awayFirst) {
+        await navigate(tab, page("plain-files-changed"));
+        await assertHidden(tab, "Plain pin away from home");
+      }
+      await gZenPinnedTabManager.onCloseTabShortcut(new CustomEvent("command"), tab);
+      await TestUtils.waitForCondition(() => tab.hasAttribute("pending") && !tab.selected, "Close unloads the plain pinned tab");
+      await assertHidden(tab, awayFirst ? "Plain pin closed after navigating" : "Plain pin closed at home");
+      await wake(tab, home);
+      await assertHidden(tab, "Plain pin reopened after close");
+    });
+  });
+}
+
 for (const isLive of [false, true]) {
   add_task(async function first_navigation_discard_and_wake() {
     await withFixture(isLive, async setup => {

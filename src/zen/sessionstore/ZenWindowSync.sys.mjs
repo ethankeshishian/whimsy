@@ -584,7 +584,7 @@ class nsZenWindowSync {
 
   // Whimsy hotfix: synchronize durable metadata and derived visibility, never
   // the localized reset-button hover text. Inactive copies can be about:blank.
-  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem) {
+  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem, location) {
     for (const attribute of [
       "zen-live-folder-item-id",
       "zen-live-folder-sublabel",
@@ -593,7 +593,7 @@ class nsZenWindowSync {
     ]) {
       this.#maybeSyncAttributeChange(aOriginalItem, aTargetItem, attribute);
     }
-    const location = aOriginalItem.hasAttribute("zen-show-sublabel")
+    location ??= aOriginalItem.hasAttribute("zen-show-sublabel")
       ? aOriginalItem.getAttribute("zen-live-folder-url")
       : "";
     aWindow.gZenPinnedTabManager._updatePinnedTabSublabel(aTargetItem, location);
@@ -611,7 +611,7 @@ class nsZenWindowSync {
     this.#runOnAllWindows(tab.documentGlobal, win => {
       const target = this.getItemFromWindow(win, tab.id);
       if (target) {
-        this.#syncTabSubtitle(win, tab, target);
+        this.#syncTabSubtitle(win, tab, target, location);
       }
     });
   }

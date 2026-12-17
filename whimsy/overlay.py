@@ -522,6 +522,15 @@ HOTFIXES = [
       this.window.gZenWindowSync.syncTabSubtitle(tab);''',
     },
     {
+        "id": "pinned-sublabel-stored-reset-location",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "A discarded browser can still report its away URL after setTabState; reset sublabels from the saved destination instead.",
+        "old": '''    SessionStore.setTabState(tab, state);
+    this.resetPinChangedUrl(tab);''',
+        "new": '''    SessionStore.setTabState(tab, state);
+    this.resetPinChangedUrl(tab, initialState.entry.url);''',
+    },
+    {
         "id": "pinned-sublabel-location-argument",
         "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
         "why": "Use the top-level progress URL consistently while a browser is being swapped or restored.",
@@ -546,6 +555,37 @@ HOTFIXES = [
         "why": "The first and subsequent away navigations share the same authoritative progress URL.",
         "old": "  pinHasChangedUrl(tab) {",
         "new": "  pinHasChangedUrl(tab, location) {",
+    },
+    {
+        "id": "pinned-sublabel-reset-location-sync",
+        "file": "src/zen/tabs/ZenPinnedTabManager.mjs",
+        "why": "Synchronize the reset destination before a discarded browser's stale currentURI can hide the subtitle in other windows.",
+        "old": '''  resetPinChangedUrl(tab, location) {
+    this._updatePinnedTabSublabel(tab, location);''',
+        "new": '''  resetPinChangedUrl(tab, location) {
+    this._updatePinnedTabSublabel(tab, location);
+    window.gZenWindowSync?.syncTabSubtitle(tab, location);''',
+    },
+    {
+        "id": "pinned-sublabel-window-sync-location-argument",
+        "file": "src/zen/sessionstore/ZenWindowSync.sys.mjs",
+        "why": "Window copies must use an explicit reset destination; ordinary attribute sync still derives visibility from the source tab.",
+        "old": "  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem) {",
+        "new": "  #syncTabSubtitle(aWindow, aOriginalItem, aTargetItem, location) {",
+    },
+    {
+        "id": "pinned-sublabel-window-sync-location-fallback",
+        "file": "src/zen/sessionstore/ZenWindowSync.sys.mjs",
+        "why": "Preserve the authoritative location when supplied, including for lazy tabs; derive it only for attribute-only synchronization.",
+        "old": '    const location = aOriginalItem.hasAttribute("zen-show-sublabel")',
+        "new": '    location ??= aOriginalItem.hasAttribute("zen-show-sublabel")',
+    },
+    {
+        "id": "pinned-sublabel-window-sync-location-forward",
+        "file": "src/zen/sessionstore/ZenWindowSync.sys.mjs",
+        "why": "Pass the same authoritative URL to every window's copy instead of consulting its discarded browser.",
+        "old": "        this.#syncTabSubtitle(win, tab, target);",
+        "new": "        this.#syncTabSubtitle(win, tab, target, location);",
     },
     {
         "id": "page-edits-per-profile",
