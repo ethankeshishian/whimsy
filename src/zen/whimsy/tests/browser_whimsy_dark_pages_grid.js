@@ -101,33 +101,15 @@ async function gridPaintIdle(browser) {
   const fontInfoUpdated = () => {
     gridFontInfoUpdates++;
     fontUpdates.push(ChromeUtils.dateNow());
-    dump("WHIMSYDIAG pfont@" + ChromeUtils.dateNow().toFixed(0) + "\n");
   };
   Services.obs.addObserver(fontInfoUpdated, "font-info-updated");
   const measure = () => SpecialPowers.spawn(browser, [], async () => {
-    // A parent font-info update reaches this process ahead of this task (same
-    // IPC channel), but its reflow runs on the next refresh tick, before any
-    // paint is pending. Let that tick run, then wait for its paint.
-    await new Promise(resolve =>
-      content.requestAnimationFrame(() => content.requestAnimationFrame(resolve)));
     await ContentTaskUtils.waitForCondition(
       () => !content.windowUtils.isMozAfterPaintPending,
       "The adaptation paint has finished"
     );
     let count = 0;
-    const DIAG = [];
-    const cfont = (subj, topic, data) => DIAG.push("cfont@" + ChromeUtils.dateNow().toFixed(0) + ":" + JSON.stringify(data));
-    Services.obs.addObserver(cfont, "font-info-updated");
-    DIAG.push("fonts0=" + content.document.fonts.status + "/" + content.document.fonts.size);
-    for (const ev of ["loading", "loadingdone", "loadingerror"]) {
-      content.document.fonts.addEventListener(ev, () => DIAG.push(ev + "@" + ChromeUtils.dateNow().toFixed(0)));
-    }
-    const ro = () => DIAG.push("reflow@" + ChromeUtils.dateNow().toFixed(0));
-    const ds = content.docShell;
-    const obs = { reflow: ro, reflowInterruptible: ro, QueryInterface: ChromeUtils.generateQI(["nsIReflowObserver", "nsISupportsWeakReference"]) };
-    ds.addWeakReflowObserver(obs);
-    content.__whimsyDiagObs = obs;
-    const painted = e => { count++; DIAG.push("paint@" + ChromeUtils.dateNow().toFixed(0) + " rects=" + JSON.stringify([...e.clientRects].map(r => [r.x, r.y, r.width, r.height].map(Math.round))) + " reason=" + (e.paintCount ?? "")); };
+    const painted = () => count++;
     content.addEventListener("MozAfterPaint", painted);
     try {
       // Use the same unrounded wall clock as the parent observer, so IPC
@@ -136,11 +118,8 @@ async function gridPaintIdle(browser) {
       // This is the measurement interval, not a settling sleep: every paint
       // in the full second fails, even if it eventually stops on its own.
       await new Promise(resolve => content.setTimeout(resolve, 1000));
-      const end = ChromeUtils.dateNow();
-      dump("WHIMSYDIAG start=" + start.toFixed(0) + " end=" + end.toFixed(0) + " " + DIAG.join(" ") + "\n");
-      return { count, start, end };
+      return { count, start, end: ChromeUtils.dateNow() };
     } finally {
-      Services.obs.removeObserver(cfont, "font-info-updated");
       content.removeEventListener("MozAfterPaint", painted);
     }
   });
@@ -155,6 +134,12 @@ async function gridPaintIdle(browser) {
         fontUpdates.some(time => time >= result.start - 250 && time <= result.end)) {
       gridFontInfoWindowDiscarded = true;
       info("Platform font-info reflow invalidated the idle window; measuring a fresh full second");
+      // Firefox paints a global font reflow twice, with or without dark
+      // pages: at once, then a composite 260-650 ms later (measured W33).
+      // Start the fresh second once that has passed.
+      const last = Math.max(...fontUpdates);
+      await TestUtils.waitForCondition(() => ChromeUtils.dateNow() - last >= 1000,
+        "The font-info reflow's delayed paint has passed");
       result = await measure();
     }
     Assert.lessOrEqual(gridFontInfoUpdates, 1,
