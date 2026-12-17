@@ -16,6 +16,15 @@ add_task(async function test_localhost_is_dev_mode_example_org_is_not() {
     ok(tab.hasAttribute("whimsy-devmode"), "A host with an explicit port is Developer Mode");
     const bar = window.document.getElementById("whimsy-devmode-bar");
     ok(bar && !bar.hidden, "The top bar is visible for the selected dev-mode tab");
+    // The bar sits above the page, never over it: the page's top rows
+    // stay visible and take clicks.
+    await TestUtils.waitForCondition(
+      () => browser.getBoundingClientRect().top >= Math.floor(bar.getBoundingClientRect().bottom),
+      "The page starts below the bar"
+    );
+    const box = browser.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, Math.ceil(box.top) + 2);
+    ok(hit && !bar.contains(hit), `The page's top edge isn't covered by the bar (${hit?.id || hit?.localName})`);
   });
 
   await BrowserTestUtils.withNewTab("https://example.org/", async browser => {

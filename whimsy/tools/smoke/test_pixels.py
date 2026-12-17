@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zlib
 
-from whimsy.tools.smoke.pixels import background_box, crop, nonblank, read_png
+from whimsy.tools.smoke.pixels import background_box, crop, lit, nonblank, read_png
 
 BG = (24, 26, 30)
 
@@ -69,6 +69,13 @@ class PixelsTest(unittest.TestCase):
         self.assertFalse(nonblank(image))
         with self.assertRaises(ValueError):
             crop(image,(2,1,2,1))
+
+    def test_lit_accepts_solid_camera_color_but_not_black(self):
+        solid = (8, 8, [bytes((104, 200, 215))*8 for _ in range(8)])
+        black = (8, 8, [bytes((3, 3, 3))*8 for _ in range(8)])
+        self.assertTrue(lit(solid))
+        self.assertFalse(lit(black))
+        self.assertFalse(nonblank(solid))
 
 
 if __name__ == '__main__':

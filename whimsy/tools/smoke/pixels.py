@@ -92,3 +92,11 @@ def nonblank(image):
         for x in range(0, len(row), 12):
             colors.add(tuple(c//16 for c in row[x:x+3]))
     return len(colors) >= 8
+
+
+def lit(image, floor=40):
+    """True when most of the image is brighter than near-black; a solid
+    camera frame passes, a black or missing frame doesn't."""
+    _, _, rows = image
+    samples = [max(row[x:x+3]) for row in rows[::4] for x in range(0, len(row), 12)]
+    return sum(s > floor for s in samples) > len(samples)//2
