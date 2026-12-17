@@ -94,9 +94,24 @@ npm run verify:dev                 # full verify of dev, as a ticket
 npm run verify:dev -- --mode quick
 ```
 
-Builds what changed since the last recorded build, runs `whimsy/verify.sh`
-(which now clears old logs first, so `failed.txt` describes this run), and
-writes or removes `.surfer/verify/red-dev`.
+Builds what changed since the last recorded build, runs `whimsy/verify.sh`,
+and writes or removes `.surfer/verify/red-dev`. Every full ship gate uses the
+same runner: up to three contiguous, timing-balanced Whimsy chunks, followed
+by isolated retries, the headed native suite, and Zen's suites. `gate` also
+retries Zen failures, as before. Old logs are cleared first, so `failed.txt`
+and `flaky.txt` describe this run; startup failures and crashes stay red even
+when there are no identifiable failing files.
+
+`WHIMSY_VERIFY_CHUNKS=1` or `2` lowers concurrency. The runner also reduces it
+when available memory (free, inactive, and speculative pages) is below 4 GiB,
+or macOS reports elevated pressure; below 2 GiB, critical pressure, or an
+unavailable memory reading permits one browser. The queue's ongoing memory
+guard remains active. Chunk startup waits for Marionette readiness before
+starting the next harness, and every harness uses its own test manifest and
+raw log. First-attempt logs in `.surfer/verify/parallel-last/` balance the
+next split. `sh whimsy/verify.sh --list` lists the full manifest inventory
+without running tests or changing outputs. `verify-parallel.sh` is a
+compatibility wrapper for this same code path.
 
 Downloads in tests don't wait on Spotlight: `head.js` replaces
 `DownloadIntegration.downloadDone` for each test file. When Spotlight's
