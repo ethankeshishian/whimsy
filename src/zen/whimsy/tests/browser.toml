@@ -1592,6 +1592,9 @@ support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_keepdark.html"]
 ["browser_whimsy_dark_pages_grid.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_grid.html"]
 
+["browser_whimsy_zz_diag_fontreflow.js"]
+support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_grid.html"]
+
 # W33: a light landing page: call-to-action text stays readable, dark one-colour raster logos are lightened, a modal scrim still dims the page.
 ["browser_whimsy_dark_pages_landing.js"]
 support-files = ["head_whimsy_dark_pages.js", "whimsy_dark_pages_landing.html"]
