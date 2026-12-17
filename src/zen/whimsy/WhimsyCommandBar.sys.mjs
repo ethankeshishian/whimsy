@@ -223,25 +223,17 @@ function dedupTitle(title, host) {
 
 // Same-page fragments collapse everywhere; title/host matching is limited
 // to Arc's hosts. Keep the first position, preferring an open tab's row.
-// The heuristic first row never participates in deduplication.
+// Every open tab stays its own row: a tab absorbs the history or bookmark
+// rows of its page, but two tabs (other containers, other spaces) never
+// merge. The heuristic first row never participates in deduplication.
 export function dedupResults(results) {
-  const parents = results.map((_, i) => i);
-  const seen = new Map();
-  const root = i => {
-    while (parents[i] != i) {
-      i = parents[i];
-    }
-    return i;
-  };
-  for (const [i, result] of results.entries()) {
-    if (i == 0 && result.heuristic) {
-      continue;
-    }
+  const TAB_SWITCH = lazy.UrlbarShared.RESULT_TYPE.TAB_SWITCH;
+  const keysOf = result => {
     let url;
     try {
       url = new URL(result.payload?.url);
     } catch (e) {
-      continue;
+      return [];
     }
     url.hash = "";
     const keys = ["url:" + url.href];
@@ -250,24 +242,56 @@ export function dedupResults(results) {
     if (title && DEDUP_HOSTS.has(host)) {
       keys.push(`title:${host}\n${dedupTitle(title, host)}`);
     }
-    // A result can join two groups (same URL, different title); merge both
-    // so later fragments also resolve to the earliest group's position.
-    for (const key of keys) {
+    return keys;
+  };
+  const parents = results.map((_, i) => i);
+  const root = i => {
+    while (parents[i] != i) {
+      i = parents[i];
+    }
+    return i;
+  };
+  const join = (a, b) => {
+    const first = root(a);
+    const current = root(b);
+    parents[Math.max(first, current)] = Math.min(first, current);
+  };
+  const skip = (result, i) => i == 0 && result.heuristic;
+  // Pass 1: rows that aren't tabs group by their keys. A row can join two
+  // groups (same URL, different title); merging both keeps later fragments
+  // on the earliest group's position.
+  const seen = new Map();
+  for (const [i, result] of results.entries()) {
+    if (skip(result, i) || result.type == TAB_SWITCH) {
+      continue;
+    }
+    for (const key of keysOf(result)) {
       if (seen.has(key)) {
-        const first = root(seen.get(key));
-        const current = root(i);
-        parents[Math.max(first, current)] = Math.min(first, current);
+        join(seen.get(key), i);
       }
       seen.set(key, i);
     }
+  }
+  // Pass 2: each tab joins the first matching group no other tab has taken.
+  const tabbed = new Set();
+  for (const [i, result] of results.entries()) {
+    if (skip(result, i) || result.type != TAB_SWITCH) {
+      continue;
+    }
+    for (const key of keysOf(result)) {
+      if (seen.has(key) && !tabbed.has(root(seen.get(key)))) {
+        join(seen.get(key), i);
+        break;
+      }
+    }
+    tabbed.add(root(i));
   }
   const kept = new Map();
   for (const [i, result] of results.entries()) {
     const group = root(i);
     if (
       !kept.has(group) ||
-      (result.type == lazy.UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
-        kept.get(group).type != lazy.UrlbarShared.RESULT_TYPE.TAB_SWITCH)
+      (result.type == TAB_SWITCH && kept.get(group).type != TAB_SWITCH)
     ) {
       kept.set(group, result);
     }
