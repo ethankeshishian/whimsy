@@ -676,6 +676,9 @@
 # default; the find bar's checkbox still turns it off. The yellow has to
 # stay saturated: Firefox swaps a highlight's colours when it is too close
 # to the page's background, so a pale yellow showed as black boxes on white.
+# The text is "black", not "#000000": Zen's pref generator (tools/ffprefs)
+# quotes a value only when it has a letter, and a bare #000000 breaks the
+# prefs file (PrefValueLiteralTests checks every value).
 - name: findbar.highlightAll
   value: true
 
@@ -683,7 +686,7 @@
   value: "#ffff00"
 
 - name: ui.textHighlightForeground
-  value: "#000000"
+  value: "black"
 
 - name: ui.textSelectAttentionBackground
   value: "#ff9632"
