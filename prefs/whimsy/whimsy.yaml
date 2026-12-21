@@ -671,17 +671,19 @@
 - name: whimsy.stats.zapped
   value: 0
 
-# Find (Cmd+F): highlight every match like Chrome, lighter for the others
-# and stronger for the current one. Firefox's own "Highlight All", on by
-# default; the find bar's checkbox still turns it off.
+# Find (Cmd+F): highlight every match like Chrome, yellow for the others
+# and orange for the current one. Firefox's own "Highlight All", on by
+# default; the find bar's checkbox still turns it off. The yellow has to
+# stay saturated: Firefox swaps a highlight's colours when it is too close
+# to the page's background, so a pale yellow showed as black boxes on white.
 - name: findbar.highlightAll
   value: true
 
 - name: ui.textHighlightBackground
-  value: "#fff1a8"
+  value: "#ffff00"
 
 - name: ui.textHighlightForeground
-  value: "#1d1a26"
+  value: "#000000"
 
 - name: ui.textSelectAttentionBackground
   value: "#ff9632"
