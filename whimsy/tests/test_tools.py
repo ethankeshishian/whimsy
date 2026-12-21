@@ -979,6 +979,33 @@ class QueueTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp) / "queue" / "worker.pid").exists(), "no worker was started")
 
 
+class PrefValueLiteralTests(unittest.TestCase):
+    """tools/ffprefs (Zen's) writes a YAML pref value into zen.js bare unless
+    it has a letter, a dot, a space or a quote. A bare value that isn't a
+    number or a boolean, like #000000, is a syntax error in the prefs file and
+    the prefs after it never load."""
+
+    def bare_value(self, value):
+        # Mirrors get_value() in tools/ffprefs/src/main.rs.
+        letters = any(c.isalpha() or c == "." for c in value) and value not in ("true", "false")
+        return not (value == "" or any(c in value for c in ' \n\t"') or letters)
+
+    def test_every_bare_pref_value_is_a_literal(self):
+        import re
+        bad = []
+        for path in sorted((ROOT / "prefs").rglob("*.yaml")):
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                m = re.match(r"\s*value:\s*(.*?)\s*$", line)
+                if not m:
+                    continue
+                value = m.group(1)
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                if self.bare_value(value) and not re.fullmatch(r"-?\d+|true|false", value):
+                    bad.append(f"{path.relative_to(ROOT)}:{n}: {value}")
+        self.assertEqual(bad, [])
+
+
 class AievalsReportTests(unittest.TestCase):
     """aievals_report.py: pass rates per feature, failures with output, and
     the diff against the previous run folder."""
