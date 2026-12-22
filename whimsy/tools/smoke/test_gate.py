@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from whimsy.tools.smoke.run import selection, ENGINES, SCENARIOS
+from whimsy.tools.smoke.run import gate_passed, selection, ENGINES, ENGINE_SCENARIOS, SCENARIOS
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -103,6 +103,16 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selection('webkit,pixles')
 
+
+    def test_full_run_passes_without_skipped_pip(self):
+        results=[{'engine':e,'scenario':s,'status':'PASS'} for e in ENGINES for s in SCENARIOS
+                 if s in ENGINE_SCENARIOS.get(e,SCENARIOS)]
+        self.assertTrue(gate_passed({'results':results},ENGINES,SCENARIOS))
+        self.assertFalse(gate_passed({'results':results[1:]},ENGINES,SCENARIOS))
+        self.assertFalse(gate_passed({'results':results,'error':'x'},ENGINES,SCENARIOS))
+        failed=[dict(results[0],status='FAIL')]+results[1:]
+        self.assertFalse(gate_passed({'results':failed},ENGINES,SCENARIOS))
+        self.assertFalse(gate_passed({'results':[]},ENGINES,SCENARIOS))
 
 if __name__=='__main__':
     unittest.main()

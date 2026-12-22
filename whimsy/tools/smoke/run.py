@@ -49,6 +49,16 @@ VARIANTS = [True, {'width': {'exact': 640}, 'height': {'exact': 480}},
             {'aspectRatio': {'exact': 4/3}}, MEET]
 
 
+def gate_passed(report, engines, scenarios):
+    """Every result passed and every scenario each engine runs has a PASS
+    (WebKit and Chromium don't run pip: ENGINE_SCENARIOS)."""
+    results = report['results']
+    return (not report.get('error') and bool(results) and
+            all(r['status'] == 'PASS' for r in results) and
+            all(any(r['engine'] == e and r['scenario'] == s and r['status'] == 'PASS' for r in results)
+                for e in engines for s in scenarios if s in ENGINE_SCENARIOS.get(e, SCENARIOS)))
+
+
 def wait_for(test, seconds=10, description='condition'):
     end = time.monotonic()+seconds
     while True:
@@ -802,10 +812,7 @@ def main(argv=None):
             server.shutdown()
             server.server_close()
         report['finished'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        report['passed'] = (not report.get('error') and bool(report['results']) and
-                            all(r['status'] == 'PASS' for r in report['results']) and
-                            all(any(r['engine'] == e and r['scenario'] == s and r['status'] == 'PASS'
-                                    for r in report['results']) for e in engines for s in scenarios))
+        report['passed'] = gate_passed(report, engines, scenarios)
         path = HERE/'results'/f'{version}.json'
         temporary = path.with_suffix('.json.tmp')
         temporary.write_text(json.dumps(report, indent=2)+'\n')
