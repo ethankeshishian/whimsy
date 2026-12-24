@@ -1,6 +1,14 @@
 {
   "groups": [
     {
+      "version": "1.24b-w3-dev.1894",
+      "date": "2026-12-24",
+      "title": "Tab hint lines up",
+      "fixed": [
+        "\"Tab to search\" in the address bar sits on the same line as the page title and address, at the same size, instead of lower and larger."
+      ]
+    },
+    {
       "version": "1.24b-w3-dev.1891",
       "date": "2026-12-21",
       "title": "One row per page in search",
