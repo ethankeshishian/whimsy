@@ -9742,8 +9742,14 @@ browser[whimsy-webkit="true"] {
   align-items: center;
   flex: 0 0 auto;
   gap: 5px;
+  align-self: center;
+  margin-block: auto;
   margin-inline-start: auto;
   padding-inline-start: 12px;
+  /* The row's title size (zen-omnibox.css), not the row's larger inherited
+     size: the hint sat 7px under the title and URL in bigger type. */
+  font-size: 14px;
+  line-height: normal;
   color: inherit;
   white-space: nowrap;
   pointer-events: none;
