@@ -131,6 +131,27 @@ add_task(async function first_row_copy_and_search_mode() {
   is(gURLBar.searchMode, null, "Revert exits site mode");
 });
 
+// Owner report: "Tab to search Amazon" sat lower than the row's title and
+// URL, in larger type. The hint shares the row's center line and text size.
+add_task(async function hint_centered_with_row_text() {
+  const [hint] = await openRows([{ url: YOUTUBE, title: "YouTube. Broadcast yourself." }]);
+  const row = hint.closest(".urlbarView-row-inner");
+  const title = row.querySelector(".urlbarView-title");
+  const url = row.querySelector(".urlbarView-url");
+  const text = hint.querySelector("span");
+  const center = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+  const rowRect = row.getBoundingClientRect();
+  ok(rowRect.height > 0 && title.getBoundingClientRect().height > 0, "The row and its title are laid out");
+  Assert.lessOrEqual(Math.abs(center(text) - center(title)), 1, `Hint text centered with the title (${center(text)} vs ${center(title)})`);
+  if (url.getBoundingClientRect().height) {
+    Assert.lessOrEqual(Math.abs(center(text) - center(url)), 1, "Hint text centered with the URL");
+  }
+  Assert.lessOrEqual(Math.abs(center(hint) - (rowRect.top + rowRect.height / 2)), 1, "Hint centered in the row");
+  const size = el => parseFloat(getComputedStyle(el).fontSize);
+  is(size(text), size(title), "Hint text uses the title's size");
+  await closeBar(window);
+});
+
 add_task(async function native_tab_fallbacks_and_reused_rows() {
   await openRows([YOUTUBE, "https://github.com/"]);
   EventUtils.synthesizeKey("KEY_ArrowDown");
