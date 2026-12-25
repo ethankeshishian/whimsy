@@ -110,6 +110,47 @@ add_task(async function index_rules() {
     "Autofill: the origin was visited in Work");
 });
 
+// Each change to the synced page map rebuilds the whole index, so pages that
+// are gone from history leave the map together, not one at a time.
+add_task(async function cleanup_drops_gone_pages_together() {
+  const { WhimsySyncedMap } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyProfileSync.sys.mjs"
+  );
+  const map = SpaceHistory.placeProfiles;
+  const prefBefore = Services.prefs.prefHasUserValue(map.pref)
+    ? Services.prefs.getStringPref(map.pref) : undefined;
+  const kept = await visitIn("cleanup-kept", workKey, 300);
+  const twoDaysAgo = Date.now() - 2 * 86400000;
+  const gone = Array.from({ length: 40 }, (_, i) => `gone${String(i).padStart(8, "0")}`);
+  const entries = map.file.data.entries;
+  for (const guid of gone) {
+    entries[guid] = [[workKey], twoDaysAgo];
+  }
+  entries[kept.guid] = [[workKey], twoDaysAgo];
+  entries.recentlygone = [[workKey], Date.now()];
+  map.sync();
+
+  const realRebuild = SpaceHistory.rebuildIndex;
+  const rebuilds = [];
+  SpaceHistory.rebuildIndex = function (file) {
+    const done = realRebuild.call(this, file);
+    rebuilds.push(done);
+    return done;
+  };
+  try {
+    await SpaceHistory.enqueue(() => SpaceHistory.prune());
+    await Promise.all(rebuilds);
+    Assert.lessOrEqual(rebuilds.length, 2, "One rebuild for the map, and one for the cleanup");
+    ok(gone.every(guid => map.get(guid) === null), "Every page gone from history is deleted for other devices too");
+    Assert.deepEqual(map.get(kept.guid), [workKey], "A page still in history stays");
+    Assert.deepEqual(map.get("recentlygone"), [workKey], "A page added in the last day stays: history may still sync");
+    ok(WhimsyProfileHistory.visibleIn(workKey, kept.url), "The index still has the kept page");
+  } finally {
+    SpaceHistory.rebuildIndex = realRebuild;
+    WhimsySyncedMap.restoreForTesting(map.pref, prefBefore);
+  }
+});
+
 add_task(async function address_bar_filters_by_the_tab_profile() {
   const urls = async () => {
     const out = [];

@@ -306,12 +306,11 @@ export const WhimsySpaceHistory = {
       const existing = new Set((await db.execute(`SELECT guid FROM moz_places
         WHERE guid IN (SELECT value FROM json_each(:guids))`, { guids: JSON.stringify(mapped) }))
         .map(row => row.getResultByName("guid")));
-      for (const guid of mapped) {
-        // A day's grace: history sync may not have brought the page yet.
-        if (!existing.has(guid) && Date.now() - this.placeProfiles.time(guid) > 86400000) {
-          this.placeProfiles.set(guid, null);
-        }
-      }
+      // A day's grace: history sync may not have brought the page yet.
+      const cutoff = Date.now() - 86400000;
+      // Together: every change to the map rebuilds the whole index.
+      this.placeProfiles.deleteAll(mapped.filter(guid =>
+        !existing.has(guid) && this.placeProfiles.time(guid) < cutoff));
     }
     await this.rebuildIndex(file);
     file.saveSoon();

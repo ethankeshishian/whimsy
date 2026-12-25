@@ -192,6 +192,27 @@ export class WhimsySyncedMap {
     this.sync();
   }
 
+  /**
+   * Deletes several entries with one save, one sync, and one call to each
+   * listener. set() in a loop does all three for every entry.
+   */
+  deleteAll(ids, time = Date.now()) {
+    const entries = this.file.data.entries;
+    let changed = false;
+    for (const id of ids) {
+      const entry = entries[id];
+      if (Array.isArray(entry) && entry[0] === null) {
+        continue;
+      }
+      entries[id] = [null, Math.max(time, (entry?.[1] ?? 0) + 1)];
+      changed = true;
+    }
+    if (changed) {
+      this.file.saveSoon();
+      this.sync();
+    }
+  }
+
   entries() {
     return Object.entries(this.file.data.entries)
       .filter(([, [value]]) => value !== null)
