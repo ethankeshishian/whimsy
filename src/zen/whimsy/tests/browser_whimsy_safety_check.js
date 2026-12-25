@@ -171,6 +171,49 @@ add_task(function permission_label_list_formatting() {
   );
 });
 
+// cost-safetycheck: getUnusedPermissions() used to call lastVisit(host)
+// once per matching permission *row*, so a site granting camera,
+// microphone, and geo queried the same host three times before the rows
+// were deduplicated into bySite. It now memoizes lastVisit per distinct
+// host, so N sites x 3 permissions each costs N lastVisit calls, not 3N.
+add_task(async function getUnusedPermissions_queries_once_per_distinct_host() {
+  const SITE_COUNT = 10;
+  const TYPES = ["camera", "microphone", "geo"];
+  const ninetyOneDaysAgo = Date.now() - 91 * 86_400_000;
+  const principals = [];
+  for (let i = 0; i < SITE_COUNT; i++) {
+    const principal = principalFor(`https://host${i}.example.com`);
+    for (const type of TYPES) {
+      Services.perms.addFromPrincipal(principal, type, Services.perms.ALLOW_ACTION);
+    }
+    principals.push(principal);
+  }
+
+  const calls = [];
+  WhimsySafetyCheck._lastVisit = host => {
+    calls.push(host);
+    return ninetyOneDaysAgo;
+  };
+
+  const unused = await WhimsySafetyCheck.getUnusedPermissions();
+  is(unused.length, SITE_COUNT, "Every site is reported, one entry each");
+  for (const site of unused) {
+    is(site.types.length, TYPES.length, "...with all three of its permissions, not split up");
+  }
+
+  const distinctHostsQueried = new Set(calls).size;
+  is(distinctHostsQueried, SITE_COUNT, "Queried each distinct host");
+  is(calls.length, SITE_COUNT,
+    `lastVisit was called once per distinct host (${SITE_COUNT}), not once per permission row ` +
+    `(would be ${SITE_COUNT * TYPES.length} before the dedup fix)`);
+
+  for (const principal of principals) {
+    for (const type of TYPES) {
+      Services.perms.removeFromPrincipal(principal, type);
+    }
+  }
+});
+
 add_task(async function run_returns_all_four_checks_in_a_fixed_shape() {
   WhimsySafetyCheck._readUpdates = async () => [null, { version: "1.24b-w3.7" }];
   WhimsySafetyCheck._getLogins = async () => [];

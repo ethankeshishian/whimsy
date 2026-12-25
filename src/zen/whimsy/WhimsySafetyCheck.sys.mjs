@@ -132,9 +132,23 @@ export const WhimsySafetyCheck = {
   // site. SitePermissions only enumerates per-principal/browser, so this
   // walks Services.perms.all directly, the way LoginManager.sys.mjs and
   // ClearDataService.sys.mjs do.
+  //
+  // A site granting camera + microphone + geo used to run lastVisit's
+  // SQLite query three times for the same host, once per matching
+  // permission row, before any of them were deduplicated. lastVisit only
+  // filters on rev_host (scheme/port independent), so it's pure given a
+  // host: memoizing it here, one query per distinct host instead of one
+  // per permission row, is correctness-preserving.
   async getUnusedPermissions() {
     const cutoffMs = Date.now() - UNUSED_DAYS * 24 * 60 * 60 * 1000;
     const bySite = new Map();
+    const visitByHost = new Map();
+    const visitFor = host => {
+      if (!visitByHost.has(host)) {
+        visitByHost.set(host, this.lastVisit(host));
+      }
+      return visitByHost.get(host);
+    };
     for (const perm of Services.perms.all) {
       if (perm.capability != Services.perms.ALLOW_ACTION || !PERMISSION_TYPES.includes(perm.type)) {
         continue;
@@ -148,7 +162,7 @@ export const WhimsySafetyCheck = {
       if (!host) {
         continue;
       }
-      const lastVisitMs = await this.lastVisit(host);
+      const lastVisitMs = await visitFor(host);
       if (lastVisitMs !== null && lastVisitMs >= cutoffMs) {
         continue;
       }
