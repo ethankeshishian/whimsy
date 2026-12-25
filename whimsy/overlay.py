@@ -3440,21 +3440,34 @@ def upstream_files(under):
 
 
 def detect_superseded():
+    # Read each upstream file once: hundreds of detectors search the same few
+    # folders. These live only for this call, which runs before anything here
+    # writes to a Zen file.
+    listed, texts = {}, {}
+
+    def files(under):
+        if under not in listed:
+            listed[under] = [rel for rel in upstream_files(under) if rel.endswith(
+                (".mjs", ".js", ".ftl", ".yaml", ".xhtml", ".css", ".patch", ".mm", ".idl"))]
+        return listed[under]
+
+    def upstream_text(rel):
+        if rel not in texts:
+            try:
+                # Lines Whimsy itself put into Zen files don't count.
+                texts[rel] = "\n".join(l for l in read(rel).splitlines() if "Whimsy" not in l)
+            except (UnicodeDecodeError, OSError):
+                texts[rel] = None
+        return texts[rel]
+
     superseded = []
     for feature in FEATURES:
         for under, pattern in feature["detect"]:
             rx = re.compile(pattern)
             hit = None
-            for rel in upstream_files(under):
-                if not rel.endswith((".mjs", ".js", ".ftl", ".yaml", ".xhtml", ".css", ".patch", ".mm", ".idl")):
-                    continue
-                try:
-                    text = read(rel)
-                except (UnicodeDecodeError, OSError):
-                    continue
-                # Lines Whimsy itself put into Zen files don't count.
-                text = "\n".join(l for l in text.splitlines() if "Whimsy" not in l)
-                if rx.search(text):
+            for rel in files(under):
+                text = upstream_text(rel)
+                if text is not None and rx.search(text):
                     hit = rel
                     break
             if hit:
