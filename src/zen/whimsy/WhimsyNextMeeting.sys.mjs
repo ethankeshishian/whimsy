@@ -398,12 +398,12 @@ function monthlyDays(y, m, rule, startDay) {
 }
 
 /**
- * The start times (ms) of a recurring event's occurrences up to `to`.
+ * The start times (ms) of a recurring event's occurrences from `from` up to `to`.
  * Covers DAILY, WEEKLY (BYDAY), MONTHLY (BYDAY with ordinals, BYMONTHDAY)
  * and YEARLY, with INTERVAL, COUNT and UNTIL, expanded in the event's own
  * time zone so DST moves with it.
  */
-export function expandRecurrence(start, rruleValue, to) {
+export function expandRecurrence(start, rruleValue, to, from = -Infinity) {
   const rule = parseRRule(rruleValue);
   const freq = (rule.FREQ || "").toUpperCase();
   const interval = Math.max(1, +rule.INTERVAL || 1);
@@ -425,13 +425,28 @@ export function expandRecurrence(start, rruleValue, to) {
       return false;
     }
     produced++;
-    out.push(ms);
+    if (!(ms < from)) {
+      out.push(ms);
+    }
     return true;
   };
 
   const SAFETY = 5000;
+  // Leave two days for UTC offsets and date-line/DST transitions. Fractional
+  // intervals and dates affected by Date.UTC's year-0..99 handling keep the
+  // iterative path: repeated addDays need not equal one large step there.
+  const seek = base => {
+    if (!Number.isInteger(interval) || start.y < 100 || base.y < 100 || !Number.isFinite(from)
+      || start.m < 1 || start.m > 12 || start.d < 1 || start.d > daysInMonth(start.y, start.m)
+      || !(start.h >= 0 && start.h < 24 && start.mi >= 0 && start.mi < 60 && start.s >= 0 && start.s < 60)) {
+      return 0;
+    }
+    return Math.max(0, Math.floor((from - Date.UTC(base.y, base.m - 1, base.d) - 48 * HOUR) / (24 * HOUR)));
+  };
   if (freq == "DAILY") {
-    for (let i = 0, date = start; i < SAFETY * 4; i++, date = addDays(date, interval)) {
+    const first = Math.min(SAFETY * 4, Math.floor(seek(start) / interval));
+    produced = first;
+    for (let i = first, date = first ? addDays(start, first * interval) : start; i < SAFETY * 4; i++, date = addDays(date, interval)) {
       if (!emit(date)) {
         break;
       }
@@ -446,7 +461,13 @@ export function expandRecurrence(start, rruleValue, to) {
     const offsetOf = wd => (wd - wkst + 7) % 7;
     days.sort((a, b) => offsetOf(a) - offsetOf(b));
     let weekStart = addDays(start, -offsetOf(weekday(start)));
-    outer: for (let i = 0; i < SAFETY; i++, weekStart = addDays(weekStart, 7 * interval)) {
+    const first = Math.min(SAFETY, Math.floor(seek(weekStart) / (7 * interval)));
+    if (first) {
+      produced = days.filter(wd => toMs(addDays(weekStart, offsetOf(wd))) >= startMs).length
+        + (first - 1) * days.length;
+      weekStart = addDays(weekStart, first * 7 * interval);
+    }
+    outer: for (let i = first; i < SAFETY; i++, weekStart = addDays(weekStart, 7 * interval)) {
       for (const wd of days) {
         if (!emit(addDays(weekStart, offsetOf(wd)))) {
           break outer;
@@ -477,7 +498,9 @@ export function expandRecurrence(start, rruleValue, to) {
       }
     }
   } else {
-    out.push(startMs);
+    if (!(startMs < from)) {
+      out.push(startMs);
+    }
   }
   return out;
 }
@@ -521,7 +544,7 @@ export function occurrencesBetween(vevents, { from, to, selfEmail = "" }) {
     if (ev.rrule && !ev.recurrenceId) {
       const skip = new Set(ev.exdates.map(x => wallClockToMs(x, x.date ? null : x.tz ?? zone)));
       const moved = overridden.get(ev.uid) ?? new Set();
-      starts = expandRecurrence(start, ev.rrule, to).filter(ms => !skip.has(ms) && !moved.has(ms));
+      starts = expandRecurrence(start, ev.rrule, to, from - duration).filter(ms => !skip.has(ms) && !moved.has(ms));
     }
     for (const s of starts) {
       const e = s + duration;
