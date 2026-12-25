@@ -517,3 +517,80 @@ add_task(async function w24_memexpand_saved_fact_deleted_in_settings_meanwhile_s
     Assert.deepEqual(texts, [kept.text], "Only the fact still in the store shows; the deleted one is gone, not stale text");
   });
 });
+
+// cost-aimemory: entries() used to re-scan the memory folder and re-parse
+// every file on every list()/forPrompt()/savedIn()/get() call. It now
+// keeps the parsed list cached until something invalidates it, so this
+// counts actual disk reads (_readCountForTesting) rather than calls.
+add_task(async function cache_avoids_rereading_disk_until_invalidated() {
+  await clearAllMemories();
+  WhimsyAIMemory._resetForTesting();
+  is(WhimsyAIMemory._readCountForTesting, 0, "Reset clears the counter");
+
+  const a = await WhimsyAIMemory.save("Prefers dark mode");
+  await WhimsyAIMemory.save("Works at Acme");
+  await WhimsyAIMemory.save("Lives in Austin");
+  const afterSaves = WhimsyAIMemory._readCountForTesting;
+  ok(afterSaves >= 1, "save() itself may read once (it checks the cap)");
+
+  // The hot path: a chat send calls forPrompt() then savedIn() (and list()
+  // for the "used/saved" disclosures), repeatedly, with no write between.
+  // None of these should touch disk again - they must come from the cache.
+  await WhimsyAIMemory.forPrompt("What do I prefer?");
+  await WhimsyAIMemory.savedIn("thread-cache-1");
+  await WhimsyAIMemory.list();
+  await WhimsyAIMemory.get(a.id);
+  await WhimsyAIMemory.forPrompt("Another message, still no write");
+  is(WhimsyAIMemory._readCountForTesting, afterSaves,
+    "Five more reads in a row, with nothing written, cost zero extra disk scans");
+
+  // Every mutator invalidates: each of these must force exactly one more
+  // disk read on the very next call, not zero (stale) and not more than
+  // one (over-invalidating repeatedly isn't being tested for here, just
+  // that a write is actually visible on the next read).
+  const before1 = WhimsyAIMemory._readCountForTesting;
+  await WhimsyAIMemory.update(a.id, "Prefers dark mode, strongly");
+  await WhimsyAIMemory.list();
+  const afterUpdate = (await WhimsyAIMemory.get(a.id)).text;
+  is(afterUpdate, "Prefers dark mode, strongly", "update() is visible on the next read (not a stale cache)");
+  ok(WhimsyAIMemory._readCountForTesting > before1, "update() forced a fresh read");
+
+  const before2 = WhimsyAIMemory._readCountForTesting;
+  await WhimsyAIMemory.remove(a.id, { block: false });
+  ok(!(await WhimsyAIMemory.get(a.id)), "remove() is visible on the next read");
+  ok(WhimsyAIMemory._readCountForTesting > before2, "remove() forced a fresh read");
+
+  const before3 = WhimsyAIMemory._readCountForTesting;
+  await WhimsyAIMemory.restore(a);
+  ok(await WhimsyAIMemory.get(a.id), "restore() is visible on the next read");
+  ok(WhimsyAIMemory._readCountForTesting > before3, "restore() forced a fresh read");
+
+  // WhimsyAIStore.clear() deletes memory files directly, from outside this
+  // module entirely (the Fire button, and clearAllMemories() above) - the
+  // registered clearer must invalidate the cache too, or a stale list
+  // would keep "remembering" facts that were just erased.
+  await WhimsyAIMemory.forPrompt("warm the cache");
+  const before4 = WhimsyAIMemory._readCountForTesting;
+  await WhimsyAIStore.clear({ kinds: ["memory"] });
+  is((await WhimsyAIMemory.list()).length, 0, "Fire's clear() is visible immediately, not stale");
+  ok(WhimsyAIMemory._readCountForTesting > before4, "WhimsyAIStore.clear() forced a fresh read via the registered clearer");
+
+  await clearAllMemories();
+});
+
+// cost-aimemory: callers must not be able to corrupt the cache by mutating
+// what a read handed them (e.g. editing an object from list() in place).
+add_task(async function cache_entries_are_not_shared_mutable_objects() {
+  await clearAllMemories();
+  const saved = await WhimsyAIMemory.save("Has a cat named Miso");
+  const first = await WhimsyAIMemory.get(saved.id);
+  first.text = "TAMPERED";
+  const second = await WhimsyAIMemory.get(saved.id);
+  is(second.text, "Has a cat named Miso", "Mutating one read's object didn't affect the next read");
+
+  const listed = await WhimsyAIMemory.list();
+  listed[0].text = "ALSO TAMPERED";
+  const relisted = await WhimsyAIMemory.list();
+  is(relisted.find(m => m.id == saved.id).text, "Has a cat named Miso", "...same for list()'s array");
+  await clearAllMemories();
+});

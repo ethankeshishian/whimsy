@@ -60,6 +60,41 @@ const PLACEHOLDER = /\b(?:none|n\/a|unknown|not (?:mentioned|specified|provided|
 
 let inited = false;
 
+// In-memory cache of entries(), mirroring the Map cache WhimsyAIStore
+// already keeps for messages (load()/messagesOf()). Invalidated by every
+// path that can change a memory file on disk: save, update, remove,
+// restore, and WhimsyAIStore.clear()'s own direct delete of the memory
+// folder (via the "memory" clearer registered in init()). A load that
+// began before an invalidation must not repopulate the cache with what
+// it read (the same race load() guards against with `generation`).
+let cache = null;
+let loading = null;
+let cacheGeneration = 0;
+// Tests: how many times entries() actually scanned the memory folder and
+// read its files, since the last reset (browser_whimsy_ai_memory.js).
+let readCount = 0;
+
+function invalidateCache() {
+  cacheGeneration++;
+  cache = null;
+  loading = null;
+}
+
+async function readEntries() {
+  const dir = await folder();
+  const out = [];
+  for (const path of await IOUtils.getChildren(dir).catch(() => [])) {
+    if (!path.endsWith(".json")) {
+      continue;
+    }
+    const data = await IOUtils.readJSON(path).catch(() => null);
+    if (data?.id) {
+      out.push({ ...data, path });
+    }
+  }
+  return out.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
+}
+
 function normalize(text) {
   return String(text ?? "").trim().toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ");
 }
@@ -108,19 +143,32 @@ async function folder() {
   return lazy.WhimsyAIStore.folder(FOLDER_KIND);
 }
 
+/**
+ * Every saved memory, newest first, read from disk once and kept in
+ * memory until something invalidates the cache. Returns fresh copies
+ * each time (never the cached objects themselves), so a caller mutating
+ * what it gets back can't corrupt the cache.
+ */
 async function entries() {
-  const dir = await folder();
-  const out = [];
-  for (const path of await IOUtils.getChildren(dir).catch(() => [])) {
-    if (!path.endsWith(".json")) {
-      continue;
-    }
-    const data = await IOUtils.readJSON(path).catch(() => null);
-    if (data?.id) {
-      out.push({ ...data, path });
-    }
+  if (cache) {
+    return cache.map(m => ({ ...m }));
   }
-  return out.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
+  loading ??= (async () => {
+    const at = cacheGeneration;
+    readCount++;
+    const out = await readEntries();
+    // Invalidated while this read was in flight: that read may already be
+    // stale (it can have missed a concurrent write), so don't cache it -
+    // retry against whatever's current instead.
+    if (at != cacheGeneration) {
+      loading = null;
+      return entries();
+    }
+    cache = out;
+    loading = null;
+    return out;
+  })();
+  return (await loading).map(m => ({ ...m }));
 }
 
 async function blockedList() {
@@ -253,7 +301,14 @@ export const WhimsyAIMemory = {
       return;
     }
     inited = true;
-    lazy.WhimsyAIStore.registerClearer("memory", ({ since } = {}) => this._clearBlocked(since));
+    // WhimsyAIStore.clear() deletes files in the memory folder itself
+    // (Fire button, and tests that clear the "memory" kind directly), so
+    // the cache needs invalidating from this clearer too, not just from
+    // this module's own save/update/remove/restore.
+    lazy.WhimsyAIStore.registerClearer("memory", ({ since } = {}) => {
+      invalidateCache();
+      return this._clearBlocked(since);
+    });
     lazy.WhimsyChat.registerCard("note:memory-saved", renderMemorySaved);
     lazy.WhimsyChat.registerAnswerAction({
       id: "used-memories",
@@ -303,11 +358,13 @@ export const WhimsyAIMemory = {
     const id = uid();
     const entry = { id, text: fact, source, date: Date.now() };
     await lazy.WhimsyAIStore.writeFile(PathUtils.join(dir, `${id}.json`), entry);
+    invalidateCache();
     const all = await entries();
     if (all.length > MAX_MEMORIES) {
       for (const old of all.slice(MAX_MEMORIES)) {
         await IOUtils.remove(old.path, { ignoreAbsent: true });
       }
+      invalidateCache();
     }
     return entry;
   },
@@ -322,6 +379,7 @@ export const WhimsyAIMemory = {
     }
     entry.text = String(text ?? "").trim();
     await lazy.WhimsyAIStore.writeFile(path, entry);
+    invalidateCache();
     return entry;
   },
 
@@ -342,6 +400,7 @@ export const WhimsyAIMemory = {
       await lazy.WhimsyAIStore.writeDoc(BLOCKED_DOC, list.slice(-MAX_MEMORIES));
     }
     await IOUtils.remove(path, { ignoreAbsent: true });
+    invalidateCache();
     return entry;
   },
 
@@ -352,6 +411,7 @@ export const WhimsyAIMemory = {
     }
     const dir = await folder();
     await lazy.WhimsyAIStore.writeFile(PathUtils.join(dir, `${entry.id}.json`), entry);
+    invalidateCache();
     return entry;
   },
 
@@ -551,8 +611,18 @@ export const WhimsyAIMemory = {
     await node.ownerDocument.l10n.translateElements([toggle]);
   },
 
-  // Tests: a scratch folder (through WhimsyAIStore._resetForTesting).
+  // Tests: a scratch folder (through WhimsyAIStore._resetForTesting), so
+  // the cache must drop too - it would otherwise serve the old folder's
+  // entries for the new one.
   _resetForTesting() {
     inited = false;
+    invalidateCache();
+    readCount = 0;
+  },
+
+  /** Tests: how many times entries() has read the memory folder from disk
+   * since the last _resetForTesting (a cache hit doesn't count). */
+  get _readCountForTesting() {
+    return readCount;
   },
 };
