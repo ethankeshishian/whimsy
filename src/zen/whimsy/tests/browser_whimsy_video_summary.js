@@ -127,25 +127,24 @@ add_task(async function no_captions_starts_speech_silently() {
   WhimsyLiveSpeech.testSpeech = null;
 });
 
-// cost-heard: "What's said so far" must keep updating past the 20,000-char
-// cap on record.heard, and each step must send only the previous summary
-// plus the new speech, not the whole capped transcript. On the old code,
-// once record.heard is pinned at the cap, record.heard.length - heardTold
-// stays 0 forever, so it never fires again past that point: a transcript
-// that runs past 20,000 chars freezes the card for the rest of the video.
-// This test's 23,400-char run crosses the cap partway through, so it fails
-// on the old code (providerCalls.length stops growing once the cap is hit)
-// and passes on the new one. See the lane report for the analytical
-// before/after totals at 20,000 and 60,000 chars.
-add_task(async function heard_keeps_updating_past_the_cap_and_sends_far_fewer_chars() {
+/**
+ * Summarizes a video with no captions, then runs `fn` with `say(text)` (one
+ * stretch of speech) and `asked` (what each "said so far" request sent).
+ * `answer(n)` gives the nth request's text, or throws.
+ */
+async function whileListening(answer, fn) {
   await freshChatStore();
-  let n = 0;
-  providerCalls = [];
-  WhimsyAIProviders.setTestProvider(async function* (provider, request) {
-    n++;
-    providerCalls.push({ provider, request });
-    yield { type: "text", delta: `summary ${n}` };
-  });
+  stubProvider();
+  const { WhimsyAIRouter } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIRouter.sys.mjs");
+  const run = WhimsyAIRouter.run;
+  const asked = [];
+  WhimsyAIRouter.run = async function (req) {
+    if (req?.task != "video-heard") {
+      return run.apply(this, arguments);
+    }
+    asked.push(req.messages[0].content);
+    return { text: answer(asked.length) };
+  };
   const sessions = [];
   WhimsyLiveSpeech.testSpeech = {
     authorizationStatus: "authorized",
@@ -163,114 +162,78 @@ add_task(async function heard_keeps_updating_past_the_cap_and_sends_far_fewer_ch
     SpeechTesting.capture = async () => ({ track: { fake: true }, stop() {} });
     SpeechTesting.tap = () => ({ sampleRate: 16000, start() {}, stop() {}, take: () => [] });
   });
-  await pressSummarize(browser);
-  await summaryAnswered();
-  await TestUtils.waitForCondition(() => sessions.length, "Speech captions started");
-  // Call 1 is the initial video summary, unrelated to heard() at all; every
-  // heard()-triggered request after it is counted separately below.
-  const baseline = providerCalls.length;
-  is(baseline, 1, "Only the initial summary has been asked for so far");
-
-  // 650-char chunks (over the 600-char step, so every chunk is its own
-  // step) of new speech, well past the 20,000-char cap on record.heard, so
-  // the trigger crosses the cap more than once: on the old code, once
-  // record.heard pins at the cap, its length stops growing and the "said
-  // so far" card never fires again. Each onText is awaited via its effect
-  // (one more provider call) before the next, so steps never overlap.
-  const chunk = "the host explains the next topic in detail while the audience listens closely ";
-  const padded = chunk.repeat(Math.ceil(650 / chunk.length)).slice(0, 650);
-  const steps = 36; // 36 * 650 = 23,400 chars, past the 20,000-char cap.
-  for (let i = 0; i < steps; i++) {
-    const before = providerCalls.length;
-    sessions[0].listener.onText(padded, true);
-    await TestUtils.waitForCondition(() => providerCalls.length > before, `Step ${i + 1} of ${steps} fired a request`);
+  // Speech crosses two processes before it's counted, so wait for the call.
+  const heard = WhimsyVideoSummary.heard;
+  let done = 0;
+  WhimsyVideoSummary.heard = async function (...args) {
+    await heard.apply(this, args);
+    done++;
+  };
+  const say = async text => {
+    const before = done;
+    sessions[0].listener.onText(text, true);
+    await TestUtils.waitForCondition(() => done > before, "The speech was heard", 20);
+  };
+  try {
+    await pressSummarize(browser);
+    await summaryAnswered();
+    await TestUtils.waitForCondition(() => sessions.length, "Speech captions started");
+    await TestUtils.waitForCondition(() => chatPanel().body.querySelector(".whimsy-video-heard"), "What's said so far waits in chat");
+    await fn({ say, asked });
+  } finally {
+    WhimsyVideoSummary.heard = heard;
+    WhimsyAIRouter.run = run;
+    await SpecialPowers.spawn(browser, [], () => {
+      const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
+      SpeechTesting.capture = null;
+      SpeechTesting.tap = null;
+    });
+    await closeChat();
+    await closeVideoTab(tab);
+    WhimsyLiveSpeech.testSpeech = null;
   }
-  await TestUtils.waitForCondition(() => providerCalls.length >= baseline + steps, "Steps keep firing well past the 20,000-char cap");
-  const heardCalls = providerCalls.slice(baseline);
-  is(heardCalls.length, steps, "Every step fired its own request, none dropped by the cap");
-  const lastText = await TestUtils.waitForCondition(
-    () => chatPanel().body.querySelector(".whimsy-video-heard-text")?.textContent,
-    "The card shows the latest summary"
-  );
-  is(lastText, `summary ${providerCalls.length}`, "The card reflects the most recent step, not a frozen one");
+}
 
-  const newTotal = heardCalls.reduce((sum, call) => sum + sentText(call).length, 0);
-  // Old code's per-step payload is dominated by the full capped transcript
-  // (up to 20,000 chars) resent every single step once record.heard is at
-  // or near the cap; for `steps` (36) heard() calls that floor alone is
-  // already 36*19000 ~ 684,000 chars, dwarfing what sending only the diff
-  // costs. The new code sends only the short prompt plus the previous
-  // summary plus ~650 new chars each step.
-  const oldFloor = steps * 19000;
-  ok(newTotal < oldFloor / 20, `New total chars sent across the heard() steps (${newTotal}) is far below the old design's floor (${oldFloor}): old~${oldFloor}, new=${newTotal}`);
+const STRETCH = "the host explains the next topic in detail while the audience listens ".repeat(10).slice(0, 650);
+const heardText = () => chatPanel().body.querySelector(".whimsy-video-heard-text")?.textContent;
 
-  await SpecialPowers.spawn(browser, [], () => {
-    const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
-    SpeechTesting.capture = null;
-    SpeechTesting.tap = null;
+// The card froze once a video's speech passed 20,000 characters.
+add_task(async function heard_keeps_going_in_a_long_video() {
+  await whileListening(n => `summary ${n}`, async ({ say, asked }) => {
+    const steps = 36; // 23,400 characters
+    for (let i = 0; i < steps; i++) {
+      await say(STRETCH);
+    }
+    is(asked.length, steps, "Every stretch is told, past the cap too");
+    is(heardText(), `summary ${steps}`, "The card shows the latest");
+    ok(asked[steps - 1].includes(`Earlier summary: summary ${steps - 1}`), "The last summary goes along");
+    ok(asked.every(text => text.length < 1000), "Each request sends only the new speech");
   });
-  await closeChat();
-  await closeVideoTab(tab);
-  WhimsyLiveSpeech.testSpeech = null;
 });
 
-// cost-heard: a step whose request fails must not lose that speech — it has
-// to show up in the next successful request's content.
-add_task(async function heard_retries_a_failed_steps_speech() {
-  await freshChatStore();
-  // Call 1 is the initial summary (stubProvider's usual job); the first
-  // heard() step is call 2, which this stub fails once to simulate a
-  // dropped request.
-  let calls = 0;
-  providerCalls = [];
-  WhimsyAIProviders.setTestProvider(async function* (provider, request) {
-    calls++;
-    providerCalls.push({ provider, request });
-    if (calls == 2) {
-      throw new Error("simulated provider failure");
+add_task(async function heard_keeps_speech_from_a_failed_step() {
+  const answer = n => {
+    if (n == 2) {
+      throw new Error("No connection");
     }
-    yield { type: "text", delta: "ok" };
-  });
-  const sessions = [];
-  WhimsyLiveSpeech.testSpeech = {
-    authorizationStatus: "authorized",
-    onDeviceLocales: ["en-US"],
-    requestAccess: cb => cb(true, "authorized"),
-    start(locale, listener) {
-      const session = { listener, appendAudio() {}, stop() {} };
-      sessions.push(session);
-      return session;
-    },
+    return n == 3 ? "" : `summary ${n}`;
   };
-  const { tab, browser } = await openVideo("?bare");
-  await SpecialPowers.spawn(browser, [], () => {
-    const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
-    SpeechTesting.capture = async () => ({ track: { fake: true }, stop() {} });
-    SpeechTesting.tap = () => ({ sampleRate: 16000, start() {}, stop() {}, take: () => [] });
+  await whileListening(answer, async ({ say, asked }) => {
+    await say(STRETCH);
+    await say(`the budget ${STRETCH}`);
+    is(asked.length, 2, "The second request failed");
+    await say("a short remark");
+    is(asked.length, 2, "A failure waits for the next stretch, not the next caption");
+    await say(`the schedule ${STRETCH}`);
+    is(asked.length, 3, "The next stretch asks again");
+    ok(asked[2].includes("the budget"), "with the failed step's speech");
+    is(heardText(), "summary 1", "An empty answer leaves the card alone");
+    await say(`the closing ${STRETCH}`);
+    for (const part of ["the budget", "a short remark", "the schedule", "the closing"]) {
+      ok(asked[3].includes(part), `Speech no summary covers is still sent: ${part}`);
+    }
+    is(heardText(), "summary 4", "The card catches up");
   });
-  await pressSummarize(browser);
-  await summaryAnswered();
-  await TestUtils.waitForCondition(() => sessions.length, "Speech captions started");
-  is(providerCalls.length, 1, "Only the initial summary has been asked for so far");
-
-  // Each chunk alone must cross HEARD_STEP_CHARS (600) to trigger a step.
-  const firstSpeech = "the opening remarks about the schedule for today were quite short indeed. ".repeat(9);
-  const secondSpeech = "and then the speaker moved on to the budget numbers for next quarter. ".repeat(9);
-  sessions[0].listener.onText(firstSpeech, true);
-  await TestUtils.waitForCondition(() => providerCalls.length >= 2, "The first heard() step was attempted, and failed");
-  sessions[0].listener.onText(secondSpeech, true);
-  await TestUtils.waitForCondition(() => providerCalls.length >= 3, "A second heard() step followed the failed one");
-  ok(sentText(providerCalls[2]).includes("opening remarks about the schedule"), "The failed step's speech rides along with the next request");
-  ok(sentText(providerCalls[2]).includes("budget numbers for next quarter"), "alongside the new speech");
-
-  await SpecialPowers.spawn(browser, [], () => {
-    const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
-    SpeechTesting.capture = null;
-    SpeechTesting.tap = null;
-  });
-  await closeChat();
-  await closeVideoTab(tab);
-  WhimsyLiveSpeech.testSpeech = null;
 });
 
 add_task(async function plan_text_only_video_note() {
