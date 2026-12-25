@@ -393,6 +393,88 @@ add_task(async function test_deleted_spaces_grouped() {
 });
 
 
+// query() against a plain reference, over metadata that must not match (wrong
+// time or page) and every way a page's profile can be known.
+add_task(async function query_matches_a_plain_reference() {
+  const HOST = "space-history.example.com";
+  const PAGES = 90;
+  const now = Date.now();
+  await HistoryPlaces.history.insertMany(Array.from({ length: PAGES }, (_, i) => ({
+    url: `https://${HOST}/reference/${i}`, title: `Reference ${i % 7}`,
+    visits: Array.from({ length: 1 + (i % 4) }, (_, j) => ({
+      date: new Date(now - 60000 - i * 5000 - j * 1000),
+    })),
+  })));
+  const file = await SpaceHistory.file();
+  const visitsBefore = file.data.visits;
+  const map = SpaceHistory.placeProfiles;
+  const realEntries = map.entries;
+  try {
+    const db = await HistoryPlaces.promiseDBConnection();
+    const all = (await db.execute(`SELECT v.id, v.visit_date, p.guid, p.url, p.title
+      FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
+      WHERE p.hidden = 0 AND v.visit_date >= :cutoff ORDER BY v.visit_date DESC, v.id DESC`,
+    { cutoff: (now - 120 * 86400000) * 1000 })).map(row => ({
+      id: row.getResultByName("id"), date: row.getResultByName("visit_date"),
+      guid: row.getResultByName("guid"), url: row.getResultByName("url"),
+      title: row.getResultByName("title") }));
+    const visits = {};
+    const places = {};
+    all.forEach((v, i) => {
+      if (i % 9 == 0) {
+        return;
+      }
+      visits[v.id] = { id: v.id, time: Math.floor(v.date / 1000) + (i % 13 == 0 ? 1 : 0),
+        guid: i % 17 == 0 ? "someotherpag" : v.guid,
+        spaceId: i % 11 == 0 ? null : `ref-${i % 5}`, spaceName: i % 11 == 0 ? null : `Ref ${i % 5}`,
+        ...(i % 3 ? { profile: ["default", "ref-work"][i % 2] } : {}) };
+      if (i % 4) {
+        places[v.guid] = [["ref-work"], ["default", "ref-work"], [], ["default"]][i % 4];
+      }
+    });
+    file.data.visits = visits;
+    map.entries = () => Object.entries(places);
+
+    const known = v => {
+      const m = visits[v.id];
+      return m && m.time == Math.floor(v.date / 1000) && m.guid == v.guid ? m : null;
+    };
+    const activeSpaces = ["ref-1", "ref-2"];
+    const bySpace = {
+      "": () => true,
+      deleted: m => m?.spaceId != null && !activeSpaces.includes(m.spaceId),
+      unknown: m => m?.spaceId == null,
+      "ref-3": m => m?.spaceId == "ref-3",
+    };
+    const byProfile = (v, m, profile) => !profile ||
+      (m?.profile ? m.profile == profile : (places[v.guid] ?? ["default"]).includes(profile));
+    for (const spaceId of Object.keys(bySpace)) {
+      for (const profile of ["", "default", "ref-work"]) {
+        for (const sort of ["date", "mostvisited"]) {
+          const wanted = all.filter(v =>
+            bySpace[spaceId](known(v)) && byProfile(v, known(v), profile));
+          const counts = Map.groupBy(wanted, v => v.guid);
+          if (sort == "mostvisited") {
+            wanted.sort((a, b) => counts.get(b.guid).length - counts.get(a.guid).length);
+          }
+          const rows = await SpaceHistory.query({ spaceId, profile, sort, activeSpaces, limit: 60 });
+          Assert.deepEqual(rows.map(r => [r.visitId, r.url, r.title, r.spaceId, r.spaceName]),
+            wanted.slice(0, 60).map(v => [v.id, v.url, v.title,
+              known(v)?.spaceId ?? null, known(v)?.spaceName ?? null]),
+            `Same visits for space "${spaceId}", profile "${profile}", by ${sort}`);
+        }
+      }
+    }
+    is((await SpaceHistory.query({ search: "Reference 3", limit: 1000 })).length,
+      all.filter(v => v.title == "Reference 3").length, "Search still filters");
+  } finally {
+    file.data.visits = visitsBefore;
+    map.entries = realEntries;
+    await HistoryPlaces.history.removeByFilter({ host: HOST });
+    await SpaceHistory.enqueue(() => SpaceHistory.prune());
+  }
+});
+
 add_task(async function clear_all_history_removes_space_metadata() {
   await historyVisit("hist-clear", "Clear", 800, "clear");
   await HistoryPlaces.history.clear();
