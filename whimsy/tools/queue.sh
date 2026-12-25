@@ -202,11 +202,13 @@ wait_for_disk() {
 # another live one owns worker.pid, checks again before every ticket, and a
 # ticket belongs to whoever's mv into running/ succeeds.
 other_worker() { local p=$(cat $Q/worker.pid 2>/dev/null); [ -n "$p" ] && [ "$p" != $$ ] && kill -0 $p 2>/dev/null; }
+script_stamp() { stat -f %m:%i:%z "$SELF" 2>/dev/null; }
 drop_pid() { [ "$(cat $Q/worker.pid 2>/dev/null)" = "$$" ] && rm -f $Q/worker.pid; }
 
 worker() {
   other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) already runs; exiting"; exit 0; }
   echo $$ > $Q/worker.pid
+  local stamp=$(script_stamp) new
   child= guard=
   cleanup() { [ -n "$child" ] && kill -TERM $child 2>/dev/null; [ -n "$guard" ] && kill $guard 2>/dev/null; drop_lock; drop_pid; exit 143; }
   trap cleanup INT TERM
@@ -214,6 +216,15 @@ worker() {
   while :; do
     [ -f $Q/stop ] && { rm -f $Q/stop; echo "worker $$ stopping"; drop_pid; exit 0; }
     other_worker && { echo "worker $$: worker $(cat $Q/worker.pid) owns the queue; exiting"; exit 0; }
+    # zsh keeps the functions it started with. A worker from 11-30 ran
+    # tickets until 12-24 without the memory and disk guards added after it
+    # started. So between tickets a worker restarts itself (same pid) when
+    # this script has changed, unless the new one doesn't parse.
+    new=$(script_stamp)
+    if [ -n "$new" ] && [ "$new" != "$stamp" ]; then
+      stamp=$new
+      if zsh -n "$SELF" 2>/dev/null; then echo "worker $$: queue.sh changed; restarting $(date '+%F %T')"; exec zsh "$SELF" worker; fi
+    fi
     job=$(ls $Q/pending 2>/dev/null | sort | head -1)
     [ -n "$job" ] || { sleep 3; continue; }
     t=${job%.job}
