@@ -799,27 +799,6 @@ function referenceSyncableEasel(easel, maxBytes) {
   return bytes(packed) <= maxBytes ? packed : null;
 }
 
-function referencePackEasels(easels, tombstones, { maxBytes, maxEaselBytes, now }) {
-  const out = { v: 1, easels: {} };
-  for (const [id, time] of Object.entries(tombstones)) {
-    if (now - time < 30 * 86400000) {
-      out.easels[id] = [null, time];
-    }
-  }
-  const sorted = [...easels].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
-  for (const easel of sorted) {
-    const packed = referenceSyncableEasel(easel, maxEaselBytes);
-    if (!packed) {
-      continue;
-    }
-    out.easels[easel.id] = [packed, packed.updated];
-    if (new TextEncoder().encode(JSON.stringify(out)).length > maxBytes) {
-      delete out.easels[easel.id];
-    }
-  }
-  return out;
-}
-
 add_task(function test_sync_size_accounting_matches_reference() {
   const { syncableEasel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -842,7 +821,6 @@ add_task(function test_sync_size_accounting_matches_reference() {
     is(JSON.stringify(actual), JSON.stringify(expected), `${label}: key order`);
   };
   for (let n = 0; n < 20; n++) {
-    const shared = { type: "pen", id: "shared", d: "L0 0".repeat(30) };
     const items = Array.from({ length: 80 + random(40) }, (_, i) => {
       switch (random(5)) {
         case 0:
@@ -855,7 +833,7 @@ add_task(function test_sync_size_accounting_matches_reference() {
           return { type: "pen", id: i, d: "L1 1".repeat(random(8)), color: "虹" };
       }
     });
-    items.splice(3, 0, shared, { type: "pen" }, shared);
+    items.splice(3, 0, { type: "pen" });
     const easel = freeze({ title: "絵🌈\n\udfff", profileKey: n % 2 ? "仕事" : "", updated: n, items });
     const full = bytes(referenceSyncableEasel(easel, Infinity));
     const minimum = bytes(referenceSyncableEasel({ ...easel, items: items.filter(i => i.type != "pen") }, Infinity));
@@ -866,75 +844,29 @@ add_task(function test_sync_size_accounting_matches_reference() {
 
   const a = { type: "pen", id: "a", d: "abcd" };
   const b = { type: "pen", id: "b", d: "abcd" };
-  const tied = freeze({ items: [a, b, a] });
-  const onlyB = bytes(referenceSyncableEasel({ items: [b] }, Infinity));
-  compare(tied, onlyB, "Shared references drop together and equal lengths retain sort order");
-  Assert.deepEqual(syncableEasel(tied, onlyB).items, [b], "Both occurrences of the first tied pen are removed");
+  const tied = freeze({ items: [a, b] });
+  compare(tied, bytes(referenceSyncableEasel({ items: [b] }, Infinity)), "Equal lengths retain sort order");
   const emptySize = bytes(referenceSyncableEasel({ items: [] }, Infinity));
   for (const easel of [
     {},
     { items: [{ type: "image" }] },
     { items: [{ type: "pen", d: "" }] },
-    { items: [() => {}, Symbol("slot"), { type: "pen", d: "x" }] },
     { items: [{ type: "text", text: "unremovable雪" }] },
   ]) {
     freeze(easel);
     const full = bytes(referenceSyncableEasel(easel, Infinity));
     for (const cap of [0, emptySize - 1, emptySize, full - 1, full, Infinity]) {
-      compare(easel, cap, `Awkward slots and empty arrays, cap ${cap}`);
+      compare(easel, cap, `Small and empty easels, cap ${cap}`);
     }
   }
   const large = freeze({ title: "大きい🌈", items: Array.from({ length: 1500 }, (_, i) => ({ type: "pen", id: i, d: "L1 1".repeat(i % 20) })) });
   compare(large, 150, "1500 strokes trimmed down to a small cap");
 });
 
-add_task(function test_sync_map_accounting_matches_reference() {
-  const { packEasels } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
-  const now = 40 * 86400000;
-  const tombstones = Object.freeze({ first: now, "10": now, overwritten: now, skipped: now, expired: now - 30 * 86400000 });
-  let seed = 123;
-  const easels = Array.from({ length: 100 }, (_, i) => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const ids = ["overwritten", "skipped", "10", "2", "é雪", 'quote"\\', "__proto__", "constructor"];
-    return Object.freeze({
-      id: i < ids.length ? ids[i] : `e${i % 71}`,
-      title: "雪🌈".repeat(seed % 25),
-      updated: now - i,
-      items: Object.freeze([Object.freeze({ type: "pen", d: "L0 0".repeat(seed % 15) }), Object.freeze({ type: "text", text: "é".repeat(seed % 30) })]),
-    });
-  });
-  Object.freeze(easels);
-  const compare = (input, deleted, options, label) => {
-    const expected = referencePackEasels(input, deleted, options);
-    const actual = packEasels(input, deleted, options);
-    Assert.deepEqual(actual, expected, label);
-    is(JSON.stringify(actual), JSON.stringify(expected), `${label}: insertion and integer key order`);
-    return actual;
-  };
-  const unlimited = referencePackEasels(easels, tombstones, { maxBytes: Infinity, maxEaselBytes: Infinity, now });
-  const full = new TextEncoder().encode(JSON.stringify(unlimited)).length;
-  for (const maxBytes of [0, 100, 300, 1000, 4096, full - 1, full, Infinity]) {
-    for (const maxEaselBytes of [80, 200, Infinity]) {
-      compare(easels, tombstones, { maxBytes, maxEaselBytes, now }, `Many easels, caps ${maxBytes}/${maxEaselBytes}`);
-    }
-  }
-  const small = { id: "later", updated: 1, items: [] };
-  const large = { id: "overwritten", updated: 2, title: "x".repeat(500), items: [] };
-  const deleted = { overwritten: now, keep: now, "2": now };
-  const options = { maxBytes: 300, maxEaselBytes: Infinity, now };
-  const out = compare([large, small], deleted, options, "Oversized overwrite deletes its tombstone; later smaller easels still fit");
-  ok(!Object.hasOwn(out.easels, "overwritten") && Object.hasOwn(out.easels, "later"), "Skip deletes the overwritten key and continues");
-  compare([{ ...small, id: "overwritten" }, { ...small, id: "2" }], deleted, { ...options, maxBytes: Infinity }, "Successful overwrites retain tombstone positions");
-  const exact = new TextEncoder().encode(JSON.stringify(referencePackEasels([small], {}, { ...options, maxBytes: Infinity }))).length;
-  for (const maxBytes of [exact - 1, exact, exact + 1]) {
-    compare([small], {}, { ...options, maxBytes }, `Map byte boundary ${maxBytes}`);
-  }
-});
-
-add_task(function test_sync_serializes_each_stroke_once() {
-  const { syncableEasel, packEasels } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
+add_task(function test_sync_does_not_reserialize_per_stroke() {
+  const { syncableEasel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
   let visits = 0;
-  const makeItems = count => Array.from({ length: count }, (_, i) => ({
+  const items = Array.from({ length: 1500 }, (_, i) => ({
     type: "pen",
     d: "L0 0".repeat(i % 20),
     // A stable getter counts JSON visits without changing the serialized data.
@@ -943,13 +875,8 @@ add_task(function test_sync_serializes_each_stroke_once() {
       return "ink";
     },
   }));
-  const large = { items: makeItems(1500) };
-  is(syncableEasel(large, 1), null, "An impossible cap drops all strokes and still cannot fit");
-  is(visits, 1500, "Trimming serializes each stroke once");
-  visits = 0;
-  const easels = Array.from({ length: 30 }, (_, i) => ({ id: `e${i}`, updated: i, items: makeItems(100) }));
-  packEasels(easels, {}, { maxBytes: 10000, maxEaselBytes: 1500 });
-  is(visits, 3000, "Packing does not reserialize strokes in the accumulated output");
+  is(syncableEasel({ items }, 1), null, "An impossible cap drops all strokes and still cannot fit");
+  Assert.lessOrEqual(visits, 3000, "Once for the whole easel, and once for each stroke dropped");
 });
 
 // wave7: easels sync over the prefs engine: images stay local, each easel

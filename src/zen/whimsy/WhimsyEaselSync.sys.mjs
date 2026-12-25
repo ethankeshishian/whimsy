@@ -50,10 +50,6 @@ const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
  * fit at all.
  */
 export function syncableEasel(easel, maxBytes = MAX_EASEL_BYTES) {
-  return sizedEasel(easel, maxBytes)?.packed ?? null;
-}
-
-function sizedEasel(easel, maxBytes) {
   let items = (easel.items ?? [])
     .filter(item => item.type != "image")
     .map(item => {
@@ -65,42 +61,26 @@ function sizedEasel(easel, maxBytes) {
     });
   // wave9: the easel's profile (a synced key, WhimsyProfiles.keyFor).
   const profileKey = typeof easel.profileKey == "string" && easel.profileKey ? easel.profileKey : "default";
-  const packed = { title: easel.title ?? "", profileKey, items: [], updated: easel.updated ?? 0 };
-  let size = bytes(packed) + Math.max(0, items.length - 1);
-  const drawings = new Map();
-  for (const item of items) {
-    // Array slots stringify undefined (including functions and symbols) as null.
-    const itemBytes = bytes([item]) - 2;
-    size += itemBytes;
-    if (item.type == "pen") {
-      const drawing = drawings.get(item) ?? { count: 0, size: 0 };
-      drawing.count++;
-      drawing.size += itemBytes;
-      drawings.set(item, drawing);
-    }
-  }
+  const pack = () => ({ title: easel.title ?? "", profileKey, items, updated: easel.updated ?? 0 });
+  let packed = pack();
+  let size = bytes(packed);
   if (size > maxBytes) {
     // Drawings carry the most data; drop the longest first.
     const pens = items.filter(i => i.type == "pen").sort((a, b) => (b.d?.length ?? 0) - (a.d?.length ?? 0));
     const dropped = new Set();
-    let count = items.length;
     for (const pen of pens) {
-      if (dropped.has(pen)) {
-        continue;
-      }
-      const drawing = drawings.get(pen);
-      // The old filter removed every occurrence of the same pen object.
-      size -= drawing.size + Math.max(0, count - 1) - Math.max(0, count - drawing.count - 1);
-      count -= drawing.count;
       dropped.add(pen);
+      // Its own text and its comma: measuring the whole easel again for each
+      // drawing takes seconds on a big one.
+      size -= bytes(pen) + 1;
       if (size <= maxBytes) {
         break;
       }
     }
-    items = items.filter(item => !dropped.has(item));
+    items = items.filter(i => !dropped.has(i));
+    packed = pack();
   }
-  packed.items = items;
-  return size <= maxBytes ? { packed, size } : null;
+  return bytes(packed) <= maxBytes ? packed : null;
 }
 
 /**
@@ -114,34 +94,15 @@ export function packEasels(easels, tombstones = {}, { maxBytes = MAX_BYTES, maxE
       out.easels[id] = [null, time];
     }
   }
-  const sizes = new Map(Object.entries(out.easels).map(([id, entry]) => [id, bytes(id) + 1 + bytes(entry)]));
-  let size = bytes(out);
   const sorted = [...easels].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   for (const easel of sorted) {
-    const result = sizedEasel(easel, maxEaselBytes);
-    if (!result) {
+    const packed = syncableEasel(easel, maxEaselBytes);
+    if (!packed) {
       continue;
     }
-    const { packed } = result;
-    const id = typeof easel.id == "symbol" ? easel.id : String(easel.id);
-    out.easels[id] = [packed, packed.updated];
-    // __proto__ assignments and symbol keys do not add JSON properties.
-    if (typeof id != "symbol" && Object.hasOwn(out.easels, id)) {
-      const entrySize = bytes(id) + 1 + result.size + 1 + bytes([packed.updated]);
-      if (sizes.has(id)) {
-        size -= sizes.get(id);
-      } else if (sizes.size) {
-        size++;
-      }
-      size += entrySize;
-      sizes.set(id, entrySize);
-    }
-    if (size > maxBytes) {
-      delete out.easels[id];
-      if (sizes.has(id)) {
-        size -= sizes.get(id) + (sizes.size > 1 ? 1 : 0);
-        sizes.delete(id);
-      }
+    out.easels[easel.id] = [packed, packed.updated];
+    if (bytes(out) > maxBytes) {
+      delete out.easels[easel.id];
     }
   }
   return out;
