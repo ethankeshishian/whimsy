@@ -75,6 +75,22 @@ class Planning(unittest.TestCase):
             self.assertEqual(plan.memory_chunks(3, available, pressure), expected)
         self.assertEqual(plan.memory_chunks(1, 8*gb, 1), 1)
         self.assertEqual(plan.memory_chunks(99, 8*gb, 1), 3)
+        # Mid-run, the running browsers already count against what's available.
+        for running, available, pressure, expected in [
+                (2, 3*gb, 1, 3), (2, gb, 1, 2), (1, None, 1, 1), (3, 8*gb, 1, 3),
+                (2, 8*gb, 2, 2), (2, 8*gb, 4, 1)]:
+            self.assertEqual(plan.memory_chunks(3, available, pressure, running), expected)
+
+    def test_no_browser_runs_too_many_files(self):
+        self.assertEqual(plan.groups(555, 3, 36), 16)
+        self.assertEqual(plan.groups(6, 3, 36), 3)
+        tests = plan.files(ROOT / 'src', 'zen/whimsy/tests')
+        result = subprocess.run(
+            ['python3', str(TOOLS / 'verify_plan.py'), '--engine', str(ROOT / 'src'), 'split'],
+            text=True, capture_output=True, check=True)
+        chunks = [line.split() for line in result.stdout.splitlines()]
+        self.assertEqual(sum(chunks, []), tests)
+        self.assertLessEqual(max(map(len, chunks)), 36)
 
     def test_list_both_entrypoints_matches_serial_inventory_without_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,13 +164,13 @@ with out.open('w') as log, out.with_suffix('.raw').open('w') as raw:
 
 
 class Orchestration(unittest.TestCase):
-    def scenario(self, scenario, chunks=3):
+    def scenario(self, scenario, chunks=3, files='abcdef', group=36):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             suite = root / 'engine/zen/whimsy/tests'
             suite.mkdir(parents=True)
             suite.joinpath('browser.toml').write_text('\n'.join(
-                f'["browser_{c}.js"]' for c in 'abcdef'))
+                f'["browser_{c}.js"]' for c in files))
             out = root / '.surfer/verify'
             out.mkdir(parents=True)
             (out / 'flaky.txt').touch()
@@ -168,10 +184,20 @@ CHUNKS={chunks}
 {functions}
 # Deterministic memory and scheduling; delegate every other Python call.
 python3() {{
-  case "$*" in *verify_plan.py*memory*) echo {chunks};; *) command python3 "$@";; esac
+  case "$*" in
+    *verify_plan.py*memory*) echo {chunks};;
+    *verify_plan.py*split*) command python3 "$@" --group-size {group};;
+    *) command python3 "$@";;
+  esac
 }}
 sleep() {{ command sleep 0.01; }}
-mochitest() {{ python3 {shlex.quote(str(fake))} "$@"; }}
+mochitest() {{
+  echo "start $(basename "$1")" >> order.txt
+  python3 {shlex.quote(str(fake))} "$@"; code=$?
+  command sleep 0.05
+  echo "end $(basename "$1")" >> order.txt
+  return $code
+}}
 . "$TOOLS/verify-parallel.inc.sh"
 run_parallel
 result=$?
@@ -181,7 +207,19 @@ exit "$result"
             result = subprocess.run(['sh', '-c', harness], cwd=tmp,
                                     env={**os.environ, 'SCENARIO': scenario}, text=True,
                                     capture_output=True, timeout=30)
+            self.order = (root / 'order.txt').read_text().split('\n')[:-1]
             return result, {p.name: p.read_text() for p in out.iterdir() if p.is_file()}
+
+    def test_groups_share_a_limited_number_of_browsers(self):
+        result, logs = self.scenario('ok', chunks=2, files='acdefghi', group=2)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sum(line.startswith('start') for line in self.order), 4)
+        alive = most = 0
+        for line in self.order:
+            alive += 1 if line.startswith('start') else -1
+            most = max(most, alive)
+        self.assertEqual(most, 2)
+        self.assertIn('whimsy: passed 8, failed 0', result.stdout)
 
     def test_failed_file_passed_on_retry_is_flaky(self):
         result, logs = self.scenario('flaky')
@@ -194,9 +232,9 @@ exit "$result"
         result, logs = self.scenario('timeout', chunks=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('browser_b.js', logs['flaky.txt'])
-        self.assertIn('whimsy-rest1.log', logs)
-        self.assertNotIn('browser_b.js', logs['whimsy-rest1.log'])
-        self.assertIn('browser_c.js', logs['whimsy-rest1.log'])
+        self.assertIn('whimsy-rest1-1.log', logs)
+        self.assertNotIn('browser_b.js', logs['whimsy-rest1-1.log'])
+        self.assertIn('browser_c.js', logs['whimsy-rest1-1.log'])
         starts = []
         for name, text in logs.items():
             if name.endswith('.raw') and '-retry-' not in name:

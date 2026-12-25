@@ -96,8 +96,10 @@ npm run verify:dev -- --mode quick
 
 Builds what changed since the last recorded build, runs `whimsy/verify.sh`,
 and writes or removes `.surfer/verify/red-dev`. Every full ship gate uses the
-same runner: up to three contiguous, timing-balanced Whimsy chunks, followed
-by isolated retries, the headed native suite, and Zen's suites. `gate` also
+same runner: contiguous, timing-balanced groups of about 36 Whimsy files, up to
+three at a time and each in a fresh browser (one that runs hundreds of files
+grows to 3 GB and spends up to 14 s cleaning up after each), followed by
+isolated retries, the headed native suite, and Zen's suites. `gate` also
 retries Zen failures, as before. Old logs are cleared first, so `failed.txt`
 and `flaky.txt` describe this run; startup failures and crashes stay red even
 when there are no identifiable failing files.
@@ -106,7 +108,7 @@ when there are no identifiable failing files.
 when available memory (free, inactive, and speculative pages) is below 4 GiB,
 or macOS reports elevated pressure; below 2 GiB, critical pressure, or an
 unavailable memory reading permits one browser. The queue's ongoing memory
-guard remains active. Chunk startup waits for Marionette readiness before
+guard remains active. Group startup waits for Marionette readiness before
 starting the next harness, and every harness uses its own test manifest and
 raw log. First-attempt logs in `.surfer/verify/parallel-last/` balance the
 next split. `sh whimsy/verify.sh --list` lists the full manifest inventory
