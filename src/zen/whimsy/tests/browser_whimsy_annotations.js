@@ -1079,3 +1079,303 @@ add_task(async function test_pen_eraser_undo_panel_and_reduced_motion() {
   });
 });
 
+
+// Compare the actor with a deliberately sequential renderer on a separate DOM.
+// Include text-node boundaries and Range endpoints: innerHTML alone hides splits.
+async function compareAnnotationRendering(browser, fixtures) {
+  await SpecialPowers.spawn(browser, [fixtures], async cases => {
+    const actor = content.windowGlobalChild.getActor("WhimsyAnnotations");
+    const doc = content.document;
+    const colors = ["yellow", "green", "blue", "pink"];
+    const skip = new Set([
+      "SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "SELECT",
+      "OPTION", "HEAD", "SVG", "MATH",
+    ]);
+    function collect(root) {
+      const nodes = [];
+      let text = "";
+      const walker = root.ownerDocument.createTreeWalker(root, 4);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.parentElement.classList.contains("whimsy-annotation-pin")) {
+          continue;
+        }
+        let parent = node.parentElement;
+        while (parent !== root && !skip.has(parent.tagName.toUpperCase())) {
+          parent = parent.parentElement;
+        }
+        if (parent !== root || !node.length) {
+          continue;
+        }
+        nodes.push({ node, start: text.length, end: text.length + node.length });
+        text += node.data;
+      }
+      return { nodes, text };
+    }
+    function find(text, hl) {
+      const quote = String(hl.text);
+      const prefix = String(hl.prefix || "");
+      const suffix = String(hl.suffix || "");
+      const offset = hl.startOffset;
+      if (Number.isFinite(offset) && offset >= 0 &&
+          text.slice(offset, offset + quote.length) === quote &&
+          text.slice(Math.max(0, offset - prefix.length), offset) === prefix &&
+          text.slice(offset + quote.length, offset + quote.length + suffix.length) === suffix) {
+        return { start: offset, end: offset + quote.length };
+      }
+      const candidates = [];
+      function candidate(start, length) {
+        const before = text.slice(Math.max(0, start - prefix.length), start);
+        const after = text.slice(start + length, start + length + suffix.length);
+        let score = 0;
+        for (let i = 1; i <= Math.min(prefix.length, before.length); i++) {
+          if (prefix.at(-i) !== before.at(-i)) {
+            break;
+          }
+          score += 3;
+        }
+        for (let i = 0; i < Math.min(suffix.length, after.length); i++) {
+          if (suffix[i] !== after[i]) {
+            break;
+          }
+          score += 3;
+        }
+        if (prefix && before === prefix) {
+          score += 25;
+        }
+        if (suffix && after === suffix) {
+          score += 25;
+        }
+        if (Number.isFinite(offset) && offset >= 0) {
+          score += Math.max(0, 20 - Math.floor(Math.abs(start - offset) / 64));
+        }
+        candidates.push({ start, end: start + length, score });
+      }
+      for (let start = text.indexOf(quote); start !== -1; start = text.indexOf(quote, start + 1)) {
+        candidate(start, quote.length);
+      }
+      if (!candidates.length && quote.trim()) {
+        const pattern = quote.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+        for (const match of text.matchAll(new RegExp(pattern, "g"))) {
+          candidate(match.index, match[0].length);
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates[0];
+    }
+    function clear(root) {
+      for (const pin of root.querySelectorAll("span.whimsy-annotation-pin")) {
+        pin.remove();
+      }
+      const parents = new Set();
+      for (const mark of root.querySelectorAll("mark.whimsy-annotation-mark")) {
+        const parent = mark.parentNode;
+        mark.replaceWith(...mark.childNodes);
+        parents.add(parent);
+      }
+      for (const parent of parents) {
+        parent.normalize();
+      }
+    }
+    function reference(ref, highlights) {
+      clear(ref.body);
+      const result = { anchoredIds: [], droppedIds: [] };
+      const ranges = new Map(colors.map(color => [`whimsy-hl-${color}`, []]));
+      for (const hl of highlights) {
+        if (!hl?.id || !hl?.text) {
+          continue;
+        }
+        const { nodes, text } = collect(ref.body);
+        const span = find(text, hl);
+        if (!span) {
+          result.droppedIds.push(hl.id);
+          continue;
+        }
+        const color = colors.includes(hl.color) ? hl.color : "yellow";
+        const note = hl.note && String(hl.note).trim();
+        const marks = [];
+        const segments = nodes.filter(entry => entry.end > span.start && entry.start < span.end);
+        for (const entry of segments.reverse()) {
+          let node = entry.node;
+          const start = Math.max(0, span.start - entry.start);
+          const end = Math.min(entry.end - entry.start, span.end - entry.start);
+          if (end <= start) {
+            continue;
+          }
+          if (end < node.length) {
+            node.splitText(end);
+          }
+          if (start > 0) {
+            node = node.splitText(start);
+          }
+          const mark = ref.createElement("mark");
+          mark.className = "whimsy-annotation-mark";
+          mark.setAttribute("data-whimsy-highlight-id", hl.id);
+          mark.setAttribute("data-color", color);
+          mark.setAttribute("data-has-note", note ? "true" : "false");
+          if (note) {
+            mark.setAttribute("title", note);
+          }
+          node.before(mark);
+          mark.append(node);
+          marks.unshift(mark);
+        }
+        if (note && marks.length) {
+          const pin = ref.createElement("span");
+          pin.className = "whimsy-annotation-pin";
+          pin.setAttribute("data-color", color);
+          pin.setAttribute("data-whimsy-highlight-id", hl.id);
+          pin.setAttribute("title", note);
+          marks.at(-1).after(pin);
+        }
+        result[marks.length ? "anchoredIds" : "droppedIds"].push(hl.id);
+        for (const mark of marks) {
+          const range = ref.createRange();
+          range.selectNodeContents(mark);
+          ranges.get(`whimsy-hl-${color}`).push(range);
+        }
+      }
+      return { result, ranges };
+    }
+    function snapshot(root, ranges) {
+      function tree(node) {
+        return node.nodeType === 3 ? node.data : [node.nodeName, ...Array.from(node.childNodes, tree)];
+      }
+      function path(node) {
+        const indices = [];
+        while (node !== root) {
+          indices.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+          node = node.parentNode;
+        }
+        return indices;
+      }
+      return {
+        html: root.innerHTML,
+        tree: tree(root),
+        ranges: colors.map(color => Array.from(ranges.get(`whimsy-hl-${color}`) || [], range => ({
+          start: path(range.startContainer),
+          startOffset: range.startOffset,
+          end: path(range.endContainer),
+          endOffset: range.endOffset,
+          text: range.toString(),
+        }))),
+      };
+    }
+    for (const fixture of cases) {
+      doc.body.innerHTML = fixture.html;
+      const ref = doc.implementation.createHTMLDocument("");
+      ref.body.innerHTML = fixture.html;
+      // Keep adjacent and empty text nodes that an HTML parser would merge away.
+      for (const root of [doc.body, ref.body]) {
+        const split = root.querySelector("[data-split]");
+        if (split) {
+          split.firstChild.splitText(3).splitText(0);
+        }
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const expected = reference(ref, fixture.highlights);
+        const actual = await actor.receiveMessage({
+          name: "WhimsyAnnotations:Render",
+          data: { highlights: fixture.highlights },
+        });
+        Assert.deepEqual(actual, expected.result, `${fixture.name}, pass ${pass}: anchored/dropped input order`);
+        Assert.deepEqual(
+          snapshot(doc.body, content.CSS.highlights),
+          snapshot(ref.body, expected.ranges),
+          `${fixture.name}, pass ${pass}: HTML, text splits and ordered live ranges`
+        );
+        is(doc.documentElement.getAttribute("data-whimsy-annotations-count"),
+          actual.anchoredIds.length ? String(actual.anchoredIds.length) : null,
+          `${fixture.name}: annotation count`);
+      }
+    }
+  });
+}
+
+add_task(async function test_disjoint_highlights_match_sequential_rendering() {
+  await WhimsyAnnotations.resetForTests();
+  await BrowserTestUtils.withNewTab(TEST_URL, async browser => {
+    const paragraphs = Array.from({ length: 2048 }, (_, i) => `<p>paragraph ${i}: unique-${i} end.</p>`);
+    const highlights = Array.from({ length: 128 }, (_, i) => {
+      const n = ((i * 73) % 128) * 16;
+      return {
+        id: `large-${n}`, text: `unique-${n} end`,
+        color: ANNOTATION_COLORS[i % ANNOTATION_COLORS.length],
+        note: i % 7 ? "" : "  note & title  ",
+        startOffset: 999999,
+      };
+    });
+    await compareAnnotationRendering(browser, [
+      { name: "many shuffled disjoint spans", html: paragraphs.join(""), highlights },
+      {
+        name: "touching spans, split nodes, cross-element span and skipped text",
+        html: '<p data-split>abcdefghij</p><p>cross <b>several</b><i> elements</i> done</p>' +
+          '<p>repeat first / repeat second</p><script>hidden script</script>' +
+          '<textarea>hidden input</textarea><svg><text>hidden svg</text></svg>' +
+          '<p>white\n \tspace 😀 tail</p>',
+        highlights: [
+          { id: "right", text: "ghij", note: "right pin" },
+          { id: "middle", text: "def", note: "middle pin", color: "blue" },
+          { id: "left", text: "abc", color: "invalid" },
+          { id: "cross", text: "cross several elements", note: "cross pin" },
+          { id: "second", text: "repeat", suffix: " second", startOffset: 0 },
+          { id: "first", text: "repeat", suffix: " first", startOffset: 9999 },
+          { id: "whitespace", text: "white space 😀", note: "   " },
+          { id: "missing", text: "not present" },
+          { id: "skipped", text: "hidden script" },
+          { id: "skipped-input", text: "hidden input" },
+          { id: "skipped-svg", text: "hidden svg" },
+          null, {}, { id: "empty", text: "" }, { text: "abc" },
+        ],
+      },
+      {
+        name: "block boundaries have no synthetic separators",
+        html: "<p>block</p><p>boundary</p><p>later</p>",
+        highlights: [
+          { id: "later", text: "later" },
+          { id: "blocks", text: "blockboundary", note: "pin" },
+        ],
+      },
+      {
+        name: "two separated spans in one text node",
+        html: "<p>one gap two tail</p>",
+        highlights: [{ id: "one", text: "one" }, { id: "two", text: "two", note: "pin" }],
+      },
+    ]);
+  });
+});
+
+add_task(async function test_overlapping_highlights_keep_sequential_nesting() {
+  await WhimsyAnnotations.resetForTests();
+  await BrowserTestUtils.withNewTab(TEST_URL, async browser => {
+    await compareAnnotationRendering(browser, [
+      {
+        name: "overlap, nesting and identical quotes with pins",
+        html: "<p>alpha <b>beta gamma</b> delta omega</p>",
+        highlights: [
+          { id: "outer", text: "alpha beta gamma delta", note: "outer", color: "blue" },
+          { id: "nested", text: "beta gamma", note: "nested", color: "green" },
+          { id: "overlap", text: "gamma delta omega", color: "pink" },
+          { id: "duplicate", text: "beta gamma", note: "duplicate" },
+          { id: "lost", text: "missing" },
+        ],
+      },
+      {
+        name: "duplicate candidates with tied scores",
+        html: "<p>repeat / repeat</p>",
+        highlights: [
+          { id: "first", text: "repeat" },
+          { id: "duplicate", text: "repeat", note: "same occurrence" },
+        ],
+      },
+      {
+        name: "fractional stored offsets",
+        html: "<p>abcdefghij</p>",
+        highlights: [
+          { id: "fraction", text: "bcd", startOffset: 1.5 },
+          { id: "after", text: "efg", startOffset: 4.5 },
+        ],
+      },
+    ]);
+  });
+});
