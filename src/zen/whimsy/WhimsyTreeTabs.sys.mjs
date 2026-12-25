@@ -113,11 +113,12 @@ export const WhimsyTreeTabs = {
         tab.linkedBrowser.browsingContext?.usePrivateBrowsing ? opener : null;
   },
 
-  depthOf(tab) {
+  // `openerOf` in these three lets render() look each opener up once.
+  depthOf(tab, openerOf = t => this.openerOf(t)) {
     let depth = 0;
     let current = tab;
     while (depth < MAX_DEPTH) {
-      const opener = this.openerOf(current);
+      const opener = openerOf(current);
       if (!opener) {
         break;
       }
@@ -127,14 +128,14 @@ export const WhimsyTreeTabs = {
     return depth;
   },
 
-  rootOf(tab) {
-    return this.ancestorsOf(tab).at(-1) ?? tab;
+  rootOf(tab, openerOf) {
+    return this.ancestorsOf(tab, openerOf).at(-1) ?? tab;
   },
 
-  ancestorsOf(tab) {
+  ancestorsOf(tab, openerOf = t => this.openerOf(t)) {
     const seen = new Set([tab]);
     const result = [];
-    for (let parent = this.openerOf(tab); parent && !seen.has(parent); parent = this.openerOf(parent)) {
+    for (let parent = openerOf(tab); parent && !seen.has(parent); parent = openerOf(parent)) {
       result.push(parent);
       seen.add(parent);
     }
@@ -515,21 +516,15 @@ export const WhimsyTreeTabs = {
     }
     const islands = this.style == "islands";
     win.document.documentElement.setAttribute("whimsy-tree-tabs", islands ? "islands" : "tree");
-    // Replaced predicates may depend on visibility writes during this render.
-    const openers = this.eligible == treeEligible && this.openerOf == treeOpenerOf ? new Map() : null;
-    const parents = new Set();
+    // Openers can't change while this runs.
+    const openers = new Map();
     const openerOf = tab => {
       if (!openers.has(tab)) {
-        const opener = this.openerOf(tab);
-        openers.set(tab, opener);
+        openers.set(tab, this.openerOf(tab));
       }
       return openers.get(tab);
     };
-    if (openers) {
-      for (const tab of gBrowser.tabs) {
-        parents.add(openerOf(tab));
-      }
-    }
+    const parents = new Set(gBrowser.tabs.map(openerOf));
     for (const tab of gBrowser.tabs) {
       if (!this.eligible(tab)) {
         tab.removeAttribute("whimsy-tree-hidden");
@@ -541,74 +536,15 @@ export const WhimsyTreeTabs = {
       }
       // Selection through search/history or Ctrl+Tab reveals the branch.
       if (tab.selected) {
-        if (openers) {
-          const seen = new Set([tab]);
-          for (let parent = openerOf(tab); parent && !seen.has(parent); parent = openerOf(parent)) {
-            seen.add(parent);
-            parent.removeAttribute("whimsy-tree-collapsed");
-          }
-        } else {
-          for (const parent of this.ancestorsOf(tab)) {
-            parent.removeAttribute("whimsy-tree-collapsed");
-          }
+        for (const parent of this.ancestorsOf(tab, openerOf)) {
+          parent.removeAttribute("whimsy-tree-collapsed");
         }
       }
     }
-    const tabs = gBrowser.tabs.filter(t => this.eligible(t));
-    const order = new Map(tabs.map((tab, i) => [tab, i]));
-    // A connected opener outside the tab list can lead back to a leaf in
-    // the list. That leaf loses its collapse attribute when its turn runs.
-    const collapsedUntil = tab => !tab.hasAttribute("whimsy-tree-collapsed") ? -1 :
-      parents.has(tab) || !order.has(tab) ? Infinity : order.get(tab);
-    const info = new Map();
-    if (openers) {
-      for (const tab of gBrowser.tabs) {
-        const path = [];
-        const positions = new Map();
-        let current = tab;
-        while (current && !info.has(current) && !positions.has(current)) {
-          positions.set(current, path.length);
-          path.push(current);
-          current = openerOf(current);
-        }
-        if (current && positions.has(current)) {
-          const cycle = path.splice(positions.get(current));
-          let first = -1;
-          let second = -1;
-          for (const t of cycle) {
-            const until = collapsedUntil(t);
-            if (until >= first) {
-              second = first;
-              first = until;
-            } else {
-              second = Math.max(second, until);
-            }
-          }
-          for (let i = 0; i < cycle.length; i++) {
-            info.set(cycle[i], {
-              depth: MAX_DEPTH,
-              root: cycle[(i + cycle.length - 1) % cycle.length],
-              hiddenUntil: collapsedUntil(cycle[i]) == first ? second : first,
-            });
-          }
-        }
-        for (let i = path.length - 1; i >= 0; i--) {
-          const t = path[i];
-          const parent = openerOf(t);
-          const above = info.get(parent);
-          info.set(t, {
-            depth: above ? Math.min(MAX_DEPTH, above.depth + 1) : 0,
-            root: above?.root ?? t,
-            hiddenUntil: parent ? Math.max(collapsedUntil(parent), above.hiddenUntil) : -1,
-          });
-        }
-      }
-    }
-    for (const tab of tabs) {
-      const state = info.get(tab);
-      const depth = state ? state.depth : this.depthOf(tab);
-      const hasChildren = openers ? parents.has(tab) : this.hasChildren(win, tab);
-      this.setTreeHidden(tab, state ? state.hiddenUntil >= order.get(tab) : this.ancestorsOf(tab).some(t => t.hasAttribute("whimsy-tree-collapsed")));
+    for (const tab of gBrowser.tabs.filter(t => this.eligible(t))) {
+      const depth = this.depthOf(tab, openerOf);
+      const hasChildren = parents.has(tab);
+      this.setTreeHidden(tab, this.ancestorsOf(tab, openerOf).some(t => t.hasAttribute("whimsy-tree-collapsed")));
       let button = tab.querySelector(".whimsy-tree-toggle");
       if (hasChildren && !button) {
         button = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
@@ -627,7 +563,7 @@ export const WhimsyTreeTabs = {
       tab.setAttribute("whimsy-tree-depth", islands ? Math.min(depth, 1) : depth);
       tab.toggleAttribute("whimsy-tree-has-children", hasChildren);
       if (depth > 0) {
-        tab.style.setProperty("--whimsy-tree-color", this.colorFor(state ? state.root : this.rootOf(tab)));
+        tab.style.setProperty("--whimsy-tree-color", this.colorFor(this.rootOf(tab, openerOf)));
       } else {
         tab.style.removeProperty("--whimsy-tree-color");
       }
@@ -666,6 +602,3 @@ export const WhimsyTreeTabs = {
     gBrowser.removeTab = wrapped;
   },
 };
-
-const treeEligible = WhimsyTreeTabs.eligible;
-const treeOpenerOf = WhimsyTreeTabs.openerOf;

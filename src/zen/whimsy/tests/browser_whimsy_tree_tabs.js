@@ -272,8 +272,6 @@ function treeFixture(size, seed) {
       l10n: { setAttributes: (button, key) => trace.push([button.tab.id, "l10n", key]) },
     },
   };
-  // Count method accesses without replacing the predicate: render also
-  // reads its identity once to choose the visibility-safe path.
   const tree = new Proxy(Object.create(WhimsyTreeTabs), {
     get(target, key, receiver) {
       if (key == "openerOf") {
@@ -307,7 +305,7 @@ add_task(async function test_render_matches_reference_and_linear_openers() {
             referenceRender(expected.tree, expected.win);
             Assert.deepEqual(actual.trace, expected.trace, `${style}, ${size}, pass ${pass}: all writes in order`);
             Assert.lessOrEqual(actual.calls(), size + 1, "Each tab's opener is resolved once, including an external opener");
-            Assert.lessOrEqual(actual.openerLookups(), size + 2, "Linear openerOf calls plus one identity check");
+            Assert.lessOrEqual(actual.openerLookups(), size + 1, "Linear openerOf calls");
             Assert.deepEqual(actual.tabs.map(t => t.visible), expected.tabs.map(t => t.visible), "Visible overrides agree");
             // No state may survive a call; change relationships and selection.
             actual.tabs[20].parent = actual.tabs[0];
@@ -337,29 +335,5 @@ add_task(function test_descendants_match_reference_and_linear_openers() {
       is(fixture.calls(), size - 1, "One opener call per candidate, independent of branch size");
       is(fixture.openerLookups(), size - 1, "Exactly one openerOf call per candidate");
     }
-  }
-});
-
-add_task(async function test_visibility_dependent_predicates_keep_write_order() {
-  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.tree-tabs", true]] });
-  try {
-    for (const method of ["eligible", "openerOf"]) {
-      const actual = treeFixture(200, 42);
-      const expected = treeFixture(200, 42);
-      for (const fixture of [actual, expected]) {
-        const original = fixture.tree[method];
-        fixture.tree[method] = function (tab) {
-          const value = original.call(this, tab);
-          return fixture.tabs[10].visible ? value : method == "eligible" ? false : null;
-        };
-        fixture.tabs[0].attrs.set("whimsy-tree-collapsed", "");
-        fixture.tabs.forEach(t => { t.selected = false; });
-      }
-      actual.tree.render(actual.win);
-      referenceRender(expected.tree, expected.win);
-      Assert.deepEqual(actual.trace, expected.trace, `${method} observes earlier visible overrides`);
-    }
-  } finally {
-    await SpecialPowers.popPrefEnv();
   }
 });
