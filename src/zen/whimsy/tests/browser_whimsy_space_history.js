@@ -380,6 +380,54 @@ add_task(async function deletion_prunes_only_deleted_visits() {
   ok(!file.data.visits[kept.id], "Forget URL also removes metadata");
 });
 
+// cost-prune: Places delivers a multi-URL removal as one notification batch.
+// The listener must prune once for that whole batch, not once per removed
+// page, and a batch that is only page-visited events must not prune at all.
+add_task(async function batch_removal_prunes_once() {
+  const removed = [
+    await historyVisit("hist-batch-a", "Batch A", 1200, "batch-a"),
+    await historyVisit("hist-batch-b", "Batch B", 1300, "batch-b"),
+    await historyVisit("hist-batch-c", "Batch C", 1400, "batch-c"),
+  ];
+  const kept = await historyVisit("hist-batch-keep", "Batch Keep", 1500, "batch-keep");
+  const file = await SpaceHistory.file();
+  for (const visit of removed) {
+    ok(file.data.visits[visit.id], "Fixture visit is recorded before removal");
+  }
+  ok(file.data.visits[kept.id], "The surviving fixture visit is recorded");
+
+  const realPrune = SpaceHistory.prune;
+  let pruneCalls = 0;
+  SpaceHistory.prune = function (...args) {
+    pruneCalls++;
+    return realPrune.apply(this, args);
+  };
+  try {
+    // One call removing several pages: Places fires its listener once with
+    // all of their page-removed events in a single `events` batch.
+    await HistoryPlaces.history.remove(removed.map(visit => visit.url));
+    // Wait on the listener's own queued prune rather than enqueueing one
+    // ourselves, so this measures what the listener actually schedules.
+    await SpaceHistory.enqueue(() => {});
+    is(pruneCalls, 1, "A single removal batch of several pages prunes exactly once");
+    for (const visit of removed) {
+      ok(!file.data.visits[visit.id], "Each removed page's metadata is gone");
+    }
+    ok(file.data.visits[kept.id], "A page outside the batch keeps its metadata");
+
+    // A batch with only page-visited events (no removal/clear/purge) must
+    // not prune at all.
+    pruneCalls = 0;
+    await historyVisit(null, null, 1600, "batch-visit-only");
+    await SpaceHistory.enqueue(() => {});
+    is(pruneCalls, 0, "A batch of only page-visited events never prunes");
+  } finally {
+    SpaceHistory.prune = realPrune;
+    await HistoryPlaces.history.remove(kept.url);
+    await SpaceHistory.enqueue(() => SpaceHistory.prune());
+  }
+});
+
 add_task(async function test_deleted_spaces_grouped() {
   const activeSpaces = gZenWorkspaces.getWorkspaces().map(s => s.uuid);
   await historyVisit("hist-del-a", "Old Alpha", 1000, "del-a");
