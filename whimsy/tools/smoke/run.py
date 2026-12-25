@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -27,6 +28,84 @@ else:
     from pixels import lit, read_png, crop, background_box, corner_masks, nonblank
 
 HERE = Path(__file__).resolve().parent
+RESULTS = HERE/'results'
+# Matches exactly the folders main() creates: results/<version>/<run-id>,
+# where <run-id> is a UTC timestamp plus an 8-hex uuid suffix (see `output`
+# below). Anything that doesn't match this shape -- a stray file, someone's
+# own notes, a symlink -- is never touched by the prune.
+RUN_ID_RE = re.compile(r'^\d{8}T\d{6}Z-[0-9a-f]{8}$')
+KEEP_RUNS_PER_VERSION = 3
+KEEP_VERSIONS = 3
+
+
+def prune_old_results(keep_runs=KEEP_RUNS_PER_VERSION, keep_versions=KEEP_VERSIONS, keep=()):
+    """Delete all but the newest `keep_runs` run folders in each of the
+    newest `keep_versions` version folders directly under RESULTS, plus
+    whatever's in `keep` (the run just written and anything report.json
+    still points at). Every run writes ~25 MB of screenshots and nothing
+    else prunes them, which emptied disk on a build Mac before. Best
+    effort, like publish.py's prune_local_dev_copies: a run must never fail
+    because housekeeping did. Only ever removes a run-id folder (matched by
+    RUN_ID_RE) directly inside a version folder directly inside RESULTS;
+    never follows a symlink at either level."""
+    keep_paths = {Path(p).resolve() for p in keep}
+    try:
+        version_names = os.listdir(RESULTS)
+    except OSError:
+        return
+    versions = []
+    for name in version_names:
+        path = RESULTS/name
+        if path.is_symlink() or not path.is_dir():
+            continue  # not a version folder this script owns (e.g. <version>.json, a symlink)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        versions.append((mtime, name, path))
+    versions.sort(reverse=True)  # newest first
+    for _, _, version_path in versions[keep_versions:]:
+        _prune_version_folder(version_path, keep=0, keep_paths=keep_paths)
+        try:
+            next(version_path.iterdir())
+        except StopIteration:
+            try:
+                version_path.rmdir()  # nothing left (not rmtree: only removes it if truly empty)
+            except OSError as error:
+                print(f'smoke: WARNING: could not remove emptied version folder {version_path} ({error})',
+                      file=sys.stderr, flush=True)
+        except OSError:
+            pass  # listing failed; leave it, harmless
+    for _, _, version_path in versions[:keep_versions]:
+        _prune_version_folder(version_path, keep=keep_runs, keep_paths=keep_paths)
+
+
+def _prune_version_folder(version_path, keep, keep_paths):
+    try:
+        names = os.listdir(version_path)
+    except OSError:
+        return
+    runs = []
+    for name in names:
+        if not RUN_ID_RE.match(name):
+            continue
+        path = version_path/name
+        if path.is_symlink() or not path.is_dir():
+            continue
+        runs.append((name, path))
+    runs.sort(key=lambda item: item[0], reverse=True)  # the run-id sorts chronologically
+    for name, path in runs[keep:]:
+        if path.resolve() in keep_paths:
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as error:
+            print(f'smoke: WARNING: could not prune old results {path} ({error})', file=sys.stderr, flush=True)
+    # A version folder that still has something in it (a non-matching
+    # folder/file, something kept, or a removal that failed) is left in
+    # place; only an empty one is cleaned up by the caller.
+
+
 ENGINES = ('firefox', 'webkit', 'chromium')
 SCENARIOS = ('meet', 'pixels', 'pip', 'gum', 'resolution', 'jitsi', 'youtube', 'wikipedia', 'github')
 # Floating calls (WhimsyCallPip) exist only in Firefox tabs.
@@ -738,7 +817,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError) as error:
         version, version_error = 'unknown', f'Invalid signed-app version metadata: {error}'
     version = re.sub(r'[^a-zA-Z0-9._+-]', '_', version)
-    output = HERE/'results'/version
+    output = RESULTS/version
     # Keep each run's evidence; latest JSON points at this unique directory.
     output = output/(datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8])
     output.mkdir(parents=True)
@@ -813,12 +892,18 @@ def main(argv=None):
             server.server_close()
         report['finished'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         report['passed'] = gate_passed(report, engines, scenarios)
-        path = HERE/'results'/f'{version}.json'
+        path = RESULTS/f'{version}.json'
         temporary = path.with_suffix('.json.tmp')
         temporary.write_text(json.dumps(report, indent=2)+'\n')
         temporary.replace(path)
         (output/'report.json').write_text(json.dumps(report, indent=2)+'\n')
         print(f"smoke: {'PASS' if report['passed'] else 'FAIL'}; report: {path}", flush=True)
+        # Keep this run and whatever the report we just wrote points at
+        # (normally the same folder); best effort, never fails the run.
+        try:
+            prune_old_results(keep={output, Path(report.get('output', output))})
+        except Exception as error:
+            print(f'smoke: WARNING: results prune failed ({error})', file=sys.stderr, flush=True)
     return 0 if report['passed'] else 1
 
 
