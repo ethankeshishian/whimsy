@@ -110,6 +110,77 @@ add_task(async function all_my_tabs_widens_and_notes_left_out() {
   await closeAll(tab, priv, other);
 });
 
+// cost-alltabs: once "all my tabs" is sticky, pure display refreshes (the
+// chip bar's render(), and markReadTabs() on TabSelect/TabOpen/TabClose)
+// must list the tabs and their counts without re-extracting page text.
+// Only sending a message should read fresh text, once per eligible tab.
+add_task(async function all_my_tabs_display_paths_skip_extraction() {
+  const second = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER);
+  const third = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER + "&third");
+  const tab = await openOn();
+
+  const original = WhimsyAIContext.extract;
+  let extractCalls = 0;
+  WhimsyAIContext.extract = function (...args) {
+    extractCalls++;
+    return original.apply(this, args);
+  };
+  const reset = () => (extractCalls = 0);
+
+  try {
+    // Sending the widening message reads every eligible tab's text once:
+    // the base tab (`tab`) plus the two "all my tabs" matches (second, third).
+    reset();
+    type("Summarize all my tabs");
+    await answered();
+    await TestUtils.waitForCondition(() => part(".whimsy-chat-chip[data-kind='tabs']"), "The widened chip shows");
+    const afterSend = extractCalls;
+    is(afterSend, 3, "Sending reads fresh text for the base tab and both widened tabs");
+
+    // Pure display refreshes now: switching tabs re-renders the chip bar
+    // and remarks read tabs (TabSelect), with "all my tabs" still sticky.
+    reset();
+    gBrowser.selectedTab = second;
+    await TestUtils.waitForCondition(() => chat().ready, "Chat settled after the tab switch");
+    await TestUtils.waitForCondition(() => el().getAnimations({ subtree: true }).every(a => a.playState != "running"), "Chip-bar animations settled");
+    is(extractCalls, 0, "Switching tabs triggers zero extract() calls");
+    ok(part(".whimsy-chat-chip[data-kind='tabs']"), "The widened chip is still shown");
+    await TestUtils.waitForCondition(() => tab.hasAttribute("whimsy-chat-reads"), "markReadTabs still marks the other tabs");
+
+    reset();
+    gBrowser.selectedTab = third;
+    await TestUtils.waitForCondition(() => chat().ready, "Chat settled after switching again");
+    await TestUtils.waitForCondition(() => el().getAnimations({ subtree: true }).every(a => a.playState != "running"), "Chip-bar animations settled");
+    is(extractCalls, 0, "Switching tabs again still triggers zero extract() calls");
+
+    // TabOpen/TabClose also re-render through markReadTabs with no prompt.
+    reset();
+    const fourth = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    await TestUtils.waitForTick();
+    is(extractCalls, 0, "Opening a tab triggers zero extract() calls");
+    reset();
+    BrowserTestUtils.removeTab(fourth);
+    await TestUtils.waitForTick();
+    is(extractCalls, 0, "Closing a tab triggers zero extract() calls");
+
+    // Re-rendering chips directly (no tab change) is also zero.
+    reset();
+    gBrowser.selectedTab = tab;
+    await WhimsyChatContextUI.render(chat());
+    is(extractCalls, 0, "render() alone triggers zero extract() calls");
+
+    // Sending again still reads fresh text once per eligible tab: the win
+    // must never go stale by skipping extraction when a message is sent.
+    reset();
+    type("Anything new?");
+    await answered();
+    is(extractCalls, 3, "Sending again still reads fresh text for all three tabs");
+  } finally {
+    WhimsyAIContext.extract = original;
+  }
+  await closeAll(tab, second, third);
+});
+
 add_task(async function remove_chip_note_line_undo() {
   const tab = await openOn();
   EventUtils.synthesizeMouseAtCenter(part(".whimsy-chat-chip[data-kind='tab'] .whimsy-chat-chip-x"), {});
