@@ -18,6 +18,7 @@ merge:
   python3 whimsy/overlay.py apply   # after an upstream sync
   python3 whimsy/overlay.py check   # exit 1 if anything is missing
 """
+import hashlib
 import json
 import os
 import re
@@ -3439,40 +3440,70 @@ def upstream_files(under):
     return out
 
 
+# Searching Zen's files for every detector takes about 25 s of CPU, and the
+# answer only changes with Zen's files or a detector. So it is remembered per
+# folder contents and pattern, in the main checkout (worktrees share it). A
+# missing or damaged file only means searching again.
+DETECT_CACHE = os.path.join(os.environ.get("WHIMSY_MAIN") or ROOT, ".surfer", "detect-cache.json")
+
+
+def load_detect_cache():
+    try:
+        with open(DETECT_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+        return cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_detect_cache(cache):
+    tmp = f"{DETECT_CACHE}.{os.getpid()}"
+    try:
+        os.makedirs(os.path.dirname(DETECT_CACHE), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        os.replace(tmp, DETECT_CACHE)
+    except OSError:
+        pass
+
+
 def detect_superseded():
-    # Read each upstream file once: hundreds of detectors search the same few
-    # folders. These live only for this call, which runs before anything here
-    # writes to a Zen file.
-    listed, texts = {}, {}
+    folders = {}  # folder: ([(file, text)], hash of both)
 
-    def files(under):
-        if under not in listed:
-            listed[under] = [rel for rel in upstream_files(under) if rel.endswith(
-                (".mjs", ".js", ".ftl", ".yaml", ".xhtml", ".css", ".patch", ".mm", ".idl"))]
-        return listed[under]
-
-    def upstream_text(rel):
-        if rel not in texts:
-            try:
+    def folder(under):
+        if under not in folders:
+            files, digest = [], hashlib.sha256()
+            for rel in upstream_files(under):
+                if not rel.endswith((".mjs", ".js", ".ftl", ".yaml", ".xhtml", ".css", ".patch", ".mm", ".idl")):
+                    continue
+                try:
+                    text = read(rel)
+                except (UnicodeDecodeError, OSError):
+                    continue
                 # Lines Whimsy itself put into Zen files don't count.
-                texts[rel] = "\n".join(l for l in read(rel).splitlines() if "Whimsy" not in l)
-            except (UnicodeDecodeError, OSError):
-                texts[rel] = None
-        return texts[rel]
+                text = "\n".join(l for l in text.splitlines() if "Whimsy" not in l)
+                files.append((rel, text))
+                digest.update(f"{rel}\0{len(text)}\0{text}".encode("utf-8", "surrogatepass"))
+            folders[under] = files, digest.hexdigest()
+        return folders[under]
 
+    old, used = load_detect_cache(), {}
     superseded = []
     for feature in FEATURES:
         for under, pattern in feature["detect"]:
-            rx = re.compile(pattern)
-            hit = None
-            for rel in files(under):
-                text = upstream_text(rel)
-                if text is not None and rx.search(text):
-                    hit = rel
-                    break
+            files, digest = folder(under)
+            key = f"{digest} {pattern}"
+            if key in old:
+                hit = old[key]
+            else:
+                rx = re.compile(pattern)
+                hit = next((rel for rel, text in files if rx.search(text)), None)
+            used[key] = hit
             if hit:
                 superseded.append({"id": feature["id"], "title": feature["title"], "found_in": hit})
                 break
+    if used != old:
+        save_detect_cache(used)
     return superseded
 
 
