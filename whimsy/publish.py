@@ -20,7 +20,10 @@ downgrade, whatever update.xml claims (security-full-3 M3).
 
 1. `mach package`: a standalone app (omni.ja, update metadata).
 2. Ad-hoc code signing (free: new users approve it once in System Settings), then the signed-app smoke gate.
-3. Whimsy-<version>.dmg with an Applications shortcut, for first installs.
+3. Release only: Whimsy-<version>.dmg with an Applications shortcut, for
+   first installs. Dev is never a first-install path (it's opt-in from an
+   existing install, in Settings), so a Dev publish skips the ~148 MB .dmg
+   build and upload; existing installs update from the .mar alone.
 4. A full .mar update signed with Whimsy's key. Installed Whimsys only accept
    .mar files signed by it (whimsy/engine_overrides.py puts the public
    certificate in the updater). The private key lives in 1Password
@@ -31,8 +34,9 @@ downgrade, whatever update.xml claims (security-full-3 M3).
 Each release is Zen's version plus a Whimsy revision, like 1.24b-w3
 (whimsy/version.py); whimsy/version.json records it and the history.
 
-5. A GitHub Release with both, and update.xml on GitHub Pages, which every
-   Whimsy polls (Zen's update host is pointed there by whimsy/overlay.py).
+5. A GitHub Release (with the .dmg on Release, the .mar always), and
+   update.xml on GitHub Pages, which every Whimsy polls (Zen's update host is
+   pointed there by whimsy/overlay.py).
    Whimsy downloads updates in the background and installs them on restart.
 """
 import base64
@@ -341,7 +345,7 @@ def publish_pages_file(path, content, message):
     gh(*args)
 
 
-def notes(release):
+def notes(release, channel):
     # GitHub refuses a release body over 125000 characters; a long stretch of
     # commits since the last release can pass that.
     changes, size, shown = "", 0, 0
@@ -353,12 +357,23 @@ def notes(release):
     if shown < len(release["notes"]):
         changes += f"- …and {len(release['notes']) - shown} more changes (see the commit history)\n"
     changes = changes or "- Rebuilt on the same Zen\n"
+    if channel == "dev":
+        install_note = ("**First install?** Dev is an update channel for an existing Whimsy, not a "
+                         "first-install path: it has no .dmg here. Install the latest Release first "
+                         "(see the repo's Releases page), then switch to Dev in Settings → About Whimsy "
+                         "→ Channel.")
+    else:
+        install_note = ("**First install (Apple silicon Mac):** download the .dmg, drag Whimsy to "
+                         "Applications, open it. macOS will say it can't verify the developer: open "
+                         "System Settings → Privacy & Security, and click **Open Anyway** next to Whimsy. "
+                         "That's needed once; after that Whimsy updates itself in the background and "
+                         "installs updates when you restart it.")
     return f"""Whimsy {release['version']}: built on Zen {release['zen']} ({release['zen_label']}), Firefox {release['firefox']}, Whimsy commit {release['commit']}.
 
 **Changes**
 {changes}
 
-**First install (Apple silicon Mac):** download the .dmg, drag Whimsy to Applications, open it. macOS will say it can't verify the developer: open System Settings → Privacy & Security, and click **Open Anyway** next to Whimsy. That's needed once; after that Whimsy updates itself in the background and installs updates when you restart it.
+{install_note}
 """
 
 
@@ -518,13 +533,19 @@ def main():
         print("publish: smoke skipped for dry-run diagnostics", flush=True)
     else:
         smoke_app(signed_app)
-    dmg = os.path.join(out, f"Whimsy-{release['version']}-macos-arm64.dmg")
-    make_dmg(signed_app, dmg, release["version"])
+    # Only Release is a first-install path: Dev is opt-in from an existing
+    # install (Settings -> About Whimsy -> Channel), which updates from the
+    # .mar alone, so a Dev publish skips building and uploading the ~148 MB
+    # .dmg entirely.
+    dmg = None
+    if channel == "release":
+        dmg = os.path.join(out, f"Whimsy-{release['version']}-macos-arm64.dmg")
+        make_dmg(signed_app, dmg, release["version"])
     mar = os.path.join(out, "whimsy-macos-arm64.mar")
     make_mar(obj, signed_app, mar, channel)
     xml = update_xml(info, release, tag, mar)
     open(os.path.join(out, "update.xml"), "w").write(xml)
-    print(f"Built {tag}: {dmg}, {mar}")
+    print(f"Built {tag}: {mar}" if dmg is None else f"Built {tag}: {dmg}, {mar}")
     if dry:
         return
     if channel == "dev":
@@ -532,8 +553,8 @@ def main():
         # Tag the commit this build was described from, not today's HEAD: the
         # publish runs in the background and dev can move meanwhile.
         commit = run(["git", "rev-parse", release["commit"].rstrip("+")], capture=True).strip()
-        gh("release", "create", tag, dmg, mar, "--repo", repo, "--target", commit, "--prerelease",
-           "--title", f"Whimsy {release['version']} (dev)", "--notes", notes(release), capture=False)
+        gh("release", "create", tag, mar, "--repo", repo, "--target", commit, "--prerelease",
+           "--title", f"Whimsy {release['version']} (dev)", "--notes", notes(release, channel), capture=False)
         publish_pages_file(f"updates/browser/{CONFIG['build_target']}/dev/update.xml", xml, f"Whimsy {tag}")
         prune_dev_releases(repo)
         prune_local_dev_copies()
@@ -550,7 +571,7 @@ def main():
         raise SystemExit("publish: couldn't push main (has GitHub's main diverged?)")
     gh("release", "create", tag, dmg, mar, "--repo", repo, "--target", "main",
        "--title", f"Whimsy {release['version']} ({datetime.date.today():%b %d})",
-       "--notes", notes(release), capture=False)
+       "--notes", notes(release, "release"), capture=False)
     channel_path = f"updates/browser/{CONFIG['build_target']}/release/update.xml"
     publish_pages_file(channel_path, xml, f"Whimsy {tag}")
     print(f"Published {tag}: https://github.com/{repo}/releases/tag/{tag}")
