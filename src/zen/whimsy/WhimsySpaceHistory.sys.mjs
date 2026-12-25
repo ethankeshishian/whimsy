@@ -394,7 +394,9 @@ export const WhimsySpaceHistory = {
           json_extract(value, '$.guid') AS guid, json_extract(value, '$.spaceId') AS spaceId,
           json_extract(value, '$.spaceName') AS spaceName, json_extract(value, '$.profile') AS profile
         FROM json_each(:metadata)),
-      places AS MATERIALIZED (SELECT key AS guid, value AS profiles FROM json_each(:places))
+      places AS MATERIALIZED (
+        SELECT key AS guid, CASE type WHEN 'text' THEN json_array(value) ELSE value END AS profiles
+        FROM json_each(:places))
       SELECT v.id, v.visit_date, p.guid, p.url, p.title,
         m.spaceId AS space_id,
         m.spaceName AS space_name,

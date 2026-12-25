@@ -428,8 +428,9 @@ add_task(async function query_matches_a_plain_reference() {
         guid: i % 17 == 0 ? "someotherpag" : v.guid,
         spaceId: i % 11 == 0 ? null : `ref-${i % 5}`, spaceName: i % 11 == 0 ? null : `Ref ${i % 5}`,
         ...(i % 3 ? { profile: ["default", "ref-work"][i % 2] } : {}) };
-      if (i % 4) {
-        places[v.guid] = [["ref-work"], ["default", "ref-work"], [], ["default"]][i % 4];
+      if (i % 5) {
+        // A bare string is not something Whimsy writes, but it must not throw.
+        places[v.guid] = [null, ["default", "ref-work"], [], ["default"], "ref-work"][i % 5];
       }
     });
     file.data.visits = visits;
@@ -472,6 +473,31 @@ add_task(async function query_matches_a_plain_reference() {
     map.entries = realEntries;
     await HistoryPlaces.history.removeByFilter({ host: HOST });
     await SpaceHistory.enqueue(() => SpaceHistory.prune());
+  }
+});
+
+// The saved spaces and profiles come in as JSON. Scanning that JSON again for
+// each visit made the time grow with the square of the history.
+add_task(async function query_reads_the_saved_maps_once() {
+  const db = await HistoryPlaces.promiseDBConnection();
+  const realConnection = HistoryPlaces.promiseDBConnection;
+  let plan = null;
+  HistoryPlaces.promiseDBConnection = async () => ({
+    async execute(sql, params) {
+      plan = (await db.execute(`EXPLAIN QUERY PLAN ${sql}`, params))
+        .map(row => row.getResultByName("detail"));
+      return db.execute(sql, params);
+    },
+  });
+  try {
+    await SpaceHistory.query({ profile: "default" });
+  } finally {
+    HistoryPlaces.promiseDBConnection = realConnection;
+  }
+  info(plan?.join("\n"));
+  for (const table of ["m", "places"]) {
+    ok(plan?.some(step => step.startsWith(`SEARCH ${table} USING`)), `${table} is looked up by key`);
+    ok(!plan?.some(step => step.startsWith(`SCAN ${table} `)), `${table} is not scanned for each visit`);
   }
 });
 
