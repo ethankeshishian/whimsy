@@ -52,7 +52,8 @@ const QUOTES_PROMPT =
   "List the three to five most telling quotes from the transcript, word for word, each as \"- m:ss “quote”\" with the time it's said. No preamble.";
 const UPDATE_PROMPT =
   "This is a live stream. Here's what was captioned since your last summary. Say what's happened since, then a line \"Chapters\" with one line per new moment as \"- N min ago Title\", copying the relative time already given for that moment. Don't repeat the earlier summary.";
-const HEARD_PROMPT = "In one or two sentences, say what has been said so far in this video, from the speech below. No preamble.";
+const HEARD_PROMPT =
+  "In one or two sentences, say what has been said so far in this whole video. Update the earlier summary below with the new speech that follows it. No preamble.";
 
 const formatTime = seconds => {
   const s = Math.max(0, Math.floor(seconds));
@@ -83,7 +84,7 @@ function h(doc, tag, attrs = {}, ...children) {
 
 // Per tab: videoId -> threadId.
 const byTab = new WeakMap();
-// threadId -> {tab, videoId, source, heard, heardTold, summaryId}
+// threadId -> {tab, videoId, source, heard, heardPending, heardSummary, summaryId}
 const threads = new Map();
 
 // Cue lists from subtitle files. Each parser returns [{start, end, text}].
@@ -309,7 +310,7 @@ export const WhimsyVideoSummary = {
       video: { id: videoId },
       context: { added: [{ id: "video", kind: "video", tabKey, videoId }], removed: [`tab:${tabKey}`, `pane:${tabKey}`] },
     });
-    const record = { tab, videoId, actor, source, heard: "", heardTold: 0, summaryId: null, from: from || "page", frames: frames.length };
+    const record = { tab, videoId, actor, source, heard: "", heardPending: "", heardSummary: "", summaryId: null, from: from || "page", frames: frames.length };
     threads.set(thread.id, record);
     if (!byTab.has(tab)) {
       byTab.set(tab, new Map());
@@ -441,23 +442,39 @@ export const WhimsyVideoSummary = {
       return;
     }
     const [threadId, record] = entry;
+    // record.heard stays the capped rolling transcript used as chat context
+    // (contextFor, above). What drives retelling is tracked separately so a
+    // step is triggered by how much is new, not by record.heard's length,
+    // which stops growing once it's pinned at the cap.
     record.heard = `${record.heard} ${text}`.trim().slice(-HEARD_CHARS);
+    // Bounded the same way, so a run of failures can't grow this without
+    // limit: only the most recent HEARD_CHARS of unsummarised speech matter.
+    record.heardPending = `${record.heardPending} ${text}`.trim().slice(-HEARD_CHARS);
     record.heardSeconds = seconds;
-    if (record.heard.length - record.heardTold < HEARD_STEP_CHARS || record.telling) {
+    if (record.heardPending.length < HEARD_STEP_CHARS || record.telling) {
       return;
     }
     record.telling = true;
-    record.heardTold = record.heard.length;
+    const pending = record.heardPending;
     try {
+      const prior = record.heardSummary ? `Earlier summary: ${record.heardSummary}\n\n` : "";
       const result = await lazy.WhimsyAIRouter.run({
         task: "video-heard",
-        messages: [{ role: "user", content: `${HEARD_PROMPT}\n\n${record.heard}` }],
-        needs: { chars: record.heard.length },
+        messages: [{ role: "user", content: `${HEARD_PROMPT}\n\n${prior}New speech:\n${pending}` }],
+        needs: { chars: prior.length + pending.length },
       });
-      const msg = await lazy.WhimsyAIStore.updateMessage(threadId, record.heardCard, { text: result?.text ?? "", heardSeconds: seconds });
-      this.refreshHeard(record, msg);
+      // Speech that arrived while this request was in flight was appended to
+      // record.heardPending after `pending` was captured above, so clearing
+      // only what was actually sent keeps it for the next step.
+      record.heardPending = record.heardPending.slice(pending.length).trim();
+      // An empty answer never overwrites the summary that's already shown.
+      if (result?.text) {
+        record.heardSummary = result.text;
+        const msg = await lazy.WhimsyAIStore.updateMessage(threadId, record.heardCard, { text: result.text, heardSeconds: seconds });
+        this.refreshHeard(record, msg);
+      }
     } catch (e) {
-      // The next stretch tries again.
+      // Leave heardPending as it was: the next stretch resends this speech too.
     } finally {
       record.telling = false;
     }
