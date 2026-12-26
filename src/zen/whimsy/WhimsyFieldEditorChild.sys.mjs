@@ -202,6 +202,8 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
   #editingField = null;
   #button = null;
   #host = null;
+  // Where the button sits in the field, and the field's size at the time.
+  #slot = null;
   #cleanup = [];
   #observer = null;
   #watchedRoots = new WeakSet();
@@ -400,6 +402,18 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
         }, REPOSITION_MS);
       }
     };
+    // Looking for other buttons searches the whole page, which is too much
+    // for every scroll event on a long one: stay with the field, and look
+    // again when the scrolling pauses.
+    let scrolled = null;
+    const follow = () => {
+      if (!this.#follow(el)) {
+        reposition();
+        return;
+      }
+      win.clearTimeout(scrolled);
+      scrolled = win.setTimeout(reposition, REPOSITION_MS);
+    };
     const observer = new win.MutationObserver(records => {
       if (records.some(r => r.target != host && !host.contains(r.target))) {
         soon();
@@ -412,10 +426,10 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
     const intersection = new win.IntersectionObserver(soon);
     intersection.observe(el);
     const settle = [150, 600, 1500].map(ms => win.setTimeout(reposition, ms));
-    win.addEventListener("scroll", reposition, { capture: true, passive: true });
+    win.addEventListener("scroll", follow, { capture: true, passive: true });
     win.addEventListener("resize", reposition, { passive: true });
     this.#cleanup.push(() => {
-      win.removeEventListener("scroll", reposition, { capture: true });
+      win.removeEventListener("scroll", follow, { capture: true });
       win.removeEventListener("resize", reposition);
       observer.disconnect();
       this.#observer = null;
@@ -423,6 +437,7 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
       resize.disconnect();
       intersection.disconnect();
       win.clearTimeout(pending);
+      win.clearTimeout(scrolled);
       settle.forEach(id => win.clearTimeout(id));
     });
   }
@@ -450,8 +465,24 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
     return svg;
   }
 
+  // Keeps the button at the place #position() last found in the field.
+  // False if there isn't one, or the field has changed size since.
+  #follow(el) {
+    const host = this.#host;
+    const slot = this.#slot;
+    const rect = el.getBoundingClientRect();
+    if (!host || !slot || !el.isConnected || rect.width != slot.width || rect.height != slot.height) {
+      return false;
+    }
+    const win = el.ownerDocument.defaultView;
+    host.style.top = `${rect.top + slot.top + win.scrollY}px`;
+    host.style.left = `${rect.left + slot.left + win.scrollX}px`;
+    return true;
+  }
+
   #position(el) {
     const host = this.#host;
+    this.#slot = null;
     if (!el || !host) {
       return;
     }
@@ -464,7 +495,9 @@ export class WhimsyFieldEditorChild extends JSWindowActorChild {
     host.style.display = "block";
     const top = rect.bottom - BUTTON_SIZE - EDGE_GAP;
     host.style.top = `${top + win.scrollY}px`;
-    host.style.left = `${this.#slotLeft(el, rect) + win.scrollX}px`;
+    const left = this.#slotLeft(el, rect);
+    host.style.left = `${left + win.scrollX}px`;
+    this.#slot = { top: top - rect.top, left: left - rect.left, width: rect.width, height: rect.height };
   }
 
   // Where the button goes, in viewport x: inside the box's bottom-end

@@ -72,6 +72,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 export class WhimsyFieldButton {
   #input = null; // WeakRef to the field the button belongs to
   #host = null;
+  // Where the button sits in the field, and the field's size at the time.
+  #slot = null;
   #cleanup = [];
   // W10-49: watches the page, and the shadow roots of icons the button
   // steps around, while the button shows.
@@ -202,6 +204,18 @@ export class WhimsyFieldButton {
         }, REPOSITION_MS);
       }
     };
+    // Looking for other buttons searches the whole page, which is too much
+    // for every scroll event on a long one: stay with the field, and look
+    // again when the scrolling pauses.
+    let scrolled = null;
+    const follow = () => {
+      if (!this.#follow()) {
+        reposition();
+        return;
+      }
+      win.clearTimeout(scrolled);
+      scrolled = win.setTimeout(reposition, REPOSITION_MS);
+    };
     const observer = new win.MutationObserver(records => {
       if (records.some(r => r.target != host && !host.contains(r.target))) {
         soon();
@@ -235,14 +249,14 @@ export class WhimsyFieldButton {
       }, 0);
     };
     this.#recheckFocus = recheckFocus;
-    win.addEventListener("scroll", reposition, { capture: true, passive: true });
+    win.addEventListener("scroll", follow, { capture: true, passive: true });
     win.addEventListener("resize", reposition, { passive: true });
     doc.addEventListener("focusout", recheckFocus, true);
     // A window/tab returning to the page need not focus a new element.
     win.addEventListener("focus", recheckFocus, true);
     win.addEventListener("blur", recheckFocus, true);
     this.#cleanup.push(() => {
-      win.removeEventListener("scroll", reposition, { capture: true });
+      win.removeEventListener("scroll", follow, { capture: true });
       win.removeEventListener("resize", reposition);
       doc.removeEventListener("focusout", recheckFocus, true);
       win.removeEventListener("focus", recheckFocus, true);
@@ -253,6 +267,7 @@ export class WhimsyFieldButton {
       this.#watchedRoots = new WeakSet();
       resize.disconnect();
       win.clearTimeout(pending);
+      win.clearTimeout(scrolled);
       settle.forEach(id => win.clearTimeout(id));
     });
   }
@@ -283,9 +298,26 @@ export class WhimsyFieldButton {
     return svg;
   }
 
+  // Keeps the button at the place position() last found in the field.
+  // False if there isn't one, or the field has changed size since.
+  #follow() {
+    const input = this.#input?.deref();
+    const host = this.#host;
+    const slot = this.#slot;
+    const rect = input?.getBoundingClientRect();
+    if (!host || !slot || !input?.isConnected || rect.width != slot.width || rect.height != slot.height) {
+      return false;
+    }
+    const win = input.ownerDocument.defaultView;
+    host.style.top = `${rect.top + slot.top + win.scrollY}px`;
+    host.style.left = `${rect.left + slot.left + win.scrollX}px`;
+    return true;
+  }
+
   position() {
     const input = this.#input?.deref();
     const host = this.#host;
+    this.#slot = null;
     if (!input || !host) {
       return;
     }
@@ -298,7 +330,9 @@ export class WhimsyFieldButton {
     host.style.display = "block";
     const top = rect.top + (rect.height - BUTTON_SIZE) / 2;
     host.style.top = `${top + win.scrollY}px`;
-    host.style.left = `${this.#slotLeft(input, rect) + win.scrollX}px`;
+    const left = this.#slotLeft(input, rect);
+    host.style.left = `${left + win.scrollX}px`;
+    this.#slot = { top: top - rect.top, left: left - rect.left, width: rect.width, height: rect.height };
   }
 
   // Where the button goes, in viewport x: at the field's end, then left of
