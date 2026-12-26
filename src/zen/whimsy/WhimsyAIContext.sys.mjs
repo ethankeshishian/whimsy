@@ -394,10 +394,11 @@ export const WhimsyAIContext = {
    * off limits.
    *
    * @param {MozTabbrowserTab} tab
-   * @param {{pane?: boolean, namedSpaceIds?: string[]}} [opts]
+   * @param {{pane?: boolean, namedSpaceIds?: string[], identity?: boolean}} [opts]
+   *   `identity`: only the tab's chip, without asking the page for anything.
    * @returns {Promise<object>} Context
    */
-  async forTab(tab, { pane = false, namedSpaceIds = [] } = {}) {
+  async forTab(tab, { pane = false, namedSpaceIds = [], identity = false } = {}) {
     const context = { chips: [], parts: [], leftOut: emptyLeftOut(), destination: null, widened: [] };
     const off = this.isOffLimits(tab, { namedSpaceIds });
     if (off) {
@@ -408,7 +409,7 @@ export const WhimsyAIContext = {
     if (!tab || !isWebTab(tab)) {
       return context;
     }
-    const data = await this.extract(tab.linkedBrowser);
+    const data = identity ? null : await this.extract(tab.linkedBrowser);
     // Checked again after the wait: a space may have locked meanwhile.
     const after = this.isOffLimits(tab, { namedSpaceIds });
     if (after) {
@@ -420,19 +421,19 @@ export const WhimsyAIContext = {
     const chip = chipFor(tab, data, kind);
     context.chips.push(chip);
     context.parts.push(...partsFor(chip.id, data));
-    context.title = data.title;
-    context.lang = data.lang;
+    context.title = data?.title;
+    context.lang = data?.lang;
     return context;
   },
 
   /** One chip per pane of the split `tab` is in (or just the tab). */
-  async forSplit(tab) {
+  async forSplit(tab, { identity = false } = {}) {
     const win = tab?.documentGlobal;
     const group = tab?.splitView && win?.gZenViewSplitter?._data?.find(g => g.tabs.includes(tab));
     if (!group) {
-      return this.forTab(tab);
+      return this.forTab(tab, { identity });
     }
-    const each = await Promise.all(group.tabs.map(t => this.forTab(t, { pane: true })));
+    const each = await Promise.all(group.tabs.map(t => this.forTab(t, { pane: true, identity })));
     return merge({ chips: [], parts: [], leftOut: emptyLeftOut(), destination: null, widened: [] }, each);
   },
 
