@@ -236,6 +236,9 @@ whimsy/tools/ship.sh --check    # the gate alone
 The gate: main checkout on `dev` and clean, no `.surfer/verify/red-dev`,
 and `verified.json` holds a green full verify (`all` or `gate`) of exactly
 `dev`'s HEAD built from that commit (what `npm run promote` needs too).
+When only the two changelog files changed since a verified ancestor, that
+ancestor's green counts (`shipgate.py`): the ship still builds HEAD and runs
+every Whimsy test on it before publishing. `promote` never accepts this.
 W24 shipped a commit whose landing had never been verified; the ship's own
 quick verify then found two real failures. `verify-dev.sh` after every
 landing produces that record, so the usual path is: land, wait for the
