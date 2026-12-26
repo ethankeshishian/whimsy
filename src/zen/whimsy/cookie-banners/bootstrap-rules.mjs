@@ -183,7 +183,11 @@ export function planSignals(signals) {
   }
   return {
     always: groupSelectors(always),
-    named: new Map([...named].map(([name, parts]) => [name, groupSelectors(parts)])),
+    // A part with a name was read to its end, so joining it can't break others.
+    named: new Map([...named].map(([name, parts]) => {
+      const { css = [], xpath = [] } = Object.groupBy(parts, part => (part.startsWith("xpath/") ? "xpath" : "css"));
+      return [name, css.length ? [css.join(","), ...xpath] : xpath];
+    })),
   };
 }
 
