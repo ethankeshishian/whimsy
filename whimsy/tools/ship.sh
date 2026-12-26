@@ -14,6 +14,8 @@
 R=$WHIMSY_MAIN
 cd $R || exit 2
 check=0; [ "$1" = --check ] && check=1
+# Without a profile, mozconfig quietly drops PGO and ThinLTO (whimsy/overlay.py).
+[ -f ~/.whimsy-pgo/merged.profdata ] || echo "ship: warning: no PGO profile, so this build is slower than it could be; make one with whimsy/tools/pgo.sh"
 fail() { echo "ship: refused: $1"; echo "ship: run \`npm run verify:dev\` (a queue ticket) and ship when it is green."; exit 1; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = dev ] || fail "main checkout is on $(git rev-parse --abbrev-ref HEAD), not dev"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || fail "main checkout has uncommitted changes"
