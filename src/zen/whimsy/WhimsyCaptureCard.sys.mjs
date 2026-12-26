@@ -942,6 +942,27 @@ export const WhimsyCaptureCard = {
     panel._setTool = setTool;
 
     let previewHeight = 1;
+    // The preview without the box being dragged. Dragging one redraws only
+    // this and the box, not the whole screenshot at its full size.
+    const clean = doc.createElementNS(HTML_NS, "canvas");
+    const drawBox = () => {
+      const p = preview.getContext("2d");
+      p.setTransform(1, 0, 0, 1, 0, 0);
+      p.clearRect(0, 0, preview.width, preview.height);
+      p.drawImage(clean, 0, 0);
+      if (state.drawing) {
+        const { drawing: r, layout, scale } = state;
+        const cssW = parseFloat(preview.style.width);
+        const cssH = parseFloat(preview.style.height);
+        p.setTransform(preview.width / cssW, 0, 0, preview.height / cssH, 0, 0);
+        p.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        p.setLineDash([4, 3]);
+        p.strokeRect(
+          (layout.x + r.x) * scale + 0.5, (layout.y + r.y) * scale + 0.5,
+          r.width * scale, r.height * scale
+        );
+      }
+    };
     // Draws the preview and the controls' state.
     const sync = () => {
       for (const b of backdrops.children) {
@@ -972,19 +993,10 @@ export const WhimsyCaptureCard = {
       preview.height = Math.round(cssH * backing);
       preview.style.width = `${cssW}px`;
       preview.style.height = `${cssH}px`;
-      const p = preview.getContext("2d");
-      p.setTransform(preview.width / cssW, 0, 0, preview.height / cssH, 0, 0);
-      p.clearRect(0, 0, cssW, cssH);
-      p.drawImage(canvas, 0, 0, cssW, cssH);
-      if (state.drawing) {
-        const r = state.drawing;
-        p.strokeStyle = "rgba(255, 255, 255, 0.9)";
-        p.setLineDash([4, 3]);
-        p.strokeRect(
-          (layout.x + r.x) * scale + 0.5, (layout.y + r.y) * scale + 0.5,
-          r.width * scale, r.height * scale
-        );
-      }
+      clean.width = preview.width;
+      clean.height = preview.height;
+      clean.getContext("2d").drawImage(canvas, 0, 0, clean.width, clean.height);
+      drawBox();
     };
 
     // Redact by hand: drag a box over the image; a click on a box takes it away.
@@ -1014,7 +1026,7 @@ export const WhimsyCaptureCard = {
       state.drawing = clampBox(start, start);
       const move = e => {
         state.drawing = clampBox(start, toImage(e));
-        sync();
+        drawBox();
       };
       const up = e => {
         preview.removeEventListener("pointermove", move);
