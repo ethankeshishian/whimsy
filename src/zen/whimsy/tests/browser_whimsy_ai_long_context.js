@@ -138,11 +138,42 @@ add_task(async function chat_fits_the_page_and_a_videos_whole_transcript() {
   is(page.text, longPage(), "The saved page itself is left whole");
 });
 
+// Ranking stops for the browser every few milliseconds, however slow a
+// passage is: here each takes 3 ms, so no more than three run in a row.
+add_task(async function ranking_yields_to_the_browser() {
+  let run = 0;
+  let longest = 0;
+  let ranking = true;
+  WhimsyAIPassages._setTestEmbedder(text => {
+    longest = Math.max(longest, ++run);
+    for (const until = ChromeUtils.now() + 3; ChromeUtils.now() < until; );
+    return vectorFor(text);
+  });
+  const beat = () => {
+    run = 0;
+    ranking && Services.tm.dispatchToMainThread(beat);
+  };
+  beat();
+  try {
+    const fitted = await WhimsyAIPassages.fit(longPage(), { question: "How long is the narwhal's tusk?", budget: 6000 });
+    ok(fitted.includes(ANSWER.trim()), "The answer is found");
+  } finally {
+    ranking = false;
+    WhimsyAIPassages._setTestEmbedder(vectorFor);
+  }
+  Assert.lessOrEqual(longest, 4, `Other work gets its turn between passages (${longest} in a row at most)`);
+});
+
 // The real thing: ranking has to finish well inside its time on a long page,
 // or every question gets the cut it was meant to replace.
 add_task(async function a_long_page_is_ranked_in_time() {
-  const embedding = Cc["@whimsy/embedding;1"]?.getService(Ci.nsIWhimsyEmbedding);
-  if (!embedding?.wordVector("weather", "en-US")?.length) {
+  let known = false;
+  try {
+    known = Cc["@whimsy/embedding;1"].getService(Ci.nsIWhimsyEmbedding).wordVector("weather", "en-US").length > 0;
+  } catch {
+    // No model.
+  }
+  if (!known) {
     todo(false, "No word list on this Mac");
     return;
   }
