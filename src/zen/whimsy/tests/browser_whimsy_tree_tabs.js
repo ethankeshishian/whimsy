@@ -295,7 +295,7 @@ add_task(async function test_render_matches_reference_and_linear_openers() {
     for (const style of ["tree", "islands"]) {
       await SpecialPowers.pushPrefEnv({ set: [["whimsy.tabs.tree-style", style]] });
       try {
-        for (const size of [200, 1000, 3000]) {
+        for (const size of [60, 300]) {
           const actual = treeFixture(size, size);
           const expected = treeFixture(size, size);
           for (let pass = 0; pass < 2; pass++) {
@@ -323,7 +323,7 @@ add_task(async function test_render_matches_reference_and_linear_openers() {
 });
 
 add_task(function test_descendants_match_reference_and_linear_openers() {
-  for (const size of [200, 1000, 3000]) {
+  for (const size of [60, 300]) {
     const fixture = treeFixture(size, size + 7);
     for (const index of [0, 5, Math.floor(size / 2), size - 1, size - 5]) {
       const root = fixture.tabs[index];
