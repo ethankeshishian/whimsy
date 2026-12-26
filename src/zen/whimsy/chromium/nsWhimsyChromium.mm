@@ -536,9 +536,9 @@ NSDictionary* HelpersSeenStatus() {
 // CEF doesn't say when all of its delayed work is due (cefclient's
 // MainMessageLoopExternalPump keeps a 30 per second tick for that), so the
 // tick stays while there is a browser, a download, or a profile being set up
-// for it to serve. With none it would only wake the main thread 30 times a second until Whimsy
-// quits, so it slows down once CEF hasn't asked for work for a while. CEF's
-// own requests, now or later, still run on time.
+// for it to serve. With none it would only wake the main thread 30 times a
+// second until Whimsy quits, so it slows down once CEF hasn't asked for work
+// for a while. CEF's own requests, now or later, still run on time.
 constexpr int64_t kBusyTickMs = 1000 / 30;
 constexpr int64_t kIdleTickMs = 1000;
 constexpr double kBusyForMs = 2000;
