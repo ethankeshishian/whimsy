@@ -509,6 +509,11 @@ function dropPending() {
 }
 
 export const WhimsyAIIndex = {
+  /** The meaning of `text` (its first EMBED_CHARS), as the index compares it, or null. */
+  textVector(text) {
+    return embed(text);
+  },
+
   MIN_SCORE,
   MIN_TEXT_CHARS,
   FEATURE,
