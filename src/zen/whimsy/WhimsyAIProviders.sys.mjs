@@ -1718,8 +1718,8 @@ export const WhimsyAIProviders = {
             }
             content = await lazy.WhimsyMCPClient.callTool(item.server.url, item.tool, call.input, { headers: item.server.headers ?? {}, signal, held: item.held });
           } catch (e) {
-            // A tool that says no is an answer; for anything else, list the server again next time.
-            if (item?.key && e?.code != "tool-failed") {
+            // A server that failed is listed again next time. A tool's own error, or the person's no, says nothing about the list.
+            if (item?.key && e?.name == "WhimsyMCPError" && e.code != "tool-failed") {
               toolLists.delete(item.key);
             }
             if (signal?.aborted) {

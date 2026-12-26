@@ -183,5 +183,7 @@ add_task(async function a_write_still_needs_a_yes() {
   const [result] = await timed("a write, nobody to ask", () => box.run([{ id: "w", name: "Alpha__write", input: {} }]));
   ok(result.isError && !ran.length, "With nobody to ask, a tool that may change something never runs");
   is(log.length, 0, "and the server never hears of it");
+  await timed("after a no", () => WhimsyAIProviders._toolbox(servers()));
+  is(log.length, 0, "and its list stays");
   is(await WhimsyMCPClient.callTool(`${base}/Alpha`, "look"), "Alpha ran look", "A single call outside a chat works as before");
 });
