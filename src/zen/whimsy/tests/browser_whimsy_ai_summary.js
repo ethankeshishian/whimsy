@@ -249,6 +249,65 @@ add_task(async function scanned_pdf_ocr_first() {
   });
 });
 
+// Every question about a PDF, and every "Read the rest", needs its text
+// again: recognition runs once per page, not once per ask.
+add_task(async function scanned_pdf_is_recognized_once() {
+  const asked = [];
+  WhimsyAIPage.setTestOcrRecognizer(page => {
+    asked.push(page);
+    return "Rent is due on the first of the month.";
+  });
+  try {
+    await BrowserTestUtils.withNewTab(SCANNED, async browser => {
+      await TestUtils.waitForCondition(
+        () => SpecialPowers.spawn(browser, [], () => !!content.wrappedJSObject.PDFViewerApplication?.pdfDocument),
+        "The viewer has the document"
+      );
+      const tab = gBrowser.selectedTab;
+      const [first, second] = await Promise.all([WhimsyAIPage.pdfPages(tab), WhimsyAIPage.pdfPages(tab)]);
+      Assert.deepEqual(asked, [1], "Two asks at once share one recognition");
+      Assert.deepEqual(second, first, "and get the same pages");
+      is(first.recognized, 1, "The page counts as recognized");
+      await SpecialPowers.spawn(browser, [], () => Cu.forceGC());
+      const again = await WhimsyAIPage.pdfPages(tab);
+      Assert.deepEqual(again, first, "A later ask gets the same pages, recognized count and all");
+      Assert.deepEqual(asked, [1], "without recognizing the page again, even after a collection");
+
+      const tries = await SpecialPowers.spawn(browser, [], async () => {
+        const actor = content.windowGlobalChild.getActor("WhimsyAIPreview");
+        const texts = new WeakMap();
+        const page = {};
+        const answers = [null, new Error("failed"), "", "never asked for"];
+        let reads = 0;
+        const read = async () => {
+          const answer = answers[reads++];
+          if (answer instanceof Error) {
+            throw answer;
+          }
+          return answer;
+        };
+        const got = [];
+        for (let i = 0; i < 4; i++) {
+          got.push(await actor.onceForPage(texts, page, read).catch(() => "threw"));
+        }
+        return { got, reads };
+      });
+      Assert.deepEqual(tries.got, [null, "threw", "", ""], "A failed read is tried again; a blank page isn't");
+      is(tries.reads, 3, "so a page is read until it answers, then never again");
+    });
+    await BrowserTestUtils.withNewTab(SCANNED, async browser => {
+      await TestUtils.waitForCondition(
+        () => SpecialPowers.spawn(browser, [], () => !!content.wrappedJSObject.PDFViewerApplication?.pdfDocument),
+        "The viewer has the document again"
+      );
+      await WhimsyAIPage.pdfPages(gBrowser.selectedTab);
+      Assert.deepEqual(asked, [1, 1], "A document opened again is read afresh");
+    });
+  } finally {
+    WhimsyAIPage.setTestOcrRecognizer(null);
+  }
+});
+
 add_task(async function long_page_note_and_read_rest() {
   const realMax = Object.getOwnPropertyDescriptor(WhimsyAIProviders, "maxInputChars");
   Object.defineProperty(WhimsyAIProviders, "maxInputChars", { configurable: true, get: () => 8000 });
