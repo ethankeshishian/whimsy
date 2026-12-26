@@ -386,27 +386,38 @@ export const WhimsySpaceHistory = {
     }
     const file = await this.file();
     const db = await lazy.PlacesUtils.promiseDBConnection();
+    // Both maps are read once into tables SQLite can index. Joining on the
+    // JSON itself scans the whole map again for every visit.
     const rows = await db.execute(`
+      WITH m AS MATERIALIZED (
+        SELECT CAST(key AS INTEGER) AS id, json_extract(value, '$.time') AS time,
+          json_extract(value, '$.guid') AS guid, json_extract(value, '$.spaceId') AS spaceId,
+          json_extract(value, '$.spaceName') AS spaceName, json_extract(value, '$.profile') AS profile
+        FROM json_each(:metadata)),
+      places AS MATERIALIZED (
+        SELECT key AS guid, CASE type WHEN 'text' THEN json_array(value) ELSE value END AS profiles
+        FROM json_each(:places))
       SELECT v.id, v.visit_date, p.guid, p.url, p.title,
-        json_extract(m.value, '$.spaceId') AS space_id,
-        json_extract(m.value, '$.spaceName') AS space_name,
+        m.spaceId AS space_id,
+        m.spaceName AS space_name,
         COUNT(*) OVER (PARTITION BY p.id) AS visits
       FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
-      LEFT JOIN json_each(:metadata) m ON v.id = CAST(m.key AS INTEGER)
-        AND CAST(v.visit_date / 1000 AS INTEGER) = json_extract(m.value, '$.time')
-        AND p.guid = json_extract(m.value, '$.guid')
+      LEFT JOIN m ON v.id = m.id
+        AND CAST(v.visit_date / 1000 AS INTEGER) = m.time
+        AND p.guid = m.guid
+      LEFT JOIN places ON places.guid = p.guid
       WHERE p.hidden = 0 AND v.visit_date >= :cutoff
         AND (:space = ''
-          OR (:space = 'deleted' AND json_extract(m.value, '$.spaceId') IS NOT NULL AND (
-             json_extract(m.value, '$.spaceId') NOT IN (SELECT value FROM json_each(:activeSpaces))
+          OR (:space = 'deleted' AND m.spaceId IS NOT NULL AND (
+             m.spaceId NOT IN (SELECT value FROM json_each(:activeSpaces))
           ))
-          OR json_extract(m.value, '$.spaceId') = :space
-          OR (:space = 'unknown' AND json_extract(m.value, '$.spaceId') IS NULL))
-        AND (:profile = '' OR (json_extract(m.value, '$.profile') IS NOT NULL
-            AND json_extract(m.value, '$.profile') = :profile)
-          OR (json_extract(m.value, '$.profile') IS NULL AND (
-            CASE WHEN json_type(:places, '$."' || p.guid || '"') IS NULL THEN :profile = 'default'
-              ELSE EXISTS (SELECT 1 FROM json_each(:places, '$."' || p.guid || '"') WHERE value = :profile)
+          OR m.spaceId = :space
+          OR (:space = 'unknown' AND m.spaceId IS NULL))
+        AND (:profile = '' OR (m.profile IS NOT NULL
+            AND m.profile = :profile)
+          OR (m.profile IS NULL AND (
+            CASE WHEN places.guid IS NULL THEN :profile = 'default'
+              ELSE EXISTS (SELECT 1 FROM json_each(places.profiles) WHERE value = :profile)
             END)))
         AND (:search = '' OR AUTOCOMPLETE_MATCH(:search, p.url, p.title,
           NULL, 1, 1, 1, 1, :matchBehavior, :searchBehavior, NULL))
