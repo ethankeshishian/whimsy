@@ -46,6 +46,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
 let moveToLabel = null; // "Move to", before the space's name in the command bar
+const spaceActionWindows = new WeakMap(); // "Move to" row -> the window it reads
 const DROP_FEATURE_PREF = "whimsy.feature.space-icon-drop";
 const LAST_TAB_FEATURE_PREF = "whimsy.feature.space-last-tab";
 const DROP_TARGET_ATTR = "whimsy-drop-target";
@@ -118,6 +119,7 @@ export const WhimsySpaces = {
 
     this.syncSpaceActions(win);
     win.gURLBar?.addEventListener("focus", () => this.syncSpaceActions(win));
+    win.addEventListener("unload", () => this.releaseSpaceActions(win), { once: true });
     this.initMoveTabMenu(win);
   },
 
@@ -173,60 +175,89 @@ export const WhimsySpaces = {
 
   syncSpaceActions(win) {
     const { globalActions } = ChromeUtils.importESModule("resource:///modules/ZenUBGlobalActions.sys.mjs");
-    const spaces = win.gZenWorkspaces?.getWorkspaces() || [];
-    for (const workspace of spaces) {
+    const known = new Set(globalActions.map(a => a.commandId));
+    for (const workspace of win.gZenWorkspaces?.getWorkspaces() || []) {
       const commandId = `whimsy:move-to-space-${workspace.uuid}`;
-      if (globalActions.some(a => a.commandId == commandId)) {
+      if (!known.has(commandId)) {
+        globalActions.push(this.spaceAction(win, workspace, commandId));
+      }
+    }
+  },
+
+  // The command bar's list outlives every window, and a "Move to" row reads
+  // the window that added it. When that window closes, another window with the
+  // same space takes the row over; a space no window has (a private window's
+  // own) loses its row, so the list doesn't grow and the window can go.
+  releaseSpaceActions(win) {
+    const { globalActions } = ChromeUtils.importESModule("resource:///modules/ZenUBGlobalActions.sys.mjs");
+    const others = [...Services.wm.getEnumerator("navigator:browser")].filter(w => w != win && !w.closed);
+    for (let i = globalActions.length - 1; i >= 0; i--) {
+      const { commandId, extraPayload } = globalActions[i];
+      if (spaceActionWindows.get(globalActions[i]) != win) {
         continue;
       }
-      globalActions.push({
-        l10nId: `whimsy-move-to-space-${workspace.uuid}`,
-        get label() {
-          moveToLabel ??= new Localization(["browser/whimsy.ftl"], true).formatValueSync("whimsy-action-move-to");
-          return moveToLabel;
-        },
-        extraPayload: {
-          workspaceId: workspace.uuid,
-          get prettyName() {
-            return win.gZenWorkspaces?.getWorkspaces().find(w => w.uuid == workspace.uuid)?.name || workspace.name;
-          },
-          get prettyIcon() {
-            return win.gZenWorkspaces?.getWorkspaces().find(w => w.uuid == workspace.uuid)?.icon || workspace.icon;
-          },
-          get accentColor() {
-            return win.gZenWorkspaces
-              ?.workspaceElement(workspace.uuid)
-              ?.style.getPropertyValue("--zen-primary-color");
-          },
-        },
-        get whimsyKeywords() {
-          const base = lazy.WhimsyCommands.keywords("whimsy-keywords-move-to-space");
-          const name = this.extraPayload.prettyName;
-          return name ? [...base, ...base.map(keyword => `${keyword} ${name}`)] : base;
-        },
-        commandId,
-        icon: "chrome://browser/skin/zen-icons/arrow-right.svg",
-        isAvailable: w => {
-          const ws = w.gZenWorkspaces;
-          if (!ws?.workspaceEnabled || ws.privateWindowOrDisabled) {
-            return false;
-          }
-          const tab = w.gBrowser?.selectedTab;
-          if (!tab || tab.hasAttribute("zen-essential")) {
-            return false;
-          }
-          // Never into Scratch (M4).
-          const exists = this.movableSpaces(w).some(s => s.uuid == workspace.uuid);
-          return exists && ws.activeWorkspace != workspace.uuid;
-        },
-        command: w => {
-          const tab = w.gBrowser?.selectedTab;
-          if (tab && !tab.hasAttribute("zen-essential")) {
-            this.moveToSpace(w, tab, workspace.uuid);
-          }
-        },
-      });
+      let next = null;
+      for (const other of others) {
+        const workspace = other.gZenWorkspaces?.getWorkspaces()?.find(w => w.uuid == extraPayload.workspaceId);
+        if (workspace) {
+          next = this.spaceAction(other, workspace, commandId);
+          break;
+        }
+      }
+      globalActions.splice(i, 1, ...(next ? [next] : []));
     }
+  },
+
+  spaceAction(win, workspace, commandId) {
+    const action = {
+      l10nId: `whimsy-move-to-space-${workspace.uuid}`,
+      get label() {
+        moveToLabel ??= new Localization(["browser/whimsy.ftl"], true).formatValueSync("whimsy-action-move-to");
+        return moveToLabel;
+      },
+      extraPayload: {
+        workspaceId: workspace.uuid,
+        get prettyName() {
+          return win.gZenWorkspaces?.getWorkspaces().find(w => w.uuid == workspace.uuid)?.name || workspace.name;
+        },
+        get prettyIcon() {
+          return win.gZenWorkspaces?.getWorkspaces().find(w => w.uuid == workspace.uuid)?.icon || workspace.icon;
+        },
+        get accentColor() {
+          return win.gZenWorkspaces
+            ?.workspaceElement(workspace.uuid)
+            ?.style.getPropertyValue("--zen-primary-color");
+        },
+      },
+      get whimsyKeywords() {
+        const base = lazy.WhimsyCommands.keywords("whimsy-keywords-move-to-space");
+        const name = this.extraPayload.prettyName;
+        return name ? [...base, ...base.map(keyword => `${keyword} ${name}`)] : base;
+      },
+      commandId,
+      icon: "chrome://browser/skin/zen-icons/arrow-right.svg",
+      isAvailable: w => {
+        const ws = w.gZenWorkspaces;
+        if (!ws?.workspaceEnabled || ws.privateWindowOrDisabled) {
+          return false;
+        }
+        const tab = w.gBrowser?.selectedTab;
+        if (!tab || tab.hasAttribute("zen-essential")) {
+          return false;
+        }
+        // Never into Scratch (M4).
+        const exists = this.movableSpaces(w).some(s => s.uuid == workspace.uuid);
+        return exists && ws.activeWorkspace != workspace.uuid;
+      },
+      command: w => {
+        const tab = w.gBrowser?.selectedTab;
+        if (tab && !tab.hasAttribute("zen-essential")) {
+          this.moveToSpace(w, tab, workspace.uuid);
+        }
+      },
+    };
+    spaceActionWindows.set(action, win);
+    return action;
   },
 
   // --- Drop tabs on space icons ---

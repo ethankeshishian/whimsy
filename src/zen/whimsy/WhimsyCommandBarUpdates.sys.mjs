@@ -381,6 +381,14 @@ export const WhimsyCommandBarUpdates = {
     }
   },
 
+  // Not in initWindow: a function made there would keep that window in memory.
+  registerHint() {
+    lazy.WhimsyAIHints.register({
+      id: "updates",
+      isVisible: w => !!w.gURLBar?.view.isOpen && !!w.gURLBar.view.panel.querySelector(`.urlbarView-row[dynamicType="${TYPE}"]`),
+    });
+  },
+
   initWindow(win) {
     this.init();
     win.gURLBar?.inputField?.addEventListener("keydown", event => this.onKey(win, event), true);
@@ -390,10 +398,7 @@ export const WhimsyCommandBarUpdates = {
         remindOpen.delete(win);
       },
     });
-    lazy.WhimsyAIHints.register({
-      id: "updates",
-      isVisible: w => !!w.gURLBar?.view.isOpen && !!w.gURLBar.view.panel.querySelector(`.urlbarView-row[dynamicType="${TYPE}"]`),
-    });
+    this.registerHint();
     lazy.WhimsyCommands.register(win, {
       id: "cmd_whimsyShowUpdates",
       l10nId: "whimsy-cmdbar-command-updates",

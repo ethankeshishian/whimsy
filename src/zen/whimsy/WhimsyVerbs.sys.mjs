@@ -1378,13 +1378,18 @@ export const WhimsyVerbs = {
     }
   },
 
-  initWindow(win) {
-    this.init();
-    win.windowUtils.loadSheetUsingURIString("chrome://browser/content/whimsy/whimsy-cmdk.css", win.windowUtils.AUTHOR_SHEET);
+  // Not in initWindow: a function made there would keep that window in memory.
+  registerHint() {
     lazy.WhimsyAIHints.register({
       id: "context-commands",
       isVisible: w => !!this.sessions.get(w)?.groups?.length && !!w.gURLBar?.view.isOpen,
     });
+  },
+
+  initWindow(win) {
+    this.init();
+    win.windowUtils.loadSheetUsingURIString("chrome://browser/content/whimsy/whimsy-cmdk.css", win.windowUtils.AUTHOR_SHEET);
+    this.registerHint();
     const shortcuts = lazy.WhimsyShortcuts;
     // The command bar's "Actions for Selection" (selection or page verbs)
     // is a registered command; Cmd+K is its own command (verbs only for a

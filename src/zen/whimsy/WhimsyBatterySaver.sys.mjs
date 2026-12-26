@@ -230,7 +230,8 @@ export const WhimsyBatterySaver = {
       return;
     }
     if (battery !== mockBattery) {
-      lastBattery = battery;
+      // Only the reading: the battery object keeps its window in memory.
+      lastBattery = { level: battery.level, charging: battery.charging };
     }
     if (!this.enabled) {
       return;

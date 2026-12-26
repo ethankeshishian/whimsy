@@ -1253,6 +1253,15 @@ HOTFIXES = [
                "    this.#cleanup();",
     },
     {
+        "id": "theme-picker-release-closed-window",
+        "file": "src/zen/spaces/ZenGradientGenerator.mjs",
+        "why": "A theme update gives every window a list made by the window "
+               "that ran it, and a list keeps the window that made it in memory "
+               "after it closes.",
+        "old": "        browser.gZenThemePicker.dots = [];",
+        "new": "        browser.gZenThemePicker.dots = new browser.Array(); // Whimsy hotfix: a list made here keeps this window in memory",
+    },
+    {
         "id": "about-dialog-community-link",
         "file": "src/browser/base/content/aboutDialog-xhtml.patch",
         "why": "Zen's About dialog links to its own site; Whimsy's goes to "
