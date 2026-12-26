@@ -1,0 +1,34 @@
+diff --git a/browser/themes/shared/tabbrowser/tabs.css b/browser/themes/shared/tabbrowser/tabs.css
+--- a/browser/themes/shared/tabbrowser/tabs.css
++++ b/browser/themes/shared/tabbrowser/tabs.css
+@@ -1922,7 +1922,8 @@ tab-group > tab-split-view-wrapper {
+     inset-inline: calc(-1 * var(--tab-margin-overflow-clip));
+     inset-block-end: var(--tab-group-line-toolbar-border-distance);
+ 
+-    tab-group:not([collapsed]) > .tabbrowser-tab:last-of-type > .tab-stack > .tab-background > &,
++    /* Whimsy: no :last-of-type here. Zen hides this line, and that selector
++       made every tab restyle whenever one opened, closed, or moved. */
+     tab-group[collapsed]:not([hasmultipletabs]) & {
+       inset-inline-end: calc(var(--tab-border-radius) / 2);
+       border-start-end-radius: calc(var(--tab-group-line-thickness) / 2);
+@@ -1942,7 +1943,6 @@ tab-group > tab-split-view-wrapper {
+       inset-inline-start: 0;
+     }
+ 
+-    tab-group:not([collapsed]) > .tabbrowser-tab:last-of-type > .tab-stack > .tab-background > &,
+     tab-group[collapsed]:not([hasmultipletabs]) & {
+       inset-block-end: 0;
+       border-end-start-radius: calc(var(--tab-group-line-thickness) / 2);
+@@ -2906,10 +2906,8 @@ tab-group {
+     padding-inline: 0;
+     padding-block: var(--tab-padding-block-start) var(--tab-padding-block-end);
+ 
+-    /* prevent the shadow of the close button from being cutoff by the toolbar on the first tab */
+-    &:nth-child(1 of :not([hidden], [pinned])) {
+-      padding-block-start: var(--space-xsmall);
+-    }
++    /* Whimsy: no first-tab padding here. Zen sets every tab's padding to 0,
++       and its :nth-child(1 of ...) made every tab restyle on any change. */
+   }
+ 
+   .tab-label-container {

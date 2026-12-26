@@ -270,6 +270,8 @@ support-files = ["whimsy_pagedev.html", "whimsy_pagedev.html^headers^", "whimsy_
 
 ["browser_whimsy_tab_badges.js"]
 
+["browser_whimsy_tab_list_cost.js"]
+
 ["browser_whimsy_tab_volume.js"]
 support-files = ["whimsy_media.html", "whimsy_audio.ogg"]
 
