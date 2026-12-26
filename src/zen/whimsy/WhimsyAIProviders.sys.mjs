@@ -135,6 +135,29 @@ const TOOL_TURNS = 8;
 // Gemini's must start with a letter or underscore).
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 const GEMINI_TOOL_NAME = /^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$/;
+// What the person's own servers offer (`keepTools`), by address and sign-in,
+// so a chat doesn't wait to hear the same list before every message. Memory
+// only, for TOOL_LIST_MS, and dropped when any connector changes.
+const TOOL_LIST_MS = 5 * 60 * 1000;
+const TOOL_LISTS_MAX = 50;
+let toolLists = new Map(); // key -> { at, tools }
+Services.obs.addObserver(() => (toolLists = new Map()), "whimsy-connectors-changed");
+
+function keptTools(key) {
+  const entry = toolLists.get(key);
+  return entry && Date.now() - entry.at < TOOL_LIST_MS ? entry.tools : null;
+}
+
+// `lists` is the store from before the server was asked: a list that arrives
+// after its connector changed goes nowhere.
+function keepTools(lists, key, tools) {
+  for (const [old, { at }] of lists) {
+    if (old == key || lists.size >= TOOL_LISTS_MAX || Date.now() - at >= TOOL_LIST_MS) {
+      lists.delete(old);
+    }
+  }
+  lists.set(key, { at: Date.now(), tools });
+}
 // Tests point these at a local server.
 export const ENDPOINTS = {
   claude: "https://api.anthropic.com/v1",
@@ -1613,26 +1636,36 @@ export const WhimsyAIProviders = {
     const guardName = permissionTool ? permissionTool.slice("mcp__".length, -"__confirm".length) : null;
     const guard = guardName ? config.mcpServers[guardName] : null;
     const clean = value => String(value ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
-    const found = [];
-    for (const [name, entry] of Object.entries(config.mcpServers)) {
+    const keep = new Set(servers.filter(s => s?.keepTools && s.url).map(s => String(s.url)));
+    // Every server is asked at once; the tools stay in the servers' order.
+    const listings = await Promise.all(Object.entries(config.mcpServers).map(async ([name, entry]) => {
       if (name == guardName || entry.type != "http") {
-        continue;
+        return [];
       }
-      let listed;
-      try {
-        listed = await lazy.WhimsyMCPClient.connect(entry.url, { headers: entry.headers ?? {}, signal });
-      } catch (e) {
-        if (signal?.aborted) {
-          throw new WhimsyAIError("aborted");
+      const key = keep.has(entry.url) ? JSON.stringify([entry.url, entry.headers ?? null]) : null;
+      const held = { session: null };
+      let tools = key && keptTools(key);
+      const lists = toolLists;
+      if (!tools) {
+        try {
+          const listed = await lazy.WhimsyMCPClient.connect(entry.url, { headers: entry.headers ?? {}, signal });
+          tools = listed.tools;
+          held.session = listed.session;
+          key && keepTools(lists, key, tools);
+        } catch (e) {
+          if (signal?.aborted) {
+            throw new WhimsyAIError("aborted");
+          }
+          console.warn(`Whimsy AI: couldn't list the tools of ${name}`, e);
+          return [];
         }
-        console.warn(`Whimsy AI: couldn't list the tools of ${name}`, e);
-        continue;
       }
-      for (const tool of listed.tools) {
+      return tools.map(tool => {
         const full = `mcp__${name}__${clean(tool.name)}`;
-        found.push({ server: entry, tool: tool.name, full, allowed: allowed.includes(`mcp__${name}`) || allowed.includes(full), description: String(tool.description ?? ""), schema: tool.inputSchema });
-      }
-    }
+        return { server: entry, held, key, tool: tool.name, full, allowed: allowed.includes(`mcp__${name}`) || allowed.includes(full), description: String(tool.description ?? ""), schema: tool.inputSchema };
+      });
+    }));
+    const found = listings.flat();
     // The model sees a tool's own name unless two servers share it.
     const count = new Map();
     for (const item of found) {
@@ -1649,11 +1682,12 @@ export const WhimsyAIProviders = {
       }
       byName.set(name, item);
     }
+    const guardHeld = { session: null };
     const ask = async (item, input) => {
       if (!guard) {
         return false;
       }
-      const said = await lazy.WhimsyMCPClient.callTool(guard.url, "confirm", { tool_name: item.full, input }, { headers: guard.headers ?? {}, signal });
+      const said = await lazy.WhimsyMCPClient.callTool(guard.url, "confirm", { tool_name: item.full, input }, { headers: guard.headers ?? {}, signal, held: guardHeld });
       try {
         return JSON.parse(said)?.behavior == "allow";
       } catch {
@@ -1682,8 +1716,12 @@ export const WhimsyAIProviders = {
             if (!item.allowed && !(await ask(item, call.input))) {
               throw new Error("The person didn't allow this. Don't try it another way; say what you would have done.");
             }
-            content = await lazy.WhimsyMCPClient.callTool(item.server.url, item.tool, call.input, { headers: item.server.headers ?? {}, signal });
+            content = await lazy.WhimsyMCPClient.callTool(item.server.url, item.tool, call.input, { headers: item.server.headers ?? {}, signal, held: item.held });
           } catch (e) {
+            // A server that failed is listed again next time. A tool's own error, or the person's no, says nothing about the list.
+            if (item?.key && e?.name == "WhimsyMCPError" && e.code != "tool-failed") {
+              toolLists.delete(item.key);
+            }
             if (signal?.aborted) {
               throw new WhimsyAIError("aborted");
             }
