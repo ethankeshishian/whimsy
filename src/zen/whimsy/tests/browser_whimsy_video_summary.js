@@ -127,6 +127,115 @@ add_task(async function no_captions_starts_speech_silently() {
   WhimsyLiveSpeech.testSpeech = null;
 });
 
+/**
+ * Summarizes a video with no captions, then runs `fn` with `say(text)` (one
+ * stretch of speech) and `asked` (what each "said so far" request sent).
+ * `answer(n)` gives the nth request's text, or throws.
+ */
+async function whileListening(answer, fn) {
+  await freshChatStore();
+  stubProvider();
+  const { WhimsyAIRouter } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIRouter.sys.mjs");
+  const run = WhimsyAIRouter.run;
+  const asked = [];
+  WhimsyAIRouter.run = async function (req) {
+    if (req?.task != "video-heard") {
+      return run.apply(this, arguments);
+    }
+    asked.push(req.messages[0].content);
+    return { text: answer(asked.length) };
+  };
+  const sessions = [];
+  WhimsyLiveSpeech.testSpeech = {
+    authorizationStatus: "authorized",
+    onDeviceLocales: ["en-US"],
+    requestAccess: cb => cb(true, "authorized"),
+    start(locale, listener) {
+      const session = { listener, appendAudio() {}, stop() {} };
+      sessions.push(session);
+      return session;
+    },
+  };
+  const { tab, browser } = await openVideo("?bare");
+  await SpecialPowers.spawn(browser, [], () => {
+    const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
+    SpeechTesting.capture = async () => ({ track: { fake: true }, stop() {} });
+    SpeechTesting.tap = () => ({ sampleRate: 16000, start() {}, stop() {}, take: () => [] });
+  });
+  // Speech crosses two processes before it's counted, so wait for the call.
+  const heard = WhimsyVideoSummary.heard;
+  let done = 0;
+  WhimsyVideoSummary.heard = async function (...args) {
+    await heard.apply(this, args);
+    done++;
+  };
+  const say = async text => {
+    const before = done;
+    sessions[0].listener.onText(text, true);
+    await TestUtils.waitForCondition(() => done > before, "The speech was heard", 20);
+  };
+  try {
+    await pressSummarize(browser);
+    await summaryAnswered();
+    await TestUtils.waitForCondition(() => sessions.length, "Speech captions started");
+    await TestUtils.waitForCondition(() => chatPanel().body.querySelector(".whimsy-video-heard"), "What's said so far waits in chat");
+    await fn({ say, asked });
+  } finally {
+    WhimsyVideoSummary.heard = heard;
+    WhimsyAIRouter.run = run;
+    await SpecialPowers.spawn(browser, [], () => {
+      const { SpeechTesting } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyCaptionsChild.sys.mjs");
+      SpeechTesting.capture = null;
+      SpeechTesting.tap = null;
+    });
+    await closeChat();
+    await closeVideoTab(tab);
+    WhimsyLiveSpeech.testSpeech = null;
+  }
+}
+
+const STRETCH = "the host explains the next topic in detail while the audience listens ".repeat(10).slice(0, 650);
+const heardText = () => chatPanel().body.querySelector(".whimsy-video-heard-text")?.textContent;
+
+// The card froze once a video's speech passed 20,000 characters.
+add_task(async function heard_keeps_going_in_a_long_video() {
+  await whileListening(n => `summary ${n}`, async ({ say, asked }) => {
+    const steps = 36; // 23,400 characters
+    for (let i = 0; i < steps; i++) {
+      await say(STRETCH);
+    }
+    is(asked.length, steps, "Every stretch is told, past the cap too");
+    is(heardText(), `summary ${steps}`, "The card shows the latest");
+    ok(asked[steps - 1].includes(`Earlier summary: summary ${steps - 1}`), "The last summary goes along");
+    ok(asked.every(text => text.length < 1000), "Each request sends only the new speech");
+  });
+});
+
+add_task(async function heard_keeps_speech_from_a_failed_step() {
+  const answer = n => {
+    if (n == 2) {
+      throw new Error("No connection");
+    }
+    return n == 3 ? "" : `summary ${n}`;
+  };
+  await whileListening(answer, async ({ say, asked }) => {
+    await say(STRETCH);
+    await say(`the budget ${STRETCH}`);
+    is(asked.length, 2, "The second request failed");
+    await say("a short remark");
+    is(asked.length, 2, "A failure waits for the next stretch, not the next caption");
+    await say(`the schedule ${STRETCH}`);
+    is(asked.length, 3, "The next stretch asks again");
+    ok(asked[2].includes("the budget"), "with the failed step's speech");
+    is(heardText(), "summary 1", "An empty answer leaves the card alone");
+    await say(`the closing ${STRETCH}`);
+    for (const part of ["the budget", "a short remark", "the schedule", "the closing"]) {
+      ok(asked[3].includes(part), `Speech no summary covers is still sent: ${part}`);
+    }
+    is(heardText(), "summary 4", "The card catches up");
+  });
+});
+
 add_task(async function plan_text_only_video_note() {
   await freshChatStore();
   stubProvider();
