@@ -5,8 +5,8 @@
 HEAD needs a green full verify (all or gate) of its own clean build. A commit
 that only adds release notes can use its ancestor's: the ship builds HEAD and
 runs every Whimsy test on it, the changelog's included, before publishing.
-From 12-16 to 12-24, 5 of 19 full verifies (5.4 h) covered nothing but these
-two files. `npm run promote` still needs a full verify of the exact commit.
+From 12-16 to 12-24, 4 of 19 full verifies (4.1 h) ran only because these two
+files had changed. `npm run promote` still needs a full verify of the exact commit.
 """
 import json
 import subprocess
