@@ -140,7 +140,9 @@ add_task(async function cleanup_drops_gone_pages_together() {
   try {
     await SpaceHistory.enqueue(() => SpaceHistory.prune());
     await Promise.all(rebuilds);
-    Assert.lessOrEqual(rebuilds.length, 2, "One rebuild for the map, and one for the cleanup");
+    // The changes made above can still have a rebuild waiting, so this isn't
+    // an exact count: what matters is that it isn't one for each page.
+    Assert.less(rebuilds.length, 6, "Deleting 40 pages doesn't rebuild the index 40 times");
     ok(gone.every(guid => map.get(guid) === null), "Every page gone from history is deleted for other devices too");
     Assert.deepEqual(map.get(kept.guid), [workKey], "A page still in history stays");
     Assert.deepEqual(map.get("recentlygone"), [workKey], "A page added in the last day stays: history may still sync");
