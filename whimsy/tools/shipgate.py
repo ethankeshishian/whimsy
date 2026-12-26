@@ -5,6 +5,8 @@
 HEAD needs a green full verify (all or gate) of its own clean build. A commit
 that only adds release notes can use its ancestor's: the ship builds HEAD and
 runs every Whimsy test on it, the changelog's included, before publishing.
+ship.sh also checks that the notes are well formed and that the packaged file
+is exactly what generate_changelog.py writes from them.
 From 12-16 to 12-24, 4 of 19 full verifies (4.1 h) ran only because these two
 files had changed. `npm run promote` still needs a full verify of the exact commit.
 """
@@ -20,6 +22,17 @@ DEPTH = 10
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+def only_notes(repo, old, new):
+    """Whether old..new only edits the text of the notes: no file added,
+    deleted, or renamed, nor turned into a link or an executable."""
+    for line in git(repo, "diff", "--raw", "--no-renames", old, new).splitlines():
+        info, path = line.split("\t", 1)
+        old_mode, new_mode, *_, status = info.lstrip(":").split()
+        if path not in NOTES or (old_mode, new_mode, status) != ("100644", "100644", "M"):
+            return False
+    return True
 
 
 def problem(entry, sha):
@@ -51,8 +64,7 @@ def check(repo):
     if records.get(head, {}).get("status"):
         return None, why
     for sha in older:
-        changed = set(git(repo, "diff", "--name-only", sha, head).split("\n")) - {""}
-        if not changed <= NOTES:
+        if not only_notes(repo, sha, head):
             break
         if not problem(records.get(sha), sha):
             return sha, None

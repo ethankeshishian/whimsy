@@ -64,6 +64,22 @@ class ShipGate(unittest.TestCase):
         self.commit(*NOTES)
         self.assertIn("no verify run", self.refused())
 
+    def test_the_notes_must_stay_ordinary_files(self):
+        self.record(self.base)
+        notes = self.repo / NOTES[0]
+
+        def linked():
+            notes.unlink()
+            notes.symlink_to("app.js")
+
+        for change in (lambda: notes.chmod(0o755), linked, notes.unlink):
+            with self.subTest(change):
+                change()
+                self.git("add", "-A")
+                self.git("commit", "-qm", "c")
+                self.assertIn("no verify run", self.refused())
+                self.git("reset", "-q", "--hard", self.base)
+
     def test_the_ancestor_must_be_a_clean_green_full_verify(self):
         self.commit(*NOTES)
         for bad in ({"mode": "quick"}, {"status": 1}, {"dirty": True}, {"build_dirty": True}, {"built_commit": "other"}):

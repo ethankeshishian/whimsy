@@ -23,7 +23,7 @@ green=$(python3 whimsy/tools/shipgate.py) || fail "${green:-the ship gate itself
 # publish.py refuses a Dev build without a reviewed changelog group named for
 # its exact version, but only after the 2-hour build; refuse before it instead.
 # (12-11: a group named dev.1833 met a build numbered dev.1850.)
-notes=$(python3 -c 'import sys; sys.path.insert(0, "whimsy"); import generate_changelog, version; print(generate_changelog.missing(version.describe(".")["version"], ".") or "")')
+notes=$(python3 -c 'import sys; sys.path.insert(0, "whimsy"); import generate_changelog, version; print(generate_changelog.missing(version.describe(".")["version"], ".") or "")') || notes="the changelog can't be read (error above)"
 [ -z "$notes" ] || { echo "ship: refused: $notes (the version counts commits, so name the group for the commit that adds it)"; exit 1; }
 sha=$(git rev-parse HEAD)
 if [ "$green" = "$sha" ]; then echo "ship: dev ${sha:0:8} has a green full verify of its own build"
