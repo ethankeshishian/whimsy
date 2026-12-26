@@ -1280,7 +1280,8 @@ async function compareAnnotationRendering(browser, fixtures) {
         });
         Assert.deepEqual(actual, expected.result, `${fixture.name}, pass ${pass}: anchored/dropped input order`);
         Assert.deepEqual(
-          snapshot(doc.body, content.CSS.highlights),
+          // A highlight can only be read through the page's own view of it.
+          snapshot(doc.body.wrappedJSObject, content.wrappedJSObject.CSS.highlights),
           snapshot(ref.body, expected.ranges),
           `${fixture.name}, pass ${pass}: HTML, text splits and ordered live ranges`
         );
