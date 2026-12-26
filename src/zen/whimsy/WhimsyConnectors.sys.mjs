@@ -83,7 +83,16 @@ const API = { google: "https://www.googleapis.com", microsoft: "https://graph.mi
 // sign-out, or a scope switched off).
 const inboxCache = new Map(); // id -> { at, rows }
 const INBOX_CACHE_MS = MINUTE;
-Services.obs.addObserver(() => inboxCache.clear(), TOPIC);
+// Gmail message id -> the search row for it. A delivered message's sender,
+// subject, date, and snippet never change, and an email routine asks for the
+// same newest messages every five minutes. In memory only, bounded, and
+// dropped whenever a connector is added, removed, or changed.
+let gmailRows = new Map();
+const GMAIL_ROWS_MAX = 200;
+Services.obs.addObserver(() => {
+  inboxCache.clear();
+  gmailRows = new Map();
+}, TOPIC);
 const LINEAR_GRAPHQL = "https://client-api.linear.app/graphql";
 const LINEAR_CLIENT_ID = Math.random().toString(36).slice(2, 15);
 
@@ -842,14 +851,29 @@ export const WhimsyConnectors = {
     return (data.value ?? []).map(e => ({ title: e.subject ?? "", start: Date.parse(e.start?.dateTime + "Z"), end: Date.parse(e.end?.dateTime + "Z"), allDay: !!e.isAllDay, location: e.location?.displayName ?? "", url: e.onlineMeeting?.joinUrl ?? "" }));
   },
 
+  // A message's headers and snippet, never the body.
+  async _gmailMessage(id) {
+    const m = await this._api("google", `/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`);
+    return { ...m, h: Object.fromEntries((m.payload?.headers ?? []).map(x => [x.name, x.value])) };
+  },
+
   async _gmail(q) {
+    const kept = gmailRows;
     const list = await this._api("google", `/gmail/v1/users/me/messages?maxResults=10&q=${encodeURIComponent(q)}`);
-    const out = [];
-    for (const { id } of list.messages ?? []) {
-      const m = await this._api("google", `/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`);
-      const h = Object.fromEntries((m.payload?.headers ?? []).map(x => [x.name, x.value]));
-      out.push({ subject: h.Subject ?? "", from: h.From ?? "", date: h.Date ?? "", snippet: m.snippet ?? "" });
-    }
+    const out = await Promise.all((list.messages ?? []).map(async ({ id }) => {
+      let row = kept.get(id);
+      if (!row) {
+        const m = await this._gmailMessage(id);
+        row = { subject: m.h.Subject ?? "", from: m.h.From ?? "", date: m.h.Date ?? "", snippet: m.snippet ?? "" };
+      }
+      // Latest used last, so the first is the one to drop.
+      kept.delete(id);
+      kept.set(id, row);
+      if (kept.size > GMAIL_ROWS_MAX) {
+        kept.delete(kept.keys().next().value);
+      }
+      return row;
+    }));
     return JSON.stringify(out);
   },
 
@@ -871,17 +895,14 @@ export const WhimsyConnectors = {
   },
 
   // Gmail's Primary category, per the owner (r3 Q3): most people's "inbox"
-  // excludes Promotions and Social. `_gmail`'s metadata-fetch pattern.
+  // excludes Promotions and Social. Never kept: read state changes.
   async _gmailInbox() {
     const params = new URLSearchParams({ maxResults: "3", q: "in:inbox category:primary" });
     const list = await this._api("google", `/gmail/v1/users/me/messages?${params}`);
-    const out = [];
-    for (const { id } of list.messages ?? []) {
-      const m = await this._api("google", `/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`);
-      const h = Object.fromEntries((m.payload?.headers ?? []).map(x => [x.name, x.value]));
-      out.push({ from: h.From ?? "", subject: h.Subject ?? "", at: Date.parse(h.Date ?? "") || 0, unread: (m.labelIds ?? []).includes("UNREAD") });
-    }
-    return out;
+    return Promise.all((list.messages ?? []).map(async ({ id }) => {
+      const m = await this._gmailMessage(id);
+      return { from: m.h.From ?? "", subject: m.h.Subject ?? "", at: Date.parse(m.h.Date ?? "") || 0, unread: (m.labelIds ?? []).includes("UNREAD") };
+    }));
   },
 
   async _graphInbox() {

@@ -521,3 +521,92 @@ add_task(async function mcp_sign_in_metadata_bound_to_server() {
     await new Promise(resolve => other.stop(resolve));
   }
 });
+
+// A Gmail search reads its messages side by side, in Gmail's order, and
+// asks for a message once: the next poll of the same inbox is one request.
+add_task(async function gmail_search_reads_messages_together_and_once() {
+  const SLOW_MS = 150;
+  let ids = Array.from({ length: 10 }, (_, i) => `m${i}`);
+  let details = [];
+  let open = 0;
+  let mostOpen = 0;
+  let failing = null;
+  let unread = true;
+  const later = (response, value, status = 200) => {
+    response.processAsync();
+    open++;
+    mostOpen = Math.max(mostOpen, open);
+    // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+    setTimeout(() => {
+      open--;
+      json(response, value, status);
+      response.finish();
+    }, SLOW_MS);
+  };
+  const list = "/api/gmail/v1/users/me/messages";
+  server.registerPathHandler(list, (request, response) => later(response, { messages: ids.map(id => ({ id })) }));
+  server.registerPrefixHandler(`${list}/`, (request, response) => {
+    const id = request.path.slice(list.length + 1);
+    details.push(id);
+    if (id == failing) {
+      later(response, {}, 500);
+      return;
+    }
+    later(response, {
+      snippet: `Snippet ${id}`,
+      labelIds: unread ? ["UNREAD"] : [],
+      payload: { headers: [{ name: "Subject", value: `Subject ${id}` }, { name: "From", value: `${id}@example.com` }, { name: "Date", value: "Mon, 05 Oct 2026 10:00:00 +0000" }] },
+    });
+  });
+  registerCleanupFunction(() => {
+    server.registerPathHandler(list, null);
+    server.registerPrefixHandler(`${list}/`, null);
+  });
+  await connectGoogle();
+  const search = async () => {
+    details = [];
+    mostOpen = 0;
+    const started = ChromeUtils.now();
+    const rows = JSON.parse(await WhimsyConnectors.call("google", "gmail_search", { query: "newer_than:1d in:inbox" }));
+    info(`10WH gmail: ${Math.round(ChromeUtils.now() - started)} ms, ${1 + details.length} requests, ${mostOpen} at once`);
+    return rows;
+  };
+  const row = id => ({ subject: `Subject ${id}`, from: `${id}@example.com`, date: "Mon, 05 Oct 2026 10:00:00 +0000", snippet: `Snippet ${id}` });
+
+  Assert.deepEqual(await search(), ids.map(row), "Every message, in Gmail's order");
+  is(details.length, 10, "Each message is asked for once");
+  Assert.greater(mostOpen, 1, "Messages are read side by side");
+  Assert.deepEqual(await search(), ids.map(row), "The same answer again");
+  is(details.length, 0, "A message already read isn't asked for again");
+  ids = ["new", ...ids.slice(0, 9)];
+  Assert.deepEqual(await search(), ids.map(row), "New mail comes first");
+  Assert.deepEqual(details, ["new"], "Only the new message is read");
+
+  // One that can't be read fails the search as before, and is tried again.
+  ids = ["bad", ...ids.slice(0, 9)];
+  failing = "bad";
+  await Assert.rejects(search(), e => e.code == "unreachable", "A message that can't be read fails the search");
+  failing = null;
+  Assert.deepEqual(await search(), ids.map(row), "The next search works");
+  Assert.deepEqual(details, ["bad"], "The failed message is asked for again");
+
+  // The hover card's rows, whose read state can change.
+  ids = ids.slice(0, 3);
+  details = [];
+  mostOpen = 0;
+  let started = ChromeUtils.now();
+  let rows = await WhimsyConnectors._gmailInbox();
+  info(`10WH inbox: ${Math.round(ChromeUtils.now() - started)} ms, ${1 + details.length} requests, ${mostOpen} at once`);
+  Assert.deepEqual(rows.map(r => [r.from, r.unread]), ids.map(id => [`${id}@example.com`, true]), "The inbox rows, in order");
+  Assert.greater(mostOpen, 1, "The inbox's messages are read side by side");
+  unread = false;
+  rows = await WhimsyConnectors._gmailInbox();
+  Assert.deepEqual(rows.map(r => r.unread), [false, false, false], "Read state is always fresh");
+
+  // Nothing is kept past the connection it came from.
+  await WhimsyConnectors.disconnect("google");
+  await connectGoogle();
+  Assert.deepEqual(await search(), ids.map(row), "Connected again");
+  is(details.length, 3, "Disconnecting drops what was kept");
+  await WhimsyConnectors.disconnect("google");
+});
