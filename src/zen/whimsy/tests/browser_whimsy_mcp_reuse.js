@@ -9,7 +9,6 @@
 // on this Mac answer after LATENCY_MS, like servers across a network.
 
 const { HttpServer } = ChromeUtils.importESModule("resource://testing-common/httpd.sys.mjs");
-const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
 const { WhimsyAIProviders } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIProviders.sys.mjs");
 const { WhimsyMCPClient } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyMCPClient.sys.mjs");
 
