@@ -96,16 +96,19 @@ for (const [selector, named] of [
   ['.one, #two', [['one', '.one'], ['two', '#two']]],
   ['.box:not(.hidden, .gone):has(> a[href="#x,y"])', [['box', '.box:not(.hidden, .gone):has(> a[href="#x,y"])']]],
   ['.same,div.same', [['same', '.same,div.same']]],
+  ["xpath///div[@id='Bar'][.//a]//button", [['bar', "xpath///div[@id='Bar'][.//a]//button"]]],
+  ["xpath///*[contains(concat(' ', normalize-space(@class), ' '), ' notice ')]", [['notice', "xpath///*[contains(concat(' ', normalize-space(@class), ' '), ' notice ')]"]]],
 ]) {
-  eq(filed(selector), {always: [], named: named.map(([name, css]) => ({name, selector: css}))}, selector + ' needs a name');
+  eq(filed(selector), {always: [], named: new Map(named.map(([name, signal]) => [name, [signal]]))}, selector + ' needs a name');
 }
-for (const selector of ['cookie-banner', ':is(.a, #b) button', ':not(.shown)', '[class*=".x"]', '#a\\:b', '.a /* , .c */ .b', '.caf\u00e9', incomplete, 'xpath//div[@id="a"]']) {
-  eq(filed(selector), {always: [selector], named: []}, selector + ' always runs');
+for (const selector of ['cookie-banner', ':is(.a, #b) button', ':not(.shown)', '[class*=".x"]', '#a\\:b', '.a /* , .c */ .b', '.caf\u00e9', '#a\u0000', '\u00a0#a', incomplete,
+  'xpath//div[@id="a" or @id="b"]', 'xpath//div[@id="a"] | //p', 'xpath//div[not(@id="a")]', 'xpath//div[.//p[@id="a"]]', 'xpath//div[contains(@class, "a")]']) {
+  eq(filed(selector), {always: [selector], named: new Map()}, selector + ' always runs');
 }
 for (const mainFrame of [true, false]) {
   const plan = bootstrapPlan(filterCompactRules(all, {url: lateURL, mainFrame}), lateURL, mainFrame);
   const {always, named} = planSignals(plan.selectors);
-  const kept = [...always, ...named.map(n => n.selector)].join(',');
+  const kept = [...always, ...[...named.values()].flat()].join(',');
   // The stand-in parser above rejects a valid selector holding `incomplete`.
   eq(plan.selectors.filter(s => !s.includes(incomplete) && !s.split(',').every(part => kept.includes(part.trim()))), [],
     'every signal is filed somewhere');
@@ -211,7 +214,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
   };
 }
-const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], named: [], apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], named: new Map(), namedChains: new Map(), apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
 // Execute real empty-rules plans: keep a lightweight dynamic watch rather than
 // returning null (late CMPs still need to work), but never plan/request a load
 // merely because ordinary text mentions cookies.
@@ -346,7 +349,7 @@ for (const api of p.apis) {
 // Signals that need a name are tried only when an element carries it, whatever
 // its case, among any others, and whether it was there at first or added later.
 for (const [attribute, value] of [['class', 'one\tCMP two'], ['id', 'cmp']]) {
-  const named = {...p, selectors: [], named: [{name: 'cmp', selector: '#cmp'}, {name: 'gone', selector: '#gone'}]};
+  const named = {...p, selectors: [], named: new Map([['cmp', ['#cmp']], ['gone', ['#gone']]])};
   const s = surface(named); await s.flush(); s.emitWin('load'); await s.advance(500);
   s.matches.add('#cmp');
   s.elements.set(`[${attribute}]`, [{getAttribute: () => 'cmps other'}]); s.mutate(); await s.advance(500);
@@ -356,7 +359,7 @@ for (const [attribute, value] of [['class', 'one\tCMP two'], ['id', 'cmp']]) {
   eq(s.queries(), 1, 'only the named signal is tried'); eq(s.full(), true, 'the named signal loads');
 }
 {
-  const s = surface({...p, selectors: [], named: [{name: 'host', selector: '#host', chain: true}]}); await s.flush();
+  const s = surface({...p, selectors: [], namedChains: new Map([['host', ['#host']]])}); await s.flush();
   s.elements.set('[id]', [{getAttribute: () => 'host'}]);
   s.elements.set('#host', [{localName: 'iframe', contentDocument: null}]); s.mutate(); await s.advance(500);
   eq(s.full(), false, 'a named chain keeps its frame check');
@@ -488,7 +491,7 @@ const framePlan = await listener({type:'whimsyCookieBootstrap'}, sender);
 eq(framePlan.eager, false, 'background returns a lazy dynamic-only frame plan');
 eq(framePlan.textFallback, false, 'background keeps empty-rule generic text fallback disabled');
 const parentPlan = await listener({type:'whimsyCookieBootstrap'}, {...sender, frameId:0, url:lateURL});
-ok(parentPlan.named.some(signal => signal.name.includes('cookie') && !signal.chain) && parentPlan.named.some(signal => signal.chain),
+ok(parentPlan.named.has('cookie-notice') && parentPlan.namedChains.size,
   'background files signals under the names they need');
 ok(parentPlan.chains.some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
 await listener({type:'whimsyCookieLoad'},sender);

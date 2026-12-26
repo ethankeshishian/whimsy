@@ -15,9 +15,9 @@ const { WhimsyCookieBanners } = ChromeUtils.importESModule(
 
 function comparePages() {
   const PAGES = 1500;
-  const result = { matched: 0, unmatched: 0, different: [], unfiled: 0, tried: 0, signals: 0 };
+  const result = { matched: 0, unmatched: 0, different: [], signals: 0 };
   let seed = 7;
-  const random = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const random = n => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >> 8) % n;
   const pick = list => list[random(list.length)];
   const matches = (doc, selector) => selector.startsWith("xpath/")
     ? !!doc.evaluate(selector.slice(6), doc, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue
@@ -34,7 +34,6 @@ function comparePages() {
     const classes = names(".");
     const kinds = [plan.selectors, plan.chains].map(list => ({ every: groupSelectors(list), planned: planSignals(list) }));
     result.signals = all.length;
-    result.unfiled = kinds.reduce((sum, { planned }) => sum + planned.always.length, 0);
     const flip = s => s.replace(/[a-z]/gi, c => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
     for (let page = 0; page < PAGES; page++) {
       const doc = new DOMParser().parseFromString(
@@ -54,7 +53,7 @@ function comparePages() {
         `${element.id} ${element.className}`.toLowerCase().split(/\s+/)));
       for (const { every, planned } of kinds) {
         const before = every.some(s => matches(doc, s));
-        const now = [...planned.named.filter(({ name }) => present.has(name)).map(({ selector }) => selector),
+        const now = [...[...present].flatMap(name => planned.named.get(name) ?? []),
           ...planned.always].some(s => matches(doc, s));
         result[before ? "matched" : "unmatched"]++;
         if (before !== now) {

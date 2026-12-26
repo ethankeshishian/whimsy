@@ -82,85 +82,108 @@ export function groupSelectors(selectors) {
   return [...groups(css), ...xpath];
 }
 
-// The parts of a CSS selector list, each with one id or class name an element
-// on the page must carry for that part to match ("" when none is certain).
-// Only names outside brackets, strings, and :pseudo(...) arguments count, and
-// a selector this can't read for certain comes back whole, without a name.
-function selectorParts(selector) {
-  const whole = [{ css: selector, name: "" }];
-  if (/\\|\/\*/.test(selector)) {
+// An XPath predicate that only elements with this exact id or class pass.
+const XPATH_NAME = /^(?:@id=(["'])([\w-]+)\1|contains\(concat\(' ', ?(?:@class|normalize-space\(@class\)), ?' '\), ?' ([\w-]+) '\))$/;
+
+// The parts of a signal (a CSS selector list, or an XPath), each with one id or
+// class name an element on the page must carry for that part to match, or ""
+// when none is certain. Only names outside brackets, strings, and :pseudo(...)
+// arguments count. A signal this can't read for certain comes back whole.
+function signalParts(signal) {
+  const whole = [{ signal, name: "" }];
+  const xpath = signal.startsWith("xpath/");
+  if (!xpath && /[^\t\n\f\r -~]|\\|\/\*/.test(signal)) {
     return whole;
   }
   const parts = [];
-  const closers = [];
+  const open = [];
   let start = 0;
   let name = "";
+  // The longest name is the least likely to be on an ordinary page.
+  const needs = found => {
+    if (found.length > name.length) {
+      name = found;
+    }
+  };
   const end = at => {
-    parts.push({ css: selector.slice(start, at).trim(), name });
+    parts.push({ signal: signal.slice(start, at).trim(), name });
     start = at + 1;
     name = "";
   };
-  for (let i = 0; i < selector.length; i++) {
-    const c = selector[i];
+  for (let i = 0; i < signal.length; i++) {
+    const c = signal[i];
     if (c === '"' || c === "'") {
-      i = selector.indexOf(c, i + 1);
+      i = signal.indexOf(c, i + 1);
       if (i < 0) {
         return whole;
       }
     } else if (c === "(" || c === "[") {
-      closers.push(c === "(" ? ")" : "]");
+      open.push({ closer: c === "(" ? ")" : "]", from: i + 1 });
     } else if (c === ")" || c === "]") {
-      if (closers.pop() !== c) {
+      const last = open.pop();
+      if (last?.closer !== c) {
         return whole;
       }
-    } else if (!closers.length && c === ",") {
+      if (xpath && !open.length && c === "]") {
+        const found = XPATH_NAME.exec(signal.slice(last.from, i));
+        needs(found?.[2] ?? found?.[3] ?? "");
+      }
+    } else if (open.length) {
+      continue;
+    } else if (xpath) {
+      if (c === "|") {
+        return whole;
+      }
+    } else if (c === ",") {
       end(i);
-    } else if (!closers.length && (c === "#" || c === ".")) {
-      const found = /^[\w-]+/.exec(selector.slice(i + 1))?.[0] ?? "";
-      if (!found || selector.charCodeAt(i + 1 + found.length) > 127) {
+    } else if (c === "#" || c === ".") {
+      const found = /^[\w-]+/.exec(signal.slice(i + 1))?.[0];
+      if (!found) {
         return whole;
       }
-      // The longest name is the least likely to be on an ordinary page.
-      if (found.length > name.length) {
-        name = found;
-      }
+      needs(found);
       i += found.length;
     }
   }
-  end(selector.length);
-  return closers.length || parts.some(part => !part.css) ? whole : parts;
+  if (xpath) {
+    return open.length ? whole : [{ signal, name }];
+  }
+  end(signal.length);
+  return open.length || parts.some(part => !part.signal) ? whole : parts;
 }
+
+// Every frame asks for a plan, and most ask for the same signals.
+const partsOf = new Map();
 
 // A page is scanned several times, and nearly always has no consent popup, so
 // every signal is tried in full each time. Trying one means comparing it with
-// every element; looking a name up doesn't. `named` holds the selectors that
-// need an id or class, under that name in lowercase (a quirks-mode page ignores
-// its case); `always` holds the queries to run regardless. Together they match
-// exactly when `selectors` do.
-export function planSignals(selectors) {
-  const always = [];
+// every element; looking a name up doesn't. `named` holds the signals that need
+// an id or class, under that name in lowercase (a quirks-mode page ignores its
+// case); `always` holds the ones to try regardless. Together they match exactly
+// when `signals` do.
+export function planSignals(signals) {
+  const always = new Set();
   const named = new Map();
-  for (const selector of selectors) {
-    // The same check, and the same dropped selectors, as groupSelectors.
-    if (selector.startsWith("xpath/") || !groupSelectors([selector]).length) {
-      always.push(selector);
-      continue;
+  for (const signal of signals) {
+    if (!partsOf.has(signal)) {
+      // Drop what groupSelectors drops, before it's split into parts.
+      partsOf.set(signal, groupSelectors([signal]).length ? signalParts(signal) : []);
     }
-    for (const { css, name } of selectorParts(selector)) {
+    for (const { signal: part, name } of partsOf.get(signal)) {
       if (!name) {
-        always.push(css);
+        always.add(part);
         continue;
       }
       const key = name.toLowerCase();
       if (!named.has(key)) {
         named.set(key, new Set());
       }
-      named.get(key).add(css);
+      named.get(key).add(part);
     }
   }
   return {
-    always: groupSelectors([...new Set(always)]),
-    named: [...named].map(([name, css]) => ({ name, selector: [...css].join(",") })),
+    always: groupSelectors(always),
+    named: new Map([...named].map(([name, parts]) => [name, groupSelectors(parts)])),
   };
 }
 
@@ -242,6 +265,6 @@ export function bootstrapPlan(compact, url, mainFrame) {
   }
   // Empty declarative rulesets retain dynamic watches, but generic cookie
   // text is not evidence of a dynamic CMP. Admiral has its own text signal.
-  return { selectors: [...selectors], chains: [...chains], named: [],
+  return { selectors: [...selectors], chains: [...chains], named: new Map(), namedChains: new Map(),
     prehide: [...prehide].join(","), eager, apis: [...apis], textFallback, admiralText };
 }

@@ -57,11 +57,8 @@ async function onMessage(msg, sender) {
     case "whimsyCookieBootstrap": {
       const plan = bootstrapPlan(await frameRules(), sender.url, frameId === 0);
       if (plan) {
-        const selectors = planSignals(plan.selectors);
-        const chains = planSignals(plan.chains);
-        plan.selectors = selectors.always;
-        plan.chains = chains.always;
-        plan.named = [...selectors.named, ...chains.named.map(signal => ({ ...signal, chain: true }))];
+        ({ always: plan.selectors, named: plan.named } = planSignals(plan.selectors));
+        ({ always: plan.chains, named: plan.namedChains } = planSignals(plan.chains));
       }
       return plan;
     }

@@ -15,7 +15,6 @@
   let loadTimers = [];
   let fullText = false;
   const added = new Set();
-  const named = Map.groupBy(plan.named, ({ name }) => name);
   const timing = { checks: [1000, 3000, 10000], end: 60000 };
   let prehideTimer = 0;
   let style;
@@ -77,10 +76,10 @@
     }
   }
 
-  // The queries worth running now: those for a name some element carries, and
-  // those that need no name. planSignals explains why this misses nothing.
-  function queries() {
-    const found = new Set();
+  // Whether any signal is on the page. planSignals explains why looking up the
+  // page's ids and classes first misses nothing.
+  function signalPresent() {
+    const present = new Set();
     for (const attribute of ["id", "class"]) {
       const seen = new Set();
       for (const element of document.querySelectorAll(`[${attribute}]`)) {
@@ -90,15 +89,17 @@
         }
         seen.add(value);
         for (const name of value.toLowerCase().split(/[\t\n\f\r ]+/)) {
-          if (named.has(name)) {
-            found.add(name);
+          if (plan.named.has(name) || plan.namedChains.has(name)) {
+            present.add(name);
           }
         }
       }
     }
-    return [...[...found].flatMap(name => named.get(name)),
-      ...plan.selectors.map(selector => ({ selector })),
-      ...plan.chains.map(selector => ({ selector, chain: true }))];
+    const names = [...present];
+    return names.some(name => plan.named.get(name)?.some(signal => matches(signal))) ||
+      names.some(name => plan.namedChains.get(name)?.some(signal => matches(signal, true))) ||
+      plan.selectors.some(signal => matches(signal)) ||
+      plan.chains.some(signal => matches(signal, true));
   }
 
   async function load() {
@@ -158,7 +159,7 @@
     added.clear();
     fullText = false;
     // Broad text signals only load the real detectors, never choose consent.
-    if (plan.eager || apiPresent() || queries().some(({ selector, chain }) => matches(selector, chain)) ||
+    if (plan.eager || apiPresent() || signalPresent() ||
         (plan.textFallback && /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) ||
         (plan.admiralText && /Admiral/i.test(text))) {
       load();
