@@ -970,6 +970,35 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(out.read_text(), "x\n")
         self.q("stop")
 
+    def test_a_running_worker_picks_up_a_changed_script_between_tickets(self):
+        tools = Path(self.tmp) / "tools"
+        tools.mkdir()
+        for name in ("queue.sh", "env.sh"):
+            shutil.copy(TOOLS / name, tools / name)
+        script = tools / "queue.sh"
+        log = Path(self.tmp) / "queue" / "worker.log"
+
+        def q(*args):
+            return subprocess.run(["zsh", str(script), *args], env=self.env, capture_output=True, text=True, timeout=60)
+
+        def ran():
+            t = q("submit", "--name", "t", "--", "sh", "-c", "echo ok").stdout.strip()
+            return q("wait", t).returncode
+
+        self.assertEqual(ran(), 0)
+        pid = (Path(self.tmp) / "queue" / "worker.pid").read_text()
+        good = script.read_text()
+        script.write_text(good.replace('echo "run $t ', 'echo "NEW run $t '))
+        time.sleep(4)  # the idle worker looks every 3 s
+        self.assertEqual(ran(), 0)
+        self.assertIn("NEW run", log.read_text())
+        self.assertEqual((Path(self.tmp) / "queue" / "worker.pid").read_text(), pid, "the same worker goes on")
+        script.write_text(good + "\nif then (\n")
+        time.sleep(4)
+        os.kill(int(pid), 0)  # still alive: a script that doesn't parse is ignored
+        script.write_text(good)
+        q("stop")
+
     def test_inside_a_ticket_run_executes_directly(self):
         env = dict(self.env, WHIMSY_TICKET="1-000001-outer")
         r = subprocess.run(["zsh", str(TOOLS / "queue.sh"), "run", "--", "sh", "-c", "echo inner; exit 5"], env=env,
