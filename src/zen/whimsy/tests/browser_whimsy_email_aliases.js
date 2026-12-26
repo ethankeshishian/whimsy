@@ -495,3 +495,64 @@ add_task(async function test_dynamic_placement_around_shadow_icons() {
     ok(placed.insideField, "Still inside the field");
   });
 });
+
+// Looking for other buttons searches the whole page, so scrolling only keeps
+// the button with its field, and the search waits for the scrolling to pause.
+add_task(async function test_scrolling_does_not_search_the_page() {
+  await BrowserTestUtils.withNewTab(PAGE, async browser => {
+    await focusField(browser, "email");
+    await TestUtils.waitForCondition(() => hasButton(browser), "The button appeared");
+    const found = await SpecialPowers.spawn(browser, [HOST_ID], async hostId => {
+      const doc = content.document;
+      const input = doc.getElementById("email");
+      const host = doc.getElementById(hostId);
+      const place = () => {
+        const field = input.getBoundingClientRect();
+        const button = host.getBoundingClientRect();
+        return [field.right - button.right, field.bottom - button.bottom].map(Math.round).join();
+      };
+      const before = place();
+
+      doc.body.style.minHeight = "4000px";
+      content.scrollBy(0, 5);
+      content.dispatchEvent(new content.Event("scroll"));
+      const afterScroll = place();
+
+      // A field that stays put while the page scrolls under it.
+      Object.assign(input.style, { position: "fixed", left: "20px", top: "40px" });
+      content.dispatchEvent(new content.Event("scroll"));
+      content.scrollBy(0, 50);
+      content.dispatchEvent(new content.Event("scroll"));
+      const afterFixed = place();
+
+      const taken = host.getBoundingClientRect();
+      const other = doc.createElement("com-1password-button");
+      Object.assign(other.style, {
+        position: "fixed",
+        display: "block",
+        width: "24px",
+        height: "24px",
+        left: `${taken.left}px`,
+        top: `${taken.top}px`,
+      });
+      doc.body.append(other);
+      content.dispatchEvent(new content.Event("scroll"));
+      const whileScrolling = place();
+      await ContentTaskUtils.waitForCondition(
+        () => host.getBoundingClientRect().right <= other.getBoundingClientRect().left,
+        "The button makes room once the scrolling pauses"
+      );
+
+      // A field that changes size has a new place for the button at once.
+      other.remove();
+      await ContentTaskUtils.waitForCondition(() => place() == before, "The button moved back");
+      input.style.width = `${input.getBoundingClientRect().width + 60}px`;
+      content.dispatchEvent(new content.Event("scroll"));
+      return { before, afterScroll, afterFixed, whileScrolling, afterResize: place() };
+    });
+    is(found.afterScroll, found.before, "The button moves with the page");
+    is(found.afterFixed, found.before, "The button stays with a field that doesn't move");
+    is(found.whileScrolling, found.before, "A scroll event doesn't search the page for other buttons");
+    is(found.afterResize, found.before, "A field that changed size is measured again at once");
+  });
+});
