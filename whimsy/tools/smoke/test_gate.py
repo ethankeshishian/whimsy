@@ -62,25 +62,30 @@ class GateTest(unittest.TestCase):
 
     def test_gate_between_signing_and_dmg_including_dry_run(self):
         # Validate control flow by executing the actual main prefix on stubs.
-        # Abort at make_dmg; nothing below it, including git/upload, runs.
+        # Abort at make_mar (the first real step after smoke on every
+        # channel); nothing below it, including git/upload, runs. Release
+        # also builds a .dmg first-install image; Dev never does (it updates
+        # an existing install from the .mar alone), so the gate order is
+        # checked per channel and the dmg call is asserted present/absent.
         calls=[]
         class Done(Exception):
             pass
         def mark(name):
             def call(*args,**kwargs):
                 calls.append((name,args))
-                if name=='dmg':
+                if name=='mar':
                     raise Done()
             return call
         release={'version':'test','released':False,'commit':'abc','history':[{}]}
         from types import SimpleNamespace
-        version=SimpleNamespace(describe=lambda _:release.copy(),notes_since=lambda *_:[],load=lambda _: {})
+        version=SimpleNamespace(describe=lambda _:release.copy(),notes_since=lambda *_:[],
+                                 load=lambda _: {},next_release=lambda _:(1,release.copy()))
         changelog=SimpleNamespace(missing=lambda *_:None)
         stubs={
             'objdir': lambda:'/tmp/obj','check_updater_trusts_whimsy':lambda:None,
             'run':lambda *_a,**_k:None,'packaged_app':lambda _:'/tmp/original.app',
             'app_info':lambda _:{},'sign_app':mark('sign'),'smoke_app':mark('smoke'),
-            'make_dmg':mark('dmg'),'on_hold':lambda:False,
+            'make_dmg':mark('dmg'),'make_mar':mark('mar'),'on_hold':lambda:False,
             'WORK':'/tmp/smoke-gate-test', 'CONFIG':{'github_repo':'test/test'},
         }
         with patch.dict(self.publish.__dict__,stubs),patch.dict(sys.modules,{'version':version,'generate_changelog':changelog}), \
@@ -88,14 +93,16 @@ class GateTest(unittest.TestCase):
              patch.object(self.publish.shutil,'rmtree'),patch.object(self.publish.shutil,'copytree'), \
              patch.object(self.publish.os,'makedirs'),patch.object(self.publish.signal,'signal'):
             version.write_bundle=mark('metadata')
-            for skip in (False,True):
-                calls.clear()
-                argv=['publish.py','--dry-run','--channel','dev']+(['--skip-smoke'] if skip else [])
-                with patch.object(sys,'argv',argv),self.assertRaises(Done):
-                    self.publish.main()
-                self.assertEqual([n for n,_ in calls],['metadata','sign']+([] if skip else ['smoke'])+['dmg'])
-                bundles=[args[0] for n,args in calls if n in ('sign','smoke','dmg')]
-                self.assertEqual(len(set(bundles)),1)
+            for channel,expect_dmg in (('dev',False),('release',True)):
+                for skip in (False,True):
+                    calls.clear()
+                    argv=['publish.py','--dry-run','--channel',channel]+(['--skip-smoke'] if skip else [])
+                    with patch.object(sys,'argv',argv),self.assertRaises(Done):
+                        self.publish.main()
+                    expected=['metadata','sign']+([] if skip else ['smoke'])+(['dmg'] if expect_dmg else [])+['mar']
+                    self.assertEqual([n for n,_ in calls],expected)
+                    bundles=[args[0] for n,args in calls if n in ('sign','smoke','dmg')]
+                    self.assertEqual(len(set(bundles)),1)
 
     def test_diagnostic_selection(self):
         self.assertEqual(selection(None),(ENGINES,SCENARIOS))
