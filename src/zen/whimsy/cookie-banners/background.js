@@ -12,7 +12,7 @@
 // Security → "Reject cookie banners" turns the whole add-on off.
 
 import { evalSnippets, filterCompactRules } from "./autoconsent/autoconsent.mjs";
-import { bootstrapPlan, groupSelectors } from "./bootstrap-rules.mjs";
+import { bootstrapPlan, planSignals } from "./bootstrap-rules.mjs";
 
 const CONFIG = {
   enabled: true,
@@ -57,8 +57,11 @@ async function onMessage(msg, sender) {
     case "whimsyCookieBootstrap": {
       const plan = bootstrapPlan(await frameRules(), sender.url, frameId === 0);
       if (plan) {
-        plan.selectors = groupSelectors(plan.selectors);
-        plan.chains = groupSelectors(plan.chains);
+        const selectors = planSignals(plan.selectors);
+        const chains = planSignals(plan.chains);
+        plan.selectors = selectors.always;
+        plan.chains = chains.always;
+        plan.named = [...selectors.named, ...chains.named.map(signal => ({ ...signal, chain: true }))];
       }
       return plan;
     }

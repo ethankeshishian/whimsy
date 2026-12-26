@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {pathToFileURL} from 'node:url';
 const base = process.cwd() + '/src/zen/whimsy/cookie-banners/';
-const {bootstrapPlan, DYNAMIC_SIGNALS, groupSelectors} = await import(pathToFileURL(base + 'bootstrap-rules.mjs'));
+const {bootstrapPlan, DYNAMIC_SIGNALS, groupSelectors, planSignals} = await import(pathToFileURL(base + 'bootstrap-rules.mjs'));
 const {default: AutoConsent, decodeRules, encodeRules, filterCompactRules} = await import(pathToFileURL(base + 'autoconsent/autoconsent.mjs'));
 const all = JSON.parse(fs.readFileSync(base + 'autoconsent/compact-rules.json'));
 let checks = 0;
@@ -88,6 +88,29 @@ latePlan.chains = groupSelectors(latePlan.chains);
 ok(latePlan.selectors.every(s => !s.includes(incomplete) || s.endsWith(incomplete)),
   'real filtered plan isolates the EOF-recovered selector');
 
+// Each selector is filed under a name it can't match without, or always run.
+const filed = selector => planSignals([selector]);
+for (const [selector, named] of [
+  ['#Banner', [['banner', '#Banner']]],
+  ['div.a > #longest .bb', [['longest', 'div.a > #longest .bb']]],
+  ['.one, #two', [['one', '.one'], ['two', '#two']]],
+  ['.box:not(.hidden, .gone):has(> a[href="#x,y"])', [['box', '.box:not(.hidden, .gone):has(> a[href="#x,y"])']]],
+  ['.same,div.same', [['same', '.same,div.same']]],
+]) {
+  eq(filed(selector), {always: [], named: named.map(([name, css]) => ({name, selector: css}))}, selector + ' needs a name');
+}
+for (const selector of ['cookie-banner', ':is(.a, #b) button', ':not(.shown)', '[class*=".x"]', '#a\\:b', '.a /* , .c */ .b', '.caf\u00e9', incomplete, 'xpath//div[@id="a"]']) {
+  eq(filed(selector), {always: [selector], named: []}, selector + ' always runs');
+}
+for (const mainFrame of [true, false]) {
+  const plan = bootstrapPlan(filterCompactRules(all, {url: lateURL, mainFrame}), lateURL, mainFrame);
+  const {always, named} = planSignals(plan.selectors);
+  const kept = [...always, ...named.map(n => n.selector)].join(',');
+  // The stand-in parser above rejects a valid selector holding `incomplete`.
+  eq(plan.selectors.filter(s => !s.includes(incomplete) && !s.split(',').every(part => kept.includes(part.trim()))), [],
+    'every signal is filed somewhere');
+}
+
 const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
 function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
   let now = 0, next = 1, full = false, style = null, observer, finishLoad;
@@ -133,7 +156,8 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
       }};
     },
     querySelector(s) { queries++; return elements.get(s)?.[0] || (matches.has(s) ? {} : null); },
-    querySelectorAll(s) { queries++; return elements.get(s) || (matches.has(s) ? [{}] : []); },
+    // Reading names isn't a signal query: only those are counted.
+    querySelectorAll(s) { if (s === '[id]' || s === '[class]') return elements.get(s) || []; queries++; return elements.get(s) || (matches.has(s) ? [{}] : []); },
     evaluate(s) { queries++; return {singleNodeValue: matches.has('xpath/' + s) ? {} : null}; },
     addEventListener: (n, f, o) => add(docEvents, n, f, o),
     removeEventListener: (n, f) => remove(docEvents, n, f),
@@ -187,7 +211,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
   };
 }
-const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], named: [], apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
 // Execute real empty-rules plans: keep a lightweight dynamic watch rather than
 // returning null (late CMPs still need to work), but never plan/request a load
 // merely because ordinary text mentions cookies.
@@ -319,6 +343,26 @@ for (const api of p.apis) {
   const s = surface({...p, selectors: ['xpath//div']}); await s.flush(); s.matches.add('xpath//div');
   s.mutate(); await s.advance(500); eq(s.full(), true, 'XPath signal');
 }
+// Signals that need a name are tried only when an element carries it, whatever
+// its case, among any others, and whether it was there at first or added later.
+for (const [attribute, value] of [['class', 'one\tCMP two'], ['id', 'cmp']]) {
+  const named = {...p, selectors: [], named: [{name: 'cmp', selector: '#cmp'}, {name: 'gone', selector: '#gone'}]};
+  const s = surface(named); await s.flush(); s.emitWin('load'); await s.advance(500);
+  s.matches.add('#cmp');
+  s.elements.set(`[${attribute}]`, [{getAttribute: () => 'cmps other'}]); s.mutate(); await s.advance(500);
+  eq(s.queries(), 0, 'no name on the page = no signal query'); eq(s.full(), false, 'no name = no load');
+  s.elements.set(`[${attribute}]`, [{getAttribute: () => 'other'}, {getAttribute: () => value}]);
+  s.mutate(); await s.advance(500);
+  eq(s.queries(), 1, 'only the named signal is tried'); eq(s.full(), true, 'the named signal loads');
+}
+{
+  const s = surface({...p, selectors: [], named: [{name: 'host', selector: '#host', chain: true}]}); await s.flush();
+  s.elements.set('[id]', [{getAttribute: () => 'host'}]);
+  s.elements.set('#host', [{localName: 'iframe', contentDocument: null}]); s.mutate(); await s.advance(500);
+  eq(s.full(), false, 'a named chain keeps its frame check');
+  s.elements.set('#host', [{localName: 'div'}]); s.mutate(); await s.advance(500);
+  eq(s.full(), true, 'a named chain the parent can read loads');
+}
 {
   const s = surface(p, {rejectLoad: true}); await s.flush(); s.matches.add('#cmp'); s.mutate(); await s.advance(500);
   eq(s.full(), false, 'denied load does not claim success'); eq(s.style(), null, 'denied load fails open');
@@ -444,6 +488,8 @@ const framePlan = await listener({type:'whimsyCookieBootstrap'}, sender);
 eq(framePlan.eager, false, 'background returns a lazy dynamic-only frame plan');
 eq(framePlan.textFallback, false, 'background keeps empty-rule generic text fallback disabled');
 const parentPlan = await listener({type:'whimsyCookieBootstrap'}, {...sender, frameId:0, url:lateURL});
+ok(parentPlan.named.some(signal => signal.name.includes('cookie') && !signal.chain) && parentPlan.named.some(signal => signal.chain),
+  'background files signals under the names they need');
 ok(parentPlan.chains.some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
 await listener({type:'whimsyCookieLoad'},sender);
 eq(injected[0].target,{tabId:12,documentIds:['frame-document']},'full scripts pinned to document, not reused frameId');

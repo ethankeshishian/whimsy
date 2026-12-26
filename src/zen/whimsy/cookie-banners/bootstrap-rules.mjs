@@ -82,6 +82,88 @@ export function groupSelectors(selectors) {
   return [...groups(css), ...xpath];
 }
 
+// The parts of a CSS selector list, each with one id or class name an element
+// on the page must carry for that part to match ("" when none is certain).
+// Only names outside brackets, strings, and :pseudo(...) arguments count, and
+// a selector this can't read for certain comes back whole, without a name.
+function selectorParts(selector) {
+  const whole = [{ css: selector, name: "" }];
+  if (/\\|\/\*/.test(selector)) {
+    return whole;
+  }
+  const parts = [];
+  const closers = [];
+  let start = 0;
+  let name = "";
+  const end = at => {
+    parts.push({ css: selector.slice(start, at).trim(), name });
+    start = at + 1;
+    name = "";
+  };
+  for (let i = 0; i < selector.length; i++) {
+    const c = selector[i];
+    if (c === '"' || c === "'") {
+      i = selector.indexOf(c, i + 1);
+      if (i < 0) {
+        return whole;
+      }
+    } else if (c === "(" || c === "[") {
+      closers.push(c === "(" ? ")" : "]");
+    } else if (c === ")" || c === "]") {
+      if (closers.pop() !== c) {
+        return whole;
+      }
+    } else if (!closers.length && c === ",") {
+      end(i);
+    } else if (!closers.length && (c === "#" || c === ".")) {
+      const found = /^[\w-]+/.exec(selector.slice(i + 1))?.[0] ?? "";
+      if (!found || selector.charCodeAt(i + 1 + found.length) > 127) {
+        return whole;
+      }
+      // The longest name is the least likely to be on an ordinary page.
+      if (found.length > name.length) {
+        name = found;
+      }
+      i += found.length;
+    }
+  }
+  end(selector.length);
+  return closers.length || parts.some(part => !part.css) ? whole : parts;
+}
+
+// A page is scanned several times, and nearly always has no consent popup, so
+// every signal is tried in full each time. Trying one means comparing it with
+// every element; looking a name up doesn't. `named` holds the selectors that
+// need an id or class, under that name in lowercase (a quirks-mode page ignores
+// its case); `always` holds the queries to run regardless. Together they match
+// exactly when `selectors` do.
+export function planSignals(selectors) {
+  const always = [];
+  const named = new Map();
+  for (const selector of selectors) {
+    // The same check, and the same dropped selectors, as groupSelectors.
+    if (selector.startsWith("xpath/") || !groupSelectors([selector]).length) {
+      always.push(selector);
+      continue;
+    }
+    for (const { css, name } of selectorParts(selector)) {
+      if (!name) {
+        always.push(css);
+        continue;
+      }
+      const key = name.toLowerCase();
+      if (!named.has(key)) {
+        named.set(key, new Set());
+      }
+      named.get(key).add(css);
+    }
+  }
+  return {
+    always: groupSelectors([...new Set(always)]),
+    named: [...named].map(([name, css]) => ({ name, selector: [...css].join(",") })),
+  };
+}
+
 function needsSignal(step) {
   if (step.negated || step.optional) {
     return false;
@@ -160,6 +242,6 @@ export function bootstrapPlan(compact, url, mainFrame) {
   }
   // Empty declarative rulesets retain dynamic watches, but generic cookie
   // text is not evidence of a dynamic CMP. Admiral has its own text signal.
-  return { selectors: [...selectors], chains: [...chains],
+  return { selectors: [...selectors], chains: [...chains], named: [],
     prehide: [...prehide].join(","), eager, apis: [...apis], textFallback, admiralText };
 }

@@ -15,6 +15,7 @@
   let loadTimers = [];
   let fullText = false;
   const added = new Set();
+  const named = Map.groupBy(plan.named, ({ name }) => name);
   const timing = { checks: [1000, 3000, 10000], end: 60000 };
   let prehideTimer = 0;
   let style;
@@ -76,6 +77,30 @@
     }
   }
 
+  // The queries worth running now: those for a name some element carries, and
+  // those that need no name. planSignals explains why this misses nothing.
+  function queries() {
+    const found = new Set();
+    for (const attribute of ["id", "class"]) {
+      const seen = new Set();
+      for (const element of document.querySelectorAll(`[${attribute}]`)) {
+        const value = element.getAttribute(attribute);
+        if (seen.has(value)) {
+          continue;
+        }
+        seen.add(value);
+        for (const name of value.toLowerCase().split(/[\t\n\f\r ]+/)) {
+          if (named.has(name)) {
+            found.add(name);
+          }
+        }
+      }
+    }
+    return [...[...found].flatMap(name => named.get(name)),
+      ...plan.selectors.map(selector => ({ selector })),
+      ...plan.chains.map(selector => ({ selector, chain: true }))];
+  }
+
   async function load() {
     if (!active || loading || loaded) {
       return;
@@ -133,8 +158,7 @@
     added.clear();
     fullText = false;
     // Broad text signals only load the real detectors, never choose consent.
-    if (plan.eager || apiPresent() || plan.selectors.some(selector => matches(selector)) ||
-        plan.chains.some(selector => matches(selector, true)) ||
+    if (plan.eager || apiPresent() || queries().some(({ selector, chain }) => matches(selector, chain)) ||
         (plan.textFallback && /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) ||
         (plan.admiralText && /Admiral/i.test(text))) {
       load();
