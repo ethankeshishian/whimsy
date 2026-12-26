@@ -532,8 +532,17 @@ NSDictionary* HelpersSeenStatus() {
 // Gate 3: the external message pump. CEF asks for work from any thread
 // (OnScheduleMessagePumpWork); every CefDoMessageLoopWork runs on Gecko's
 // main thread, never re-entrantly.
-
-constexpr int64_t kMaxPumpDelayMs = 1000 / 30;
+//
+// CEF can forget to ask (cefclient's MainMessageLoopExternalPump keeps a 30
+// per second tick for that), but a tick that never slows wakes the main
+// thread 30 times a second until Whimsy quits, even after the last Chromium
+// tab closes. So it slows down once CEF hasn't asked for work for a while,
+// and CEF's own requests, now or later, still run on time.
+constexpr int64_t kBusyTickMs = 1000 / 30;
+constexpr int64_t kIdleTickMs = 1000;
+constexpr double kBusyForMs = 2000;
+double gLastAskedMs = 0;  // when CEF last asked for work right away
+double gAskedForMs = 0;   // when the work CEF asked for later is due, or 0
 bool gInWork = false;
 bool gReentryPending = false;
 bool gTimerArmed = false;
@@ -558,7 +567,18 @@ void PumpTimerFired(nsITimer*, void*) {
   PerformWork();
 }
 
-void ArmPumpTimer(int64_t aDelayMs) {
+int64_t PumpDelayMs() {
+  const double now = NowMs();
+  int64_t delay = gShuttingDown || now - gLastAskedMs < kBusyForMs
+                      ? kBusyTickMs
+                      : kIdleTickMs;
+  if (gAskedForMs) {
+    delay = std::min(delay, int64_t(std::ceil(gAskedForMs - now)));
+  }
+  return delay;
+}
+
+void ArmPumpTimer() {
   if (gState != CefState::Ready || gFinishingShutdown) {
     return;
   }
@@ -571,7 +591,7 @@ void ArmPumpTimer(int64_t aDelayMs) {
   gTimerArmed = true;
   gPumpTimer->InitWithNamedFuncCallback(
       PumpTimerFired, nullptr,
-      uint32_t(std::clamp<int64_t>(aDelayMs, 1, kMaxPumpDelayMs)),
+      uint32_t(std::clamp<int64_t>(PumpDelayMs(), 1, kIdleTickMs)),
       nsITimer::TYPE_ONE_SHOT, "WhimsyChromium::Pump"_ns);
 }
 
@@ -581,13 +601,18 @@ void ScheduleWork(int64_t aDelayMs) {
       NS_DispatchToMainThread(
           NS_NewRunnableFunction("WhimsyChromium::Work", [] {
             gImmediatePending = false;
+            gLastAskedMs = NowMs();
             PerformWork();
           }));
     }
     return;
   }
   NS_DispatchToMainThread(NS_NewRunnableFunction(
-      "WhimsyChromium::ArmPump", [aDelayMs] { ArmPumpTimer(aDelayMs); }));
+      "WhimsyChromium::ArmPump", [due = NowMs() + double(aDelayMs)] {
+        // A new request replaces the last one.
+        gAskedForMs = due;
+        ArmPumpTimer();
+      }));
 }
 
 void PerformWork() {
@@ -608,6 +633,9 @@ void PerformWork() {
   gInWork = true;
   gWorkCalls++;
   double t0 = NowMs();
+  if (gAskedForMs <= t0) {
+    gAskedForMs = 0;
+  }
   gCef.do_message_loop_work();
   double ms = NowMs() - t0;
   gWorkTotalMs += ms;
@@ -616,10 +644,8 @@ void PerformWork() {
   if (gReentryPending) {
     gReentryPending = false;
     ScheduleWork(0);
-  } else if (!gTimerArmed) {
-    // As cefclient's MainMessageLoopExternalPump: keep a slow tick so work
-    // CEF forgot to schedule still runs.
-    ArmPumpTimer(kMaxPumpDelayMs);
+  } else {
+    ArmPumpTimer();
   }
 }
 

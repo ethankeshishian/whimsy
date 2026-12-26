@@ -1811,3 +1811,47 @@ add_parity_task(async function test_login_submit_offers_to_save() {
     await SpecialPowers.popPrefEnv();
   }
 });
+
+// Chromium's work runs on Whimsy's main thread. Once it has nothing to do,
+// it mustn't keep waking that thread many times a second, least of all after
+// its last tab closed, and what comes next still runs right away.
+add_parity_task(async function a_quiet_chromium_rests() {
+  if (!requireChromium()) {
+    return;
+  }
+  const measure = async what => {
+    await timeout(5000);
+    const cpu = async () => (await ChromeUtils.requestProcInfo()).cpuTime / 1e6;
+    const from = { pump: stats().pump, cpu: await cpu(), at: ChromeUtils.now() };
+    await timeout(5000);
+    const to = { pump: stats().pump, cpu: await cpu(), at: ChromeUtils.now() };
+    const seconds = (to.at - from.at) / 1000;
+    const perSecond = n => Math.round((n / seconds) * 100) / 100;
+    const result = {
+      what,
+      wakesPerSecond: perSecond(to.pump.workCalls - from.pump.workCalls),
+      askedPerSecond: perSecond(to.pump.scheduleCalls - from.pump.scheduleCalls),
+      workMsPerSecond: perSecond(to.pump.workTotalMs - from.pump.workTotalMs),
+      cpuMsPerSecond: perSecond(to.cpu - from.cpu),
+    };
+    info(`PUMP ${JSON.stringify(result)}`);
+    return result;
+  };
+  const other = gBrowser.selectedTab;
+  const tab = await openChromiumTab();
+  const still = await measure("a still page");
+  const answered = ChromeUtils.now();
+  Assert.equal(await evalIn(tab, "document.title"), "Parity One", "The page answers");
+  info(`PUMP answer after resting ${Math.round(ChromeUtils.now() - answered)} ms`);
+  gBrowser.selectedTab = other;
+  const hidden = await measure("a page in the background");
+  BrowserTestUtils.removeTab(tab);
+  await TestUtils.waitForCondition(() => stats().openBrowsers == 0, "the browser closed");
+  const closed = await measure("no Chromium tab");
+  const opened = ChromeUtils.now();
+  await openChromiumTab();
+  info(`PUMP open after resting ${Math.round(ChromeUtils.now() - opened)} ms`);
+  for (const { what, wakesPerSecond } of [still, hidden, closed]) {
+    Assert.less(wakesPerSecond, 10, `Chromium rests with ${what}`);
+  }
+});
