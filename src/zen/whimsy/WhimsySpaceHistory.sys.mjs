@@ -85,6 +85,11 @@ export const WhimsySpaceHistory = {
     this._initialized = true;
     this._placesListener = events => {
       // Copy event data before crossing an async boundary.
+      // Places delivers a whole removal as one batch (e.g. every page a
+      // multi-URL history.remove() call erases lands in one `events` array).
+      // One prune() after the loop sees the batch's final state already, so
+      // it's enough; a batch of only page-visited events must not prune.
+      let needsPrune = false;
       for (const event of events) {
         if (event.type === "page-visited") {
           if (event.hidden) {
@@ -102,8 +107,11 @@ export const WhimsySpaceHistory = {
             }, delay);
           }
         } else {
-          this.enqueue(() => this.prune()).catch(console.error);
+          needsPrune = true;
         }
+      }
+      if (needsPrune) {
+        this.enqueue(() => this.prune()).catch(console.error);
       }
     };
     lazy.PlacesUtils.observers.addListener(EVENTS, this._placesListener);
