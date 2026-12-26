@@ -178,5 +178,51 @@ printf 'CFLAGS=%s\\nCXXFLAGS=%s\\nLDFLAGS=%s\\nCARGO_BUILD_JOBS=%s\\nCARGO_RUSTC
         self.assertEqual(common.read_text(), before)
 
 
+class DetectSupersededTests(unittest.TestCase):
+    """detect_superseded turns a Whimsy feature off when Zen ships the same
+    thing. It remembers its answers, so a change to Zen's files or to a
+    detector must still be noticed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.zen = self.root / "src/zen/a.mjs"
+        self.zen.parent.mkdir(parents=True)
+        self.zen.write_text("gZenThing.start();\nfoo(); // Whimsy hook\n")
+        self.cache = self.root / ".surfer/detect-cache.json"
+        for name, value in (("ROOT", str(self.root)), ("DETECT_CACHE", str(self.cache)),
+                            ("upstream_files", lambda under: ["src/zen/a.mjs"])):
+            patch = mock.patch.object(overlay, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def found(self, *detect):
+        with mock.patch.object(overlay, "FEATURES", [{"id": "x", "title": "X", "detect": list(detect)}]):
+            return [hit["found_in"] for hit in overlay.detect_superseded()]
+
+    def test_finds_a_match_the_same_way_from_the_cache(self):
+        detect = [("src/zen", "nothing like this"), ("src/zen", r"gZenThing\.start")]
+        self.assertEqual(self.found(*detect), ["src/zen/a.mjs"])
+        self.assertTrue(self.cache.exists())
+        with mock.patch.object(overlay.re, "compile", side_effect=AssertionError("searched again")):
+            self.assertEqual(self.found(*detect), ["src/zen/a.mjs"])
+
+    def test_ignores_lines_whimsy_added(self):
+        self.assertEqual(self.found(("src/zen", r"foo\(")), [])
+
+    def test_a_changed_file_or_pattern_is_searched_again(self):
+        self.assertEqual(self.found(("src/zen", "newFeature")), [])
+        self.zen.write_text("newFeature();\n")
+        self.assertEqual(self.found(("src/zen", "newFeature")), ["src/zen/a.mjs"])
+        self.assertEqual(self.found(("src/zen", "otherFeature")), [])
+
+    def test_a_damaged_cache_is_ignored(self):
+        self.cache.parent.mkdir(parents=True)
+        for text in ("{broken", "[1, 2]"):
+            self.cache.write_text(text)
+            self.assertEqual(self.found(("src/zen", "gZenThing")), ["src/zen/a.mjs"])
+
+
 if __name__ == "__main__":
     unittest.main()
