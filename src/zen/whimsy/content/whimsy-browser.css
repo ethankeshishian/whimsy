@@ -347,6 +347,14 @@ zen-workspace > .whimsy-newtab-dock {
   }
 }
 
+/* A list that overflows always shows its scrollbar, so say so. With Zen's
+   "auto", a scrollbar that takes up width makes the engine try the list both
+   with and without it, and every tab in the space lays out again each time
+   one opens, closes, or moves. */
+zen-workspace > arrowscrollbox[overflowing]::part(scrollbox) {
+  overflow-y: scroll;
+}
+
 /* A hairline once tabs scroll underneath, so the dock reads as fixed. */
 zen-workspace:has(> arrowscrollbox[overflowing]) > .whimsy-newtab-dock {
   border-top-color: color-mix(in srgb, currentColor 10%, transparent);
