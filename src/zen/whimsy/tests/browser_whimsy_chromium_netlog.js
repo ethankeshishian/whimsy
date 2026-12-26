@@ -285,7 +285,8 @@ registerCleanupFunction(() => {
 });
 
 // Chromium copies the whole running app into the user's temporary files at
-// every start (MacAppCodeSignClone), about 290 MB each, and left the copies.
+// every start (MacAppCodeSignClone) and left copies behind. Once the app is
+// replaced, they hold on to the old version's disk space.
 add_task(async function test_chromium_leaves_no_copy_of_the_app() {
   Assert.ok(spike(), "the Chromium engine service is in this build");
   const init = JSON.parse(spike().initializeForTesting());
