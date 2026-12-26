@@ -1,7 +1,7 @@
 #!/bin/sh
 # After a build: run the Whimsy tests and Zen's tab/UI suites, and save
 # screenshots of the real window to $WHIMSY_SHOTS (default .surfer/shots).
-#   sh whimsy/verify.sh          everything (3 memory-limited parallel chunks)
+#   sh whimsy/verify.sh          everything (3 memory-limited parallel browsers)
 #   sh whimsy/verify.sh --list   print the full file inventory without running
 # WHIMSY_VERIFY_CHUNKS lowers concurrency (1-3); all ship gates share this path.
 #   sh whimsy/verify.sh quick    Whimsy tests + screenshots only

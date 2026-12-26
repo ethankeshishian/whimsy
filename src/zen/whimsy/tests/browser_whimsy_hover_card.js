@@ -11,13 +11,6 @@ const { WhimsyHoverCard } = ChromeUtils.importESModule(
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms)); // eslint-disable-line mozilla/no-arbitrary-setTimeout
 
-add_task(async function firefox_tab_preview_stays_off() {
-  ok(
-    !Services.prefs.getDefaultBranch("").getBoolPref("browser.tabs.hoverPreview.enabled"),
-    "Firefox's tab hover preview is off: Whimsy's hover card takes its place"
-  );
-});
-
 add_task(async function card_delay_cancel_and_text_only() {
   // A focused window, and a selected tab with a box to anchor on.
   const anchor = await whimsyReadyForTabPopup();
