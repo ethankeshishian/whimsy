@@ -113,11 +113,12 @@ export const WhimsyTreeTabs = {
         tab.linkedBrowser.browsingContext?.usePrivateBrowsing ? opener : null;
   },
 
-  depthOf(tab) {
+  // `openerOf` in these three lets render() look each opener up once.
+  depthOf(tab, openerOf = t => this.openerOf(t)) {
     let depth = 0;
     let current = tab;
     while (depth < MAX_DEPTH) {
-      const opener = this.openerOf(current);
+      const opener = openerOf(current);
       if (!opener) {
         break;
       }
@@ -127,14 +128,14 @@ export const WhimsyTreeTabs = {
     return depth;
   },
 
-  rootOf(tab) {
-    return this.ancestorsOf(tab).at(-1) ?? tab;
+  rootOf(tab, openerOf) {
+    return this.ancestorsOf(tab, openerOf).at(-1) ?? tab;
   },
 
-  ancestorsOf(tab) {
+  ancestorsOf(tab, openerOf = t => this.openerOf(t)) {
     const seen = new Set([tab]);
     const result = [];
-    for (let parent = this.openerOf(tab); parent && !seen.has(parent); parent = this.openerOf(parent)) {
+    for (let parent = openerOf(tab); parent && !seen.has(parent); parent = openerOf(parent)) {
       result.push(parent);
       seen.add(parent);
     }
@@ -460,11 +461,23 @@ export const WhimsyTreeTabs = {
   // restoring from the Archive reconstructs it).
   descendantsOf(win, tab) {
     const result = [];
+    const children = new Map();
+    for (const t of win.gBrowser.tabs) {
+      if (t == tab) {
+        continue;
+      }
+      const opener = this.openerOf(t);
+      if (!children.has(opener)) {
+        children.set(opener, []);
+      }
+      children.get(opener).push(t);
+    }
+    const seen = new Set([tab]);
     const stack = [tab];
     while (stack.length) {
-      const current = stack.pop();
-      for (const t of win.gBrowser.tabs) {
-        if (t != tab && !result.includes(t) && this.openerOf(t) == current) {
+      for (const t of children.get(stack.pop()) ?? []) {
+        if (!seen.has(t)) {
+          seen.add(t);
           result.push(t);
           stack.push(t);
         }
@@ -503,6 +516,15 @@ export const WhimsyTreeTabs = {
     }
     const islands = this.style == "islands";
     win.document.documentElement.setAttribute("whimsy-tree-tabs", islands ? "islands" : "tree");
+    // Openers can't change while this runs.
+    const openers = new Map();
+    const openerOf = tab => {
+      if (!openers.has(tab)) {
+        openers.set(tab, this.openerOf(tab));
+      }
+      return openers.get(tab);
+    };
+    const parents = new Set(gBrowser.tabs.map(openerOf));
     for (const tab of gBrowser.tabs) {
       if (!this.eligible(tab)) {
         tab.removeAttribute("whimsy-tree-hidden");
@@ -514,15 +536,15 @@ export const WhimsyTreeTabs = {
       }
       // Selection through search/history or Ctrl+Tab reveals the branch.
       if (tab.selected) {
-        for (const parent of this.ancestorsOf(tab)) {
+        for (const parent of this.ancestorsOf(tab, openerOf)) {
           parent.removeAttribute("whimsy-tree-collapsed");
         }
       }
     }
     for (const tab of gBrowser.tabs.filter(t => this.eligible(t))) {
-      const depth = this.depthOf(tab);
-      const hasChildren = this.hasChildren(win, tab);
-      this.setTreeHidden(tab, this.ancestorsOf(tab).some(t => t.hasAttribute("whimsy-tree-collapsed")));
+      const depth = this.depthOf(tab, openerOf);
+      const hasChildren = parents.has(tab);
+      this.setTreeHidden(tab, this.ancestorsOf(tab, openerOf).some(t => t.hasAttribute("whimsy-tree-collapsed")));
       let button = tab.querySelector(".whimsy-tree-toggle");
       if (hasChildren && !button) {
         button = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
@@ -541,7 +563,7 @@ export const WhimsyTreeTabs = {
       tab.setAttribute("whimsy-tree-depth", islands ? Math.min(depth, 1) : depth);
       tab.toggleAttribute("whimsy-tree-has-children", hasChildren);
       if (depth > 0) {
-        tab.style.setProperty("--whimsy-tree-color", this.colorFor(this.rootOf(tab)));
+        tab.style.setProperty("--whimsy-tree-color", this.colorFor(this.rootOf(tab, openerOf)));
       } else {
         tab.style.removeProperty("--whimsy-tree-color");
       }
