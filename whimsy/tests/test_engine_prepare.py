@@ -102,9 +102,10 @@ class StaleEngineTests(unittest.TestCase):
         for path in sorted(src.rglob("*")):
             rel = path.relative_to(src).as_posix()
             if path.suffix == ".patch":
-                if subprocess.run(["git", "apply", "-R", "--check", str(path)], cwd=self.engine,
-                                  capture_output=True).returncode != 0:
-                    run(self.engine, "git", "apply", str(path))
+                # surfer takes every patch off (failing quietly when it isn't
+                # on) and puts it back, so each patched file is rewritten.
+                subprocess.run(["git", "apply", "-R", str(path)], cwd=self.engine, capture_output=True)
+                run(self.engine, "git", "apply", str(path))
             elif path.is_file():
                 target = self.engine / rel
                 if target.exists() or target.is_symlink():
@@ -207,6 +208,28 @@ class StaleEngineTests(unittest.TestCase):
         self.assertEqual((self.engine / "a.cpp").stat().st_mtime_ns, old)
         self.assertNotEqual((self.engine / "b.cpp").stat().st_mtime_ns, old)
 
+    def test_other_files_the_import_rewrites_keep_their_timestamps(self):
+        self.engine.mkdir()
+        run(self.engine, "git", "init", "-q")
+        self.write(self.engine, "a.cpp", "a\n")
+        self.write(self.engine, "b.cpp", "b\n")
+        run(self.engine, "git", "add", ".")
+        commit(self.engine, "Firefox")
+        self.make_patch("b.patch", {"b.cpp": "b\npatched\n"})
+        same = ["modules/libpref/init/zen-static-prefs.inc", "browser/branding/release/moz.build", "a.cpp"]
+        changed = "browser/app/profile/zen.js"
+        self.write(self.root, ".surfer/engine-overrides.json", '{"paths": ["a.cpp"]}')
+        old = 1_600_000_000_000_000_000
+        for rel in same + [changed]:
+            os.utime(self.write(self.engine, rel, "before\n"), ns=(old, old))
+        prepare.main()
+        for rel in same:
+            self.write(self.engine, rel, "before\n")
+        self.write(self.engine, changed, "after\n")
+        prepare.finish()
+        for rel in same:
+            self.assertEqual((self.engine / rel).stat().st_mtime_ns, old, rel)
+        self.assertNotEqual((self.engine / changed).stat().st_mtime_ns, old)
 
     def test_a_lanes_patch_stacked_on_an_owned_file_is_removed(self):
         """dev patches nsImageFrame.cpp too; the lane's extra patch on top must still go."""
@@ -235,7 +258,7 @@ class StaleEngineTests(unittest.TestCase):
         self.surfer_import()
         self.assertEqual((self.engine / "layout/nsImageFrame.cpp").read_text(), dev_text)
 
-        # An intact lone patch is left alone: same contents, same timestamp.
+        # An unchanged patch: same contents, same timestamp.
         old = 1_600_000_000_000_000_000
         os.utime(self.engine / "layout/nsImageFrame.cpp", ns=(old, old))
         self.surfer_import()
