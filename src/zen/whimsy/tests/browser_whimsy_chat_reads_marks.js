@@ -264,3 +264,46 @@ add_task(async function test_marks_dont_mint_keys() {
   ok(!plain.hasAttribute("whimsy-chat-reads"), "It has no badge");
   BrowserTestUtils.removeTab(plain);
 });
+
+// With the chat open, the marks refresh on every tab opened, closed, or
+// selected. They only need to know which tabs the chat reads, so no page is
+// asked for its text again.
+add_task(async function test_marks_never_read_a_page() {
+  const { WhimsyChatContextUI } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChatContextUI.sys.mjs");
+  const other = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER);
+  const tab = await openOn();
+  const dataTransfer = new DataTransfer();
+  dataTransfer.mozSetDataAt("application/x-moz-tabbrowser-tab", other, 0);
+  part(".whimsy-chat-composer").dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  await TestUtils.waitForCondition(() => other.hasAttribute("whimsy-chat-reads"), "Attached and marked");
+  await WhimsyChatContextUI.render(chat());
+
+  const { extract } = WhimsyAIContext;
+  let reads = 0;
+  WhimsyAIContext.extract = function (...args) {
+    reads++;
+    return extract.apply(this, args);
+  };
+  try {
+    const extra = Array.from({ length: 5 }, () => BrowserTestUtils.addTab(gBrowser, "about:blank"));
+    for (const t of extra) {
+      BrowserTestUtils.removeTab(t);
+    }
+    await WhimsyChatContextUI.markReadTabs(window);
+    is(reads, 0, "Opening and closing tabs reads no page");
+    ok(other.hasAttribute("whimsy-chat-reads"), "The added tab keeps its mark");
+    ok(!tab.hasAttribute("whimsy-chat-reads"), "The selected tab still has none");
+
+    const ids = async opts => (await WhimsyChatContextUI.contextFor(chat(), chat().thread, null, opts)).chips.map(c => `${c.id} ${c.sourceId}`);
+    Assert.deepEqual(await ids({ identity: true }), await ids({}), "The marks go by the same tabs a full read finds");
+    is(reads, 2, "A full read still reads both pages");
+
+    reads = 0;
+    await WhimsyChatContextUI.render(chat());
+    is(reads, 2, "Drawing the chips reads each page once");
+    ok(part(".whimsy-chat-chip[data-kind='tab'] .whimsy-chat-chip-count"), "They still show what the page holds");
+  } finally {
+    WhimsyAIContext.extract = extract;
+  }
+  await closeAll(tab, other);
+});

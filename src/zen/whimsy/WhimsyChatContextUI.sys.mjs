@@ -173,12 +173,12 @@ export const WhimsyChatContextUI = {
   // ---- What the chat reads ----
 
   /** The base context of the chat's tab (each pane of a split). */
-  async baseFor(panel, thread) {
+  async baseFor(panel, thread, { identity = false } = {}) {
     const tab = thread?.kind == "tab" && !thread.closedTab ? lazy.WhimsyChatThreads.tabOf(thread) ?? (thread.draft ? panel.win.gBrowser.selectedTab : null) : null;
     if (!tab) {
       return emptyContext();
     }
-    const ctx = await lazy.WhimsyAIContext.forSplit(tab);
+    const ctx = await lazy.WhimsyAIContext.forSplit(tab, { identity });
     return { ...emptyContext(), ...ctx, chips: [...ctx.chips], parts: [...ctx.parts], leftOut: { ...emptyContext().leftOut, ...ctx.leftOut }, widened: [...(ctx.widened ?? [])] };
   },
 
@@ -192,11 +192,12 @@ export const WhimsyChatContextUI = {
    *   trip). Only for display refreshes (the chip bar, the sparkle
    *   badge) that show counts and tab identity, never page text. Sending
    *   a message never passes `light`, so it always re-reads fresh text.
+   * @param {boolean} [opts.identity] Only which tabs it is, see `contextFor`.
    */
-  async addedContext(win, desc, prompt, { light = false } = {}) {
+  async addedContext(win, desc, prompt, { light = false, identity = false } = {}) {
     if (desc.kind == "tab") {
       const tab = tabByKey(win, desc.tabKey);
-      return tab ? lazy.WhimsyAIContext.forTab(tab) : emptyContext();
+      return tab ? lazy.WhimsyAIContext.forTab(tab, { identity }) : emptyContext();
     }
     if (desc.kind == "tabs") {
       const ctx = await lazy.WhimsyAIContext.allTabs(prompt ?? "", win, { light });
@@ -215,6 +216,9 @@ export const WhimsyChatContextUI = {
       return lazy.WhimsyVideoSummary.contextFor(win, desc);
     }
     if (desc.kind == "file") {
+      if (identity) {
+        return emptyContext();  // a file is no tab
+      }
       let text = "";
       try {
         text = /\.pdf$/i.test(desc.path) ? "" : (await IOUtils.readUTF8(desc.path)).slice(0, FILE_CHARS);
@@ -239,13 +243,15 @@ export const WhimsyChatContextUI = {
    *
    * @param {object} [opts]
    * @param {boolean} [opts.light] Default: `prompt == null`.
+   * @param {boolean} [opts.identity] Only which tabs would be read: no page
+   *   is asked for its text, and chips carry no counts. For the badges.
    */
-  async contextFor(panel, thread, prompt = null, { light = prompt == null } = {}) {
+  async contextFor(panel, thread, prompt = null, { light = prompt == null, identity = false } = {}) {
     const { win } = panel;
     const state = this.stateOf(thread);
-    const ctx = await this.baseFor(panel, thread);
+    const ctx = await this.baseFor(panel, thread, { identity });
     for (const desc of state.added) {
-      addInto(ctx, await this.addedContext(win, desc, prompt, { light }));
+      addInto(ctx, await this.addedContext(win, desc, prompt, { light, identity }));
     }
     const live = liveChips.get(win);
     if (live) {
@@ -295,7 +301,8 @@ export const WhimsyChatContextUI = {
     const thread = panel?.isOpen ? panel.thread : null;
     const keys = new Set();
     if (thread && !lazy.WhimsyAIContext.isPrivate(selected)) {
-      const ctx = await this.contextFor(panel, thread);
+      // Runs on every tab opened, closed, or selected, so it never reads a page.
+      const ctx = await this.contextFor(panel, thread, null, { identity: true });
       for (const chip of ctx.chips) {
         if ((chip.kind == "tab" || chip.kind == "pane" || chip.kind == "pdf") && chip.sourceId) {
           keys.add(chip.sourceId);
