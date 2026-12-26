@@ -79,7 +79,7 @@
   // Whether any signal is on the page. planSignals explains why looking up the
   // page's ids and classes first misses nothing.
   function signalPresent() {
-    const present = new Set();
+    const tried = new Set();
     for (const attribute of ["id", "class"]) {
       const seen = new Set();
       for (const element of document.querySelectorAll(`[${attribute}]`)) {
@@ -89,16 +89,19 @@
         }
         seen.add(value);
         for (const name of value.toLowerCase().split(/[\t\n\f\r ]+/)) {
-          if (plan.named.has(name) || plan.namedChains.has(name)) {
-            present.add(name);
+          const signals = plan.named.get(name);
+          const chains = plan.namedChains.get(name);
+          if ((!signals && !chains) || tried.has(name)) {
+            continue;
+          }
+          tried.add(name);
+          if (signals?.some(signal => matches(signal)) || chains?.some(signal => matches(signal, true))) {
+            return true;
           }
         }
       }
     }
-    const names = [...present];
-    return names.some(name => plan.named.get(name)?.some(signal => matches(signal))) ||
-      names.some(name => plan.namedChains.get(name)?.some(signal => matches(signal, true))) ||
-      plan.selectors.some(signal => matches(signal)) ||
+    return plan.selectors.some(signal => matches(signal)) ||
       plan.chains.some(signal => matches(signal, true));
   }
 

@@ -85,8 +85,8 @@ add_task(async function test_same_answers() {
   Assert.deepEqual(result.different, [], "Trying only the signals a page can match changes no answer");
 });
 
-// A page with thousands of elements and no banner tries almost no signal, and
-// one added late, under a name in another case on a quirks page, is still seen.
+// A page without a banner tries few of the signals, and a banner added late,
+// under a name in another case on a quirks page, is still seen.
 add_task(async function test_page_without_a_banner() {
   const addon = await AddonManager.getAddonByID(WhimsyCookieBanners.ADDON_ID);
   const files = {};

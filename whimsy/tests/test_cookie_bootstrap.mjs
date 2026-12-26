@@ -108,9 +108,10 @@ for (const selector of ['cookie-banner', ':is(.a, #b) button', ':not(.shown)', '
 for (const mainFrame of [true, false]) {
   const plan = bootstrapPlan(filterCompactRules(all, {url: lateURL, mainFrame}), lateURL, mainFrame);
   const {always, named} = planSignals(plan.selectors);
-  const kept = [...always, ...[...named.values()].flat()].join(',');
+  const pieces = signal => signal.split(',').map(piece => piece.trim());
+  const kept = new Set([...always, ...[...named.values()].flat()].flatMap(pieces));
   // The stand-in parser above rejects a valid selector holding `incomplete`.
-  eq(plan.selectors.filter(s => !s.includes(incomplete) && !s.split(',').every(part => kept.includes(part.trim()))), [],
+  eq(plan.selectors.filter(s => !s.includes(incomplete) && !pieces(s).every(piece => kept.has(piece))), [],
     'every signal is filed somewhere');
 }
 
