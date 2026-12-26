@@ -70,6 +70,7 @@ Whimsy's version is Zen's version plus a Whimsy revision: `1.24b-w3` (`whimsy/ve
 
 ## Gotchas
 
+- Search with `git grep -P 'a|b'`, never `-E` or `\|`. On this Mac the other engine takes hundreds of megabytes for two alternatives and gigabytes for twenty (`-P` takes 40 MB and up to 16 times less time). For a long list of fixed names, use `git grep -F -f <file>`.
 - Export engine edits with `npx surfer export <path>`, then rename the patch to `whimsy-*.patch`.
 - Missing Zen strings make a window's whole Fluent bundle fail (blank menus, dead shortcuts). Tests run with `intl.l10n.strict`, where one bad id or a null argument blanks its whole batch.
 - Keep Zen's `zen` code names in Zen code.
