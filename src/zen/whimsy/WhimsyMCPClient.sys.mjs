@@ -159,7 +159,7 @@ export const WhimsyMCPClient = {
       return null;
     }
     if (!response.ok) {
-      throw new WhimsyMCPError(response.status == 404 || response.status == 405 ? "not-mcp" : "failed", `HTTP ${response.status}`);
+      throw new WhimsyMCPError(response.status == 404 || response.status == 405 ? "not-mcp" : "failed", `HTTP ${response.status}`, { status: response.status });
     }
     const type = response.headers.get("Content-Type") ?? "";
     const sse = type.includes("text/event-stream");
@@ -201,8 +201,8 @@ export const WhimsyMCPClient = {
     return reply.result ?? {};
   },
 
-  /** initialize + tools/list: {name, title, tools: [{name, description, inputSchema}], session}. */
-  async connect(input, { headers = {}, signal } = {}) {
+  /** initialize: {session, info}. The session is what later requests go through. */
+  async open(input, { headers = {}, signal } = {}) {
     const url = mcpUrl(input);
     if (!url) {
       throw new WhimsyMCPError("bad-url");
@@ -218,6 +218,12 @@ export const WhimsyMCPClient = {
       throw new WhimsyMCPError("not-mcp");
     }
     await this.request(session, "notifications/initialized", {}, { notify: true, signal }).catch(() => {});
+    return { session, info: init.serverInfo ?? {} };
+  },
+
+  /** initialize + tools/list: {name, title, tools: [{name, description, inputSchema}], session}. */
+  async connect(input, { headers = {}, signal } = {}) {
+    const { session, info } = await this.open(input, { headers, signal });
     const tools = [];
     let cursor;
     for (let page = 0; page < 10; page++) {
@@ -228,14 +234,36 @@ export const WhimsyMCPClient = {
         break;
       }
     }
-    const info = init.serverInfo ?? {};
-    return { name: String(info.title || info.name || url.hostname).slice(0, 60), tools, session };
+    return { name: String(info.title || info.name || new URL(session.url).hostname).slice(0, 60), tools, session };
   },
 
-  /** Calls one tool and returns its text. */
-  async callTool(input, name, args = {}, { headers = {}, signal } = {}) {
-    const { session } = await this.connect(input, { headers, signal });
-    const result = await this.request(session, "tools/call", { name, arguments: args }, { signal });
+  /**
+   * Calls one tool and returns its text. `held` ({ session }) carries the
+   * server's open session from one call to the next: a run's calls share it
+   * instead of each opening their own. A server that no longer knows the
+   * session refuses the request unread (404 by the spec, 400 from some), so
+   * that call opens a new one and asks again, once.
+   */
+  async callTool(input, name, args = {}, { headers = {}, signal, held = {} } = {}) {
+    const open = async () => {
+      held.session = null;
+      held.session = (await this.open(input, { headers, signal })).session;
+    };
+    const call = () => this.request(held.session, "tools/call", { name, arguments: args }, { signal });
+    const reused = !!held.session?.sessionId;
+    if (!held.session) {
+      await open();
+    }
+    let result;
+    try {
+      result = await call();
+    } catch (e) {
+      if (!reused || (e.status != 404 && e.status != 400)) {
+        throw e;
+      }
+      await open();
+      result = await call();
+    }
     const text = (Array.isArray(result.content) ? result.content : [])
       .map(part => (part?.type == "text" ? part.text : part?.type == "resource" ? part.resource?.text ?? "" : ""))
       .filter(Boolean)

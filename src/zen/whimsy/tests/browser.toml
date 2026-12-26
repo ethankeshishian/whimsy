@@ -1327,6 +1327,7 @@ support-files = ["head_settings_ai.js"]
 
 # W23 connectors
 ["browser_whimsy_connectors.js"]
+["browser_whimsy_mcp_reuse.js"]
 ["browser_whimsy_ai_onboarding.js"]
 ["browser_whimsy_screens_w23_connectors.js"]
 # W23 cmdbar-ai: Ask AI and the answer card, Recent answer and Updates,

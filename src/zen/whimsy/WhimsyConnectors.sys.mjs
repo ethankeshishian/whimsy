@@ -662,6 +662,7 @@ export const WhimsyConnectors = {
    * Each server says which of its tools only read and stay inside the
    * server (`readOnlyTools`, from the server's own annotations when it was
    * added; the built-in tools all read). Every other tool needs the person's press (H1).
+   * `keepTools`: what the server offers may be kept between runs for a while.
    */
   async tools() {
     if (!this.enabled) {
@@ -679,6 +680,7 @@ export const WhimsyConnectors = {
         servers.push({
           name: id == "granola" ? "granola" : entry.name || hostOf(entry.url),
           url: entry.url,
+          keepTools: true,
           readOnlyTools: entry.readOnlyRule === READ_ONLY_RULE && Array.isArray(entry.readOnly)
             ? entry.readOnly.filter(n => typeof n == "string")
             : [],
