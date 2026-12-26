@@ -261,7 +261,8 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
   }
 
   // Each page's text; a page with no text layer is read by on-device text
-  // recognition first (page-11.3).
+  // recognition first (page-11.3). Every question and every further part of
+  // a long summary asks again, so a page is only ever read once.
   async pdfPages({ ocr = true, maxPages = 400 } = {}) {
     const app = this.pdfApp;
     if (!app) {
@@ -274,10 +275,9 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
     for (let n = 1; n <= count; n++) {
       // Values a content promise resolves to come back Xray-wrapped; pdf.js's objects are plain JS.
       const page = Cu.waiveXrays(await pdf.getPage(n));
-      const content = await page.getTextContent();
-      let text = [...Cu.waiveXrays(content).items].map(item => String(item?.str ?? "")).join(" ").replace(/\s+/g, " ").trim();
+      let text = await this.onceForPage(this.layerTexts, page, () => this.layerText(page));
       if (!text && ocr) {
-        text = await this.recognizePage(page, n);
+        text = (await this.onceForPage(this.recognizedTexts, page, () => this.recognizePage(page, n))) ?? "";
         if (text) {
           recognized++;
         }
@@ -285,6 +285,29 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
       pages.push({ n, text });
     }
     return { pages, total: Number(pdf.numPages) || count, recognized };
+  }
+
+  // pdf.js keeps one object per page while the document is open: the text
+  // read from it is kept as long as the page is, and no longer.
+  layerTexts = new WeakMap();
+  recognizedTexts = new WeakMap();
+
+  // `read`'s answer for a page, shared with a read already running. One that
+  // failed (it threw, or answered null) isn't kept: the next ask tries again.
+  onceForPage(texts, page, read) {
+    let reading = texts.get(page);
+    if (!reading) {
+      reading = read();
+      texts.set(page, reading);
+      const forget = () => texts.get(page) == reading && texts.delete(page);
+      reading.then(text => text === null && forget(), forget);
+    }
+    return reading;
+  }
+
+  async layerText(page) {
+    const content = await page.getTextContent();
+    return [...Cu.waiveXrays(content).items].map(item => String(item?.str ?? "")).join(" ").replace(/\s+/g, " ").trim();
   }
 
   // Tests: a stand-in answers instead of the real (slow, platform) call.
@@ -297,6 +320,7 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
     }
   }
 
+  // The page's recognized text, or null when recognition failed or stalled.
   async recognizePage(page, n) {
     const stood = await this.testRecognizedText(n);
     if (stood != null) {
@@ -324,12 +348,15 @@ export class WhimsyAIPreviewChild extends JSWindowActorChild {
       // the test suite) forever.
       const lines = await Promise.race([
         img.recognizeCurrentImageText(),
-        new Promise(resolve => win.setTimeout(() => resolve([]), 10000)),
+        new Promise(resolve => win.setTimeout(() => resolve(null), 10000)),
       ]);
+      if (!lines) {
+        return null;
+      }
       return [...lines].map(line => String(line.string ?? "")).join(" ").replace(/\s+/g, " ").trim();
     } catch (e) {
       console.error("Whimsy: PDF text recognition", e);
-      return "";
+      return null;
     }
   }
 
