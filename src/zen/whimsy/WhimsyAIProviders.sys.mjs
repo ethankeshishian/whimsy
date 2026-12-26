@@ -140,24 +140,24 @@ const GEMINI_TOOL_NAME = /^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$/;
 // only, for TOOL_LIST_MS, and dropped when any connector changes.
 const TOOL_LIST_MS = 5 * 60 * 1000;
 const TOOL_LISTS_MAX = 50;
-const toolLists = {
-  kept: new Map(), // key -> { at, tools }
-  get(key) {
-    const entry = this.kept.get(key);
-    return entry && Date.now() - entry.at < TOOL_LIST_MS ? entry.tools : null;
-  },
-  set(key, tools) {
-    this.kept.delete(key);
-    this.kept.set(key, { at: Date.now(), tools });
-    if (this.kept.size > TOOL_LISTS_MAX) {
-      this.kept.delete(this.kept.keys().next().value);
+let toolLists = new Map(); // key -> { at, tools }
+Services.obs.addObserver(() => (toolLists = new Map()), "whimsy-connectors-changed");
+
+function keptTools(key) {
+  const entry = toolLists.get(key);
+  return entry && Date.now() - entry.at < TOOL_LIST_MS ? entry.tools : null;
+}
+
+// `lists` is the store from before the server was asked: a list that arrives
+// after its connector changed goes nowhere.
+function keepTools(lists, key, tools) {
+  for (const [old, { at }] of lists) {
+    if (old == key || lists.size >= TOOL_LISTS_MAX || Date.now() - at >= TOOL_LIST_MS) {
+      lists.delete(old);
     }
-  },
-  delete(key) {
-    this.kept.delete(key);
-  },
-};
-Services.obs.addObserver(() => toolLists.kept.clear(), "whimsy-connectors-changed");
+  }
+  lists.set(key, { at: Date.now(), tools });
+}
 // Tests point these at a local server.
 export const ENDPOINTS = {
   claude: "https://api.anthropic.com/v1",
@@ -1644,13 +1644,14 @@ export const WhimsyAIProviders = {
       }
       const key = keep.has(entry.url) ? JSON.stringify([entry.url, entry.headers ?? null]) : null;
       const held = { session: null };
-      let tools = key && toolLists.get(key);
+      let tools = key && keptTools(key);
+      const lists = toolLists;
       if (!tools) {
         try {
           const listed = await lazy.WhimsyMCPClient.connect(entry.url, { headers: entry.headers ?? {}, signal });
           tools = listed.tools;
           held.session = listed.session;
-          key && toolLists.set(key, tools);
+          key && keepTools(lists, key, tools);
         } catch (e) {
           if (signal?.aborted) {
             throw new WhimsyAIError("aborted");

@@ -23,7 +23,7 @@ let open = 0;
 let mostOpen = 0;
 let sessions = 0;
 const known = new Set();
-const broken = new Set(); // `${name} ${method}` answered with a 500
+const broken = new Map(); // `${name} ${method}` -> the error status it answers with
 
 function register(name) {
   server.registerPathHandler(`/${name}`, (request, response) => {
@@ -34,7 +34,7 @@ function register(name) {
     let status = 200;
     let result = {};
     if (broken.has(`${name} ${method}`)) {
-      status = 500;
+      status = broken.get(`${name} ${method}`);
     } else if (method == "initialize") {
       const id = `s${++sessions}`;
       known.add(id);
@@ -120,12 +120,16 @@ add_task(async function a_forgotten_session_is_opened_again_once() {
   is(result.content, "Alpha ran alpha_only", "The call still works");
   Assert.deepEqual(ran, ["Alpha alpha_only"], "and ran once");
 
-  // A server that fails is never asked twice: the tool may have run.
-  broken.add("Alpha tools/call");
-  [result] = await timed("failing server", () => box.run([only("Alpha")]));
-  broken.clear();
-  ok(result.isError, "A failing server is an error for the model");
-  is(count("tools/call"), 1, "and the call isn't repeated");
+  // Any other failure is never repeated: the tool may have run.
+  for (const status of [400, 500]) {
+    broken.set("Alpha tools/call", status);
+    [result] = await timed(`HTTP ${status}`, () => box.run([only("Alpha")]));
+    broken.clear();
+    ok(result.isError, `HTTP ${status} is an error for the model`);
+    is(count("tools/call"), 1, "and the call isn't repeated");
+    [result] = await box.run([only("Alpha")]);
+    is(result.content, "Alpha ran alpha_only", "The next call opens its own session and works");
+  }
   await timed("after a failure", () => WhimsyAIProviders._toolbox(servers()));
   is(count("tools/list"), 1, "The server that failed is listed again for the next message");
 
@@ -142,6 +146,15 @@ add_task(async function a_kept_list_follows_its_connector() {
   Services.obs.notifyObservers(null, "whimsy-connectors-changed");
   await timed("a changed connector", () => WhimsyAIProviders._toolbox(servers()));
   is(count("tools/list"), 4, "A changed connector is asked again");
+  // Changed while a list is on its way: that list isn't kept.
+  Services.obs.notifyObservers(null, "whimsy-connectors-changed");
+  log = [];
+  const late = WhimsyAIProviders._toolbox(servers());
+  await TestUtils.waitForCondition(() => count("tools/list") == 4, "The servers are being asked");
+  Services.obs.notifyObservers(null, "whimsy-connectors-changed");
+  await late;
+  await timed("changed while asking", () => WhimsyAIProviders._toolbox(servers()));
+  is(count("tools/list"), 4, "A list that came after the change isn't used");
   for (let i = 0; i < 2; i++) {
     await timed("a run's own server", () => WhimsyAIProviders._toolbox(servers({ keepTools: undefined })));
     is(count("tools/list"), 4, "A list that isn't to be kept is asked for every time");
@@ -150,7 +163,7 @@ add_task(async function a_kept_list_follows_its_connector() {
 
 add_task(async function one_dead_server_costs_only_itself() {
   Services.obs.notifyObservers(null, "whimsy-connectors-changed");
-  broken.add("Beta initialize");
+  broken.set("Beta initialize", 500);
   let box = await WhimsyAIProviders._toolbox(servers());
   ok(!box.tools.some(t => t.name == "beta_only") && box.tools.some(t => t.name == "gamma_only"), "The others' tools are offered without it");
   broken.clear();

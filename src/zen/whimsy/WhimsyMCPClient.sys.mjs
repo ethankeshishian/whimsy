@@ -240,13 +240,13 @@ export const WhimsyMCPClient = {
   /**
    * Calls one tool and returns its text. `held` ({ session }) carries the
    * server's open session from one call to the next: a run's calls share it
-   * instead of each opening their own. A server that no longer knows the
-   * session refuses the request unread (404 by the spec, 400 from some), so
-   * that call opens a new one and asks again, once.
+   * instead of each opening their own. 404 is how a server says it no longer
+   * knows the session, before it reads the request: that call opens a new
+   * one and asks again, once. Any other failure is never repeated (the tool
+   * may have run); the next call opens its own session.
    */
   async callTool(input, name, args = {}, { headers = {}, signal, held = {} } = {}) {
     const open = async () => {
-      held.session = null;
       held.session = (await this.open(input, { headers, signal })).session;
     };
     const call = () => this.request(held.session, "tools/call", { name, arguments: args }, { signal });
@@ -258,7 +258,8 @@ export const WhimsyMCPClient = {
     try {
       result = await call();
     } catch (e) {
-      if (!reused || (e.status != 404 && e.status != 400)) {
+      held.session = null;
+      if (!reused || e.status != 404) {
         throw e;
       }
       await open();
