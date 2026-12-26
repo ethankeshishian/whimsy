@@ -32,7 +32,8 @@ npm run lane -- land w25-foo --message "Merge W25 foo: ..."
    with `engine_prepare.py`, which puts back every engine file a patch or
    `src/` link of another branch (any ref, or the previous import) left
    behind, so lanes sharing the engine never build each other's patches;
-   restored files that come back byte-identical keep their timestamps;
+   every file the import writes back byte-identical keeps its timestamp,
+   so an unchanged patch rebuilds nothing;
 5. the build the change needs: `faster` (JS/CSS/FTL/XHTML, ~20 s),
    `backend` + `faster` (a moz.build changed), `binaries` + `faster`
    (native code), or full (surfer.json, configs, build patches, IDL,

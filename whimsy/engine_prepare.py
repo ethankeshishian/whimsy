@@ -20,11 +20,14 @@ patch set expects, so patches re-apply cleanly and nothing stale survives.
    patches are restored to Firefox's version, so surfer applies them fresh.
    Independent unchanged patches are left alone.
 
-Restoring a file gives it a new timestamp even when the import writes back
-exactly the same contents, which would rebuild everything that depends on it.
-So every restored file's contents hash and timestamp are recorded, and
-`engine_prepare.py --finish` (the import's last step) gives each file that
-ended up byte-identical its old timestamp back.
+The import rewrites the same few hundred engine files every time (surfer takes
+every patch off and puts it back, copies the branding, and so on), and each gets
+a new timestamp even when its contents don't change. That rebuilds everything
+that depends on it: patched .rs files alone cost a 20-minute single-core
+recompile of Firefox's Rust code. So the contents hash and timestamp of every
+file the import may rewrite are recorded first, and `engine_prepare.py --finish`
+(the import's last step) gives each file that ended up byte-identical its old
+timestamp back.
 """
 import glob
 import hashlib
@@ -38,6 +41,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(ROOT, "engine")
 ARGS = ["--ignore-space-change", "--ignore-whitespace"]
 STATE = "whimsy-prepare.json"  # inside engine/.git, so it's never an untracked file
+# Written by every import besides the patches' files: ffprefs' two, and the
+# branding surfer empties and fills again.
+FFPREFS_FILES = ["modules/libpref/init/zen-static-prefs.inc", "browser/app/profile/zen.js"]
+BRANDING = "browser/branding"
 DIFF_TARGET = re.compile(r"^diff --git a/(\S+) b/", re.M)
 # A patch file's own lines inside `git log -p`, prefixed with + - or space.
 LOGGED_TARGET = re.compile(r"^[-+ ]diff --git a/(\S+) b/", re.M)
@@ -139,6 +146,20 @@ def fingerprint(rel):
     with open(path, "rb") as source:
         digest = hashlib.sha256(source.read()).hexdigest()
     return [digest, os.stat(path).st_mtime_ns]
+
+
+def rewritten_files(owned):
+    """Engine files the import writes even when nothing changed: the patches'
+    files, ffprefs' output, the branding, and engine_overrides.py's files."""
+    files = set(owned) | set(FFPREFS_FILES)
+    for path in glob.glob(os.path.join(ENGINE, BRANDING, "**", "*"), recursive=True):
+        files.add(os.path.relpath(path, ENGINE).replace(os.sep, "/"))
+    try:
+        with open(os.path.join(ROOT, ".surfer", "engine-overrides.json"), encoding="utf-8") as source:
+            files |= set(json.load(source)["paths"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return {rel for rel in files if safe(rel)}
 
 
 def restore(files, records):
@@ -245,7 +266,7 @@ def main():
     owned_targets = set().union(*patch_targets.values())
     links = current_links()
     previous = load_state()
-    records = {}
+    records = {rel: seen for rel in rewritten_files(owned_targets) if (seen := fingerprint(rel))}
 
     stale, removed = clear_stale(owned_targets | links, previous, records)
 
@@ -288,7 +309,7 @@ def main():
 
 
 def finish():
-    """After the import: byte-identical restored files get their old timestamps back."""
+    """After the import: files it wrote back byte-identical get their old timestamps back."""
     if not os.path.isdir(os.path.join(ENGINE, ".git")):
         return
     state = load_state()
@@ -301,7 +322,7 @@ def finish():
             kept.append(rel)
     state["restored"] = {}
     save_state(state)
-    print(f"engine_prepare: kept the timestamps of {len(kept)} unchanged restored files")
+    print(f"engine_prepare: kept the timestamps of {len(kept)} rewritten but unchanged files")
 
 
 if __name__ == "__main__":
