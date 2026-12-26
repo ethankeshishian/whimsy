@@ -5,12 +5,14 @@
 // W27 longctx: smarter context for long pages and video transcripts. When a
 // text is longer than its budget and there's a question, the text is split
 // into paragraph-sized passages (a transcript line is never split, so its
-// time stays with it), each is ranked against the question with the
-// on-device embedder (nsIWhimsyEmbedding, as WhimsyAIIndex uses), and the
-// best passages are sent in page order with "…" where text was left out.
+// time stays with it), each is ranked against the question by the mean of
+// its words' on-device vectors (WhimsyAIIndex.textVector), and the best
+// passages are sent in page order with "…" where text was left out.
 // The start of the text (title, intro) always goes first. With no question,
 // a summary request, no embedder, an embedder error, or ranking that takes
 // longer than TIMEOUT_MS, the text is cut at the budget exactly as before.
+// The sentence model isn't used here: at 40-45 ms a passage it never got
+// through a long page in time, and it found the right passage less often.
 
 // A passage closes at a blank line once it has MIN_PASSAGE characters, at
 // any line once it has TARGET_PASSAGE, and before a line that would take it
@@ -21,10 +23,8 @@ const MAX_PASSAGE = 1600;
 // The start of the text that always goes in.
 const HEAD_CHARS = 1500;
 const TIMEOUT_MS = 1500;
-// Passages are ranked in slices, yielding between them.
-const SLICE = 16;
-// What the native embedder is handed is capped (as WhimsyAIIndex does).
-const EMBED_CHARS = 2000;
+// Ranking yields to the browser whenever it has run this long.
+const SLICE_MS = 8;
 const VECTOR_DIM_GUARD = 4;
 const GAP = "\n…\n";
 // "Summarize this", "tl;dr", "what's this page about": no single passage
@@ -32,31 +32,17 @@ const GAP = "\n…\n";
 const SUMMARY_REQUEST =
   /\b(?:summar(?:y|ies|ise|ize|ising|izing)|tl;?\s?dr|recap|sum (?:it|this|that|them) up|gist|overview|what(?:'s| is) (?:this|it|the (?:page|video|article)) about)\b/i;
 
-let embedder = null;
-let embedderChecked = false;
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  WhimsyAIIndex: "resource:///modules/whimsy/WhimsyAIIndex.sys.mjs",
+});
+
 let testEmbedder = null;
 
-function service() {
-  if (!embedderChecked) {
-    embedderChecked = true;
-    try {
-      embedder = Cc["@whimsy/embedding;1"]?.getService(Ci.nsIWhimsyEmbedding) ?? null;
-    } catch {
-      embedder = null;
-    }
-  }
-  return embedder;
-}
-
-function locale() {
-  return Services.locale.appLocalesAsBCP47[0] ?? "en-US";
-}
-
-// A vector for `text`, or null when there's no model. Throws when the
+// A vector for `text`, or null when no word in it has one. Throws when the
 // embedder does (the caller falls back).
-function embed(text, svc) {
-  const input = String(text ?? "").slice(0, EMBED_CHARS);
-  const vector = testEmbedder ? testEmbedder(input) : svc.embed(input, locale());
+function embed(text) {
+  const vector = testEmbedder ? testEmbedder(text) : lazy.WhimsyAIIndex.textVector(text);
   return vector && vector.length >= VECTOR_DIM_GUARD ? Array.from(vector) : null;
 }
 
@@ -172,17 +158,13 @@ export const WhimsyAIPassages = {
   },
 
   async _rank(text, question, budget, timeoutMs) {
-    const svc = testEmbedder ? null : service();
-    if (!testEmbedder && (!svc || !svc.available(locale()))) {
-      return null;
-    }
     const passages = passagesOf(text);
     if (passages.length < 2) {
       return null;
     }
     const started = ChromeUtils.now();
     const late = () => ChromeUtils.now() - started >= timeoutMs;
-    const asked = embed(question, svc);
+    const asked = embed(question);
     if (!asked) {
       return null;
     }
@@ -197,16 +179,18 @@ export const WhimsyAIPassages = {
       return null;
     }
     const scores = [];
+    let sliceStart = started;
     for (let i = 0; i < passages.length; i++) {
       if (late()) {
         return null;
       }
       if (!chosen.has(i)) {
-        const vector = embed(text.slice(...passages[i]), svc);
+        const vector = embed(text.slice(...passages[i]));
         scores.push({ i, score: vector ? cosine(asked, vector) : -1 });
       }
-      if (i % SLICE == SLICE - 1) {
+      if (ChromeUtils.now() - sliceStart >= SLICE_MS) {
         await tick();
+        sliceStart = ChromeUtils.now();
       }
     }
     if (late()) {

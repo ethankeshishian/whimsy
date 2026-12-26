@@ -8,8 +8,8 @@
 // meaning, on-device), in order, with "…" where text was left out. Short
 // text, no question, a summary request, an embedder that fails, and a slow
 // one all keep today's cut at the budget exactly. Vectors come from a stub
-// embedder (nsIWhimsyEmbedding is macOS-only hardware), as in
-// browser_whimsy_ai_index.js.
+// embedder, as in browser_whimsy_ai_index.js, except in the last task, which
+// ranks with this Mac's own word list.
 
 const { WhimsyAIPassages } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyAIPassages.sys.mjs");
 const { WhimsyChatPanel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyChatPanel.sys.mjs");
@@ -136,4 +136,74 @@ add_task(async function chat_fits_the_page_and_a_videos_whole_transcript() {
   Assert.lessOrEqual(asked.extra[0].text.length, 20000, "The video stays within its share");
   ok(asked.extra[0].text.includes("1:40:00 the narwhal lifts its tusk"), "and reaches the line past Summarize's cut, with its time");
   is(page.text, longPage(), "The saved page itself is left whole");
+});
+
+// Ranking stops for the browser every few milliseconds, however slow a
+// passage is: here each takes 3 ms, so no more than three run in a row.
+add_task(async function ranking_yields_to_the_browser() {
+  let run = 0;
+  let longest = 0;
+  let ranking = true;
+  WhimsyAIPassages._setTestEmbedder(text => {
+    longest = Math.max(longest, ++run);
+    for (const until = ChromeUtils.now() + 3; ChromeUtils.now() < until; );
+    return vectorFor(text);
+  });
+  const beat = () => {
+    run = 0;
+    ranking && Services.tm.dispatchToMainThread(beat);
+  };
+  beat();
+  try {
+    const fitted = await WhimsyAIPassages.fit(longPage(), { question: "How long is the narwhal's tusk?", budget: 6000 });
+    ok(fitted.includes(ANSWER.trim()), "The answer is found");
+  } finally {
+    ranking = false;
+    WhimsyAIPassages._setTestEmbedder(vectorFor);
+  }
+  Assert.lessOrEqual(longest, 4, `Other work gets its turn between passages (${longest} in a row at most)`);
+});
+
+// The real thing: ranking has to finish well inside its time on a long page,
+// or every question gets the cut it was meant to replace.
+add_task(async function a_long_page_is_ranked_in_time() {
+  let known = false;
+  try {
+    known = Cc["@whimsy/embedding;1"].getService(Ci.nsIWhimsyEmbedding).wordVector("weather", "en-US").length > 0;
+  } catch {
+    // No model.
+  }
+  if (!known) {
+    todo(false, "No word list on this Mac");
+    return;
+  }
+  WhimsyAIPassages._setTestEmbedder(null);
+  try {
+    const answer = "Bread dough rises overnight in the refrigerator, then bakes in a hot oven until the crust is brown.\n\n";
+    for (const size of [70000, 300000]) {
+      let page = INTRO;
+      for (let n = 1; page.length < size; n++) {
+        page += filler(n);
+      }
+      page += answer + filler(0);
+      let freeze = 0;
+      let last = ChromeUtils.now();
+      const beat = setInterval(() => {
+        freeze = Math.max(freeze, ChromeUtils.now() - last);
+        last = ChromeUtils.now();
+      }, 1);
+      const started = ChromeUtils.now();
+      const fitted = await WhimsyAIPassages.fit(page, { question: "How long do I bake the loaf?", budget: 60000 });
+      const ms = ChromeUtils.now() - started;
+      freeze = Math.max(freeze, ChromeUtils.now() - last);
+      clearInterval(beat);
+      info(`10WH ranking ${size}: ${Math.round(ms)} ms, longest pause ${Math.round(freeze)} ms`);
+      ok(fitted.includes(answer.trim()), `The answer near the end of ${size} characters is found`);
+      Assert.lessOrEqual(fitted.length, 60000, "within the budget");
+    }
+    const page = longPage();
+    is(await WhimsyAIPassages.fit(page, { question: "xqzv wvvk?", budget: 6000 }), page.slice(0, 6000), "A question with no known word: cut at the budget");
+  } finally {
+    WhimsyAIPassages._setTestEmbedder(vectorFor);
+  }
 });
