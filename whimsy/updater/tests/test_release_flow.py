@@ -61,7 +61,7 @@ class Fixture(unittest.TestCase):
         self.patch(updater, "build_running", lambda: False)
         self.patch(updater, "MIN_FREE_GB", 0)
         self.patch(updater, "is_newer", lambda base, target, upstream: True)
-        self.patch(updater, "ensure_engine", lambda repo: None)
+        self.patch(updater, "ensure_engine", lambda repo, check_patches=False: None)
         self.patch(updater, "build_and_test", self.fake_build)
         self.patch(updater, "publish_release", self.fake_publish)
         self.patch(updater, "stage", lambda app, meta, info=None: self.calls.append(("stage", meta["version"])))

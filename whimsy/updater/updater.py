@@ -27,7 +27,8 @@ published a newer release:
      still points there (it refuses otherwise), replace Zen's files with it as
      one commit, and log Zen's changes to build-relevant files (package.json,
      surfer.json, configs/, mozconfig, build scripts, .github, ...) to
-     update.log.
+     update.log. If it needs a newer Firefox, check that every patch applies to
+     that version before deleting engine/ and downloading it.
   3. Build, then the full verify (`verify.sh gate`). Publish to Release only if
      it's green, and only if `hold` still isn't set.
   4. Merge `main` (the Zen sync and the version commit) back into `dev`.
@@ -61,6 +62,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import uuid
@@ -81,6 +83,7 @@ DEV = "dev"    # every change; dev builds and the Dev channel
 MAIN = "main"  # what the Release channel gets, moved nightly
 RELEASE_TAG = "release"  # the dev commit Release is built from (npm run promote)
 REMOTE = "origin"
+FIREFOX_GIT = "https://github.com/mozilla-firefox/firefox"  # Mozilla's own repository
 MIN_FREE_GB = 15
 MAX_ATTEMPTS = 2
 # verify.sh modes that count as a full verify for promote.
@@ -309,12 +312,78 @@ def engine_firefox_version(repo):
         return None
 
 
-def ensure_engine(repo):
-    """The engine must be the Firefox version surfer.json names."""
+def patch_files(repo):
+    """Every patch under src/, in the order `surfer import` applies them."""
+    out = []
+
+    def walk(folder):
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                if not name.startswith("."):
+                    walk(path)
+            elif name.endswith(".patch"):
+                out.append(path)
+
+    walk(os.path.join(repo, "src"))
+    return out
+
+
+def patches_that_fail(repo, want):
+    """The patches that don't apply to Firefox `want`, as (patch, git's reason).
+
+    It fetches only the files the patches touch, from Mozilla's tag for that
+    release, so it takes seconds where downloading and preparing Firefox takes
+    over an hour. Returns None when it can't tell (no network, no such tag)."""
+    patches = patch_files(repo)
+    files = set()
+    for path in patches:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            files.update(re.findall(r"^(?:--- a|\+\+\+ b)/([^\t\n]+)", f.read(), re.M))
+    if not files:
+        return []
+    with tempfile.TemporaryDirectory(prefix="whimsy-patches-") as tmp:
+        def run(*args, **kw):
+            return subprocess.run(["git", *args], cwd=tmp, capture_output=True, text=True, errors="replace", **kw)
+
+        ref = f"refs/tags/FIREFOX_{want.replace('.', '_')}_RELEASE"
+        steps = [(["init", "-q"], None),
+                 (["remote", "add", "mozilla", FIREFOX_GIT], None),
+                 (["fetch", "-q", "--depth", "1", "--filter=blob:none", "mozilla", ref], None),
+                 (["sparse-checkout", "set", "--no-cone", "--stdin"], "".join(f"/{f}\n" for f in sorted(files))),
+                 (["checkout", "-q", "FETCH_HEAD"], None)]
+        for args, text in steps:
+            try:
+                r = run(*args, input=text, timeout=15 * 60)
+            except subprocess.TimeoutExpired:
+                log(f"Couldn't check the patches first: git {args[0]} timed out")
+                return None
+            if r.returncode:
+                log(f"Couldn't check the patches first: {r.stderr.strip()[:300]}")
+                return None
+        failed = []
+        for path in patches:
+            r = run("apply", "--ignore-space-change", "--ignore-whitespace", path)
+            if r.returncode:
+                why = [l for l in r.stderr.splitlines() if l.startswith("error:") and "while searching for" not in l]
+                failed.append((os.path.relpath(path, repo), "; ".join(why) or r.stderr.strip()[:300]))
+        return failed
+
+
+def ensure_engine(repo, check_patches=False):
+    """The engine must be the Firefox version surfer.json names. With
+    check_patches, a version the patches don't apply to is refused before the
+    engine (and the build in it) is deleted."""
     want = firefox_version(repo)
     have = engine_firefox_version(repo)
     if have == want:
         return
+    if check_patches:
+        update_state(message=f"Checking the patches against Firefox {want}")
+        failing = patches_that_fail(repo, want)
+        if failing:
+            raise RuntimeError(f"{len(failing)} patch(es) don't apply to Firefox {want}, so it wasn't downloaded:\n"
+                               + "\n".join(f"  {path}: {why}" for path, why in failing))
     log(f"Firefox source is {have}, {want} needed: downloading it")
     update_state(message=f"Downloading Firefox {want}")
     shutil.rmtree(os.path.join(repo, "engine"), ignore_errors=True)
@@ -714,7 +783,7 @@ def sync_zen(repo, state, target=None):
     git(repo, "commit", "-q", "-m", f"Sync upstream Zen {tag}\n\n{report.strip()}", quiet=True)
     changes = zen_build_changes(repo, before, "HEAD")
     log(f"Zen {tag}: " + ("\n".join(changes) if changes else "no build-relevant files changed"))
-    ensure_engine(repo)
+    ensure_engine(repo, check_patches=True)
     superseded = [l for l in report.splitlines() if l.startswith("superseded:")]
     if superseded:
         log("; ".join(superseded))
