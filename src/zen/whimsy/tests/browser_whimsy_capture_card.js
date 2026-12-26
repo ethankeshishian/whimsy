@@ -297,6 +297,63 @@ add_task(async function test_editor_preview_resolution_size_and_coordinates() {
   }
 });
 
+// A full-page screenshot is tens of millions of pixels: the drag redraws the
+// preview, not the screenshot.
+add_task(async function test_dragging_a_box_leaves_the_screenshot_alone() {
+  const source = new OffscreenCanvas(800, 600);
+  const context = source.getContext("2d");
+  context.fillStyle = "black";
+  context.fillRect(0, 0, source.width, source.height);
+  const images = new Map();
+  const capture = {
+    from: "viewer", blob: await source.convertToBlob(), images, originalHidden: false, private: true,
+    editState: { hidden: false, backdrop: "none", shape: "auto", handStyle: "black" },
+  };
+  const ed = await WhimsyCaptureCard.openEditor(window, { capture, tool: "hand" });
+  const preview = ed.querySelector(".whimsy-capture-preview");
+  const rect = preview.getBoundingClientRect();
+  const mouse = (type, fx, fy) =>
+    EventUtils.synthesizeMouseAtPoint(rect.left + rect.width * fx, rect.top + rect.height * fy, { type });
+  const pixels = () => preview.getContext("2d").getImageData(0, 0, preview.width, preview.height).data;
+  // The furthest right and down the light outline reaches, as fractions.
+  const outline = () => {
+    const data = pixels();
+    let right = 0;
+    let bottom = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 100) {
+        right = Math.max(right, (i / 4) % preview.width);
+        bottom = Math.max(bottom, Math.floor(i / 4 / preview.width));
+      }
+    }
+    return [right / preview.width, bottom / preview.height];
+  };
+  const compose = WhimsyCaptureCard.compose;
+  let composed = 0;
+  WhimsyCaptureCard.compose = function (...args) {
+    composed++;
+    return compose.apply(this, args);
+  };
+  try {
+    mouse("mousedown", 0.2, 0.2);
+    for (const to of [0.9, 0.7, 0.5]) {
+      mouse("mousemove", to, to);
+      for (const reached of outline()) {
+        Assert.less(Math.abs(reached - to), 0.02, `The outline follows the pointer to ${to}, and the last one is gone`);
+      }
+    }
+    is(composed, 0, "Dragging doesn't draw the screenshot again");
+    mouse("mouseup", 0.5, 0.5);
+    is(composed, 1, "Letting go draws it once, with the box");
+    Assert.deepEqual(outline(), [0, 0], "The outline goes");
+  } finally {
+    WhimsyCaptureCard.compose = compose;
+    EventUtils.synthesizeMouseAtCenter(footerButton(ed, "done"), {});
+    await TestUtils.waitForCondition(() => !editor(), "Done closes the editor");
+    images.forEach(image => image.close());
+  }
+});
+
 // 1: after a drag, one button; it opens the viewer. One Esc closes (W16-15).
 add_task(async function test_a_drag_shows_one_capture_button() {
   const tab = await openTab();
