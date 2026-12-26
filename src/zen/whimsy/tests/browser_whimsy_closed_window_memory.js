@@ -14,6 +14,16 @@ const { globalActions } = ChromeUtils.importESModule("resource:///modules/ZenUBG
 const memory = Cc["@mozilla.org/memory-reporter-manager;1"].getService(Ci.nsIMemoryReporterManager);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Zen's window sync copies a new window's blank tab into this one.
+const ownTabs = new Set(gBrowser.tabs);
+registerCleanupFunction(() => {
+  for (const tab of [...gBrowser.tabs]) {
+    if (!ownTabs.has(tab)) {
+      BrowserTestUtils.removeTab(tab);
+    }
+  }
+});
+
 const KINDS = {
   "normal window": () => BrowserTestUtils.openNewBrowserWindow(),
   "private window": () => BrowserTestUtils.openNewBrowserWindow({ private: true }),
