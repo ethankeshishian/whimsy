@@ -533,16 +533,19 @@ NSDictionary* HelpersSeenStatus() {
 // (OnScheduleMessagePumpWork); every CefDoMessageLoopWork runs on Gecko's
 // main thread, never re-entrantly.
 //
-// CEF can forget to ask (cefclient's MainMessageLoopExternalPump keeps a 30
-// per second tick for that), but a tick that never slows wakes the main
-// thread 30 times a second until Whimsy quits, even after the last Chromium
-// tab closes. So it slows down once CEF hasn't asked for work for a while,
-// and CEF's own requests, now or later, still run on time.
+// CEF doesn't say when all of its delayed work is due (cefclient's
+// MainMessageLoopExternalPump keeps a 30 per second tick for that), so the
+// tick stays while there is a browser or a download for it to serve. With
+// neither it would only wake the main thread 30 times a second until Whimsy
+// quits, so it slows down once CEF hasn't asked for work for a while. CEF's
+// own requests, now or later, still run on time.
 constexpr int64_t kBusyTickMs = 1000 / 30;
 constexpr int64_t kIdleTickMs = 1000;
 constexpr double kBusyForMs = 2000;
 double gLastAskedMs = 0;  // when CEF last asked for work right away
 double gAskedForMs = 0;   // when the work CEF asked for later is due, or 0
+// Whether a browser or a download needs Chromium; defined below.
+bool PumpHasClients();
 bool gInWork = false;
 bool gReentryPending = false;
 bool gTimerArmed = false;
@@ -569,9 +572,9 @@ void PumpTimerFired(nsITimer*, void*) {
 
 int64_t PumpDelayMs() {
   const double now = NowMs();
-  int64_t delay = gShuttingDown || now - gLastAskedMs < kBusyForMs
-                      ? kBusyTickMs
-                      : kIdleTickMs;
+  const bool busy = gShuttingDown || PumpHasClients() ||
+                    now - gLastAskedMs < kBusyForMs;
+  int64_t delay = busy ? kBusyTickMs : kIdleTickMs;
   if (gAskedForMs) {
     delay = std::min(delay, int64_t(std::ceil(gAskedForMs - now)));
   }
@@ -916,6 +919,11 @@ struct ChromiumDownload {
   NSString* mEndedEarly = nil;  // "cancelled" or "failed"
 };
 std::map<uint32_t, ChromiumDownload> gChromiumDownloads;
+
+// A download outlives its tab, so an open browser isn't the only client.
+bool PumpHasClients() {
+  return gOpenBrowsers > 0 || !gChromiumDownloads.empty();
+}
 
 // What Chromium said about each download, in order, for stats() and the
 // shutdown report: a stalled Save … As shows where it stopped.
