@@ -46,7 +46,7 @@ export function mcpUrl(input) {
 
 /**
  * P2-L1: the reply's body, at most `timing.maxBytes`, failing when nothing
- * arrives for `timing.idleMs`. `done(text)` may end the read early (an
+ * arrives for `timing.idleMs`. `done(chunk, eof)` may end the read early (an
  * SSE stream that already holds the reply). Cancels the stream when it
  * stops reading.
  */
@@ -83,13 +83,22 @@ async function readBody(response, controller, done = null) {
       if (bytes > timing.maxBytes) {
         throw new WhimsyMCPError("failed", "The reply was too large");
       }
-      text += decoder.decode(chunk.value, { stream: true });
-      if (done?.(text)) {
-        return text;
+      const decoded = decoder.decode(chunk.value, { stream: true });
+      if (done) {
+        if (done(decoded)) {
+          return "";
+        }
+      } else {
+        text += decoded;
       }
       arm();
     }
-    return text + decoder.decode();
+    const tail = decoder.decode();
+    if (done) {
+      done(tail, true);
+      return "";
+    }
+    return text + tail;
   } finally {
     clearTimeout(timer);
     reader.cancel().catch(() => {});
@@ -166,24 +175,35 @@ export const WhimsyMCPClient = {
     if (!sse && !type.includes("json")) {
       throw new WhimsyMCPError("not-mcp", "Not an MCP reply");
     }
-    // An SSE stream may stay open: stop once it holds this call's reply.
-    // Only events not yet seen are parsed, so a long stream stays linear.
-    let seen = 0;
+    // Keep the last delimiter unconsumed, as before. Mixed LF/CRLF blocks
+    // are parsed too, but only LF/LF or CRLF/CRLF ends an open stream early.
+    let fragments = [];
+    let overlap = "";
+    let reply;
+    const matching = m => m?.jsonrpc == "2.0" && m.id === id;
     const text = await readBody(response, controller, sse
-      ? body => {
-          const end = Math.max(body.lastIndexOf("\n\n"), body.lastIndexOf("\r\n\r\n"));
-          if (end < seen) {
-            return false;
+      ? (chunk, eof = false) => {
+          const fresh = overlap + chunk;
+          const end = eof ? fresh.length : Math.max(fresh.lastIndexOf("\n\n"), fresh.lastIndexOf("\r\n\r\n"));
+          let rest = fresh;
+          if (end >= 0) {
+            fragments.push(fresh.slice(0, end));
+            reply ??= sseMessages(fragments.join("")).find(matching);
+            fragments = [];
+            rest = fresh.slice(end);
           }
-          const fresh = body.slice(seen, end);
-          seen = end;
-          return sseMessages(fresh).some(m => m?.jsonrpc == "2.0" && m.id === id);
+          // Three characters cover every delimiter split without rescanning
+          // or flattening the unfinished event on each network chunk.
+          const keep = Math.max(0, rest.length - 3);
+          if (keep) {
+            fragments.push(rest.slice(0, keep));
+          }
+          overlap = rest.slice(keep);
+          return !!reply;
         }
       : null);
     let messages;
-    if (sse) {
-      messages = sseMessages(text);
-    } else if (type.includes("json")) {
+    if (!sse && type.includes("json")) {
       try {
         const parsed = JSON.parse(text);
         messages = Array.isArray(parsed) ? parsed : [parsed];
@@ -191,7 +211,7 @@ export const WhimsyMCPClient = {
         messages = [];
       }
     }
-    const reply = messages.find(m => m?.jsonrpc == "2.0" && m.id === id);
+    reply ??= messages?.find(matching);
     if (!reply) {
       throw new WhimsyMCPError("not-mcp", "No JSON-RPC reply");
     }

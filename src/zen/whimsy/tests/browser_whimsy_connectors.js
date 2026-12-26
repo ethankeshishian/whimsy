@@ -458,6 +458,217 @@ add_task(async function mcp_reply_capped_and_idle_limited() {
   }
 });
 
+// The old whole-body reader is deliberately simple: it also specifies when
+// mixed delimiters permit an early return, and which failures win over EOF.
+function referenceMcpStream(chunks, id, maxBytes, terminal) {
+  const decoder = new TextDecoder();
+  const messages = text => text.split(/\r?\n\r?\n/).flatMap(block => {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+    try {
+      return [JSON.parse(data)];
+    } catch {
+      return [];
+    }
+  });
+  const matching = message => message?.jsonrpc == "2.0" && message.id === id;
+  let text = "";
+  let bytes = 0;
+  let seen = 0;
+  let reads = 0;
+  let complete = false;
+  for (const chunk of chunks) {
+    reads++;
+    bytes += chunk.byteLength;
+    if (bytes > maxBytes) {
+      return { outcome: { code: "failed", message: "The reply was too large" }, reads };
+    }
+    text += decoder.decode(chunk, { stream: true });
+    const end = Math.max(text.lastIndexOf("\n\n"), text.lastIndexOf("\r\n\r\n"));
+    if (end >= seen) {
+      const fresh = text.slice(seen, end);
+      seen = end;
+      if (messages(fresh).some(matching)) {
+        complete = true;
+        break;
+      }
+    }
+  }
+  if (!complete) {
+    reads++;
+    if (terminal) {
+      return { outcome: terminal == "idle"
+        ? { code: "failed", message: "The server stopped answering" }
+        : { code: "aborted", message: terminal == "error" ? "connection dropped" : "stream aborted" }, reads };
+    }
+    text += decoder.decode();
+  }
+  const reply = messages(text).find(matching);
+  const outcome = !reply ? { code: "not-mcp", message: "No JSON-RPC reply" }
+    : reply.error ? { code: "rpc", message: String(reply.error.message ?? "Error"), rpcCode: reply.error.code }
+    : { result: reply.result ?? {} };
+  return { outcome, reads };
+}
+
+async function checkMcpStream(makeBody, cuts, { maxBytes = 5 * 1024 * 1024, terminal = null, measure = false, truncate = 0 } = {}) {
+  const global = Cu.getGlobalForObject(WhimsyMCPClient);
+  const savedFetch = global.fetch;
+  const stringPrototype = global.String.prototype;
+  const savedLastIndexOf = stringPrototype.lastIndexOf;
+  const abort = new AbortController();
+  let expected;
+  let reads = 0;
+  let cancellations = 0;
+  let searched = 0;
+  let byteLength = 0;
+  let measuring = false;
+  const session = { url: "http://127.0.0.1/unused", headers: { "X-Test": "kept" }, sessionId: "old-session" };
+  try {
+    if (measure) {
+      stringPrototype.lastIndexOf = function (needle, ...args) {
+        if (measuring && (needle == "\n\n" || needle == "\r\n\r\n")) {
+          searched += this.length;
+        }
+        return savedLastIndexOf.call(this, needle, ...args);
+      };
+    }
+    global.fetch = async (url, options) => {
+      is(options.headers["Mcp-Session-Id"], "old-session", "The request retains the session header");
+      is(options.headers["X-Test"], "kept", "Custom headers are retained");
+      const { id } = JSON.parse(options.body);
+      const encoded = new TextEncoder().encode(makeBody(id));
+      const bytes = encoded.subarray(0, encoded.length - truncate);
+      byteLength = bytes.length;
+      const ends = [...cuts.filter(end => end <= bytes.length), bytes.length];
+      let start = 0;
+      const chunks = ends.map(end => {
+        const chunk = bytes.slice(start, end);
+        start = end;
+        return chunk;
+      });
+      expected = referenceMcpStream(chunks, id, maxBytes, terminal);
+      measuring = measure;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Content-Type": "text/event-stream", "Mcp-Session-Id": "new-session" }),
+        body: { getReader: () => ({
+          async read() {
+            const index = reads++;
+            if (index < chunks.length) {
+              return { value: chunks[index], done: false };
+            }
+            if (terminal == "error") {
+              throw new Error("connection dropped");
+            }
+            if (terminal == "abort" || terminal == "idle") {
+              const pending = new Promise((resolve, reject) => {
+                options.signal.addEventListener("abort", () => reject(new Error("stream aborted")), { once: true });
+              });
+              if (terminal == "abort") {
+                abort.abort();
+              }
+              return pending;
+            }
+            return { done: true };
+          },
+          async cancel() {
+            cancellations++;
+          },
+        }) },
+      };
+    };
+    WhimsyMCPClient._setTimingForTesting({ maxBytes, idleMs: terminal == "idle" ? 1 : 60000 });
+    let outcome;
+    try {
+      outcome = { result: await WhimsyMCPClient.request(session, "tools/list", {}, { signal: abort.signal }) };
+    } catch (error) {
+      outcome = { code: error.code, message: error.message, ...(error.rpcCode !== undefined ? { rpcCode: error.rpcCode } : {}) };
+    }
+    Assert.deepEqual(outcome, expected.outcome, "The incremental reader agrees with the whole-body reference");
+    is(reads, expected.reads, "It stops at exactly the same network chunk");
+    is(cancellations, 1, "The reader is cancelled on success and failure");
+    is(session.sessionId, "new-session", "The response updates the session header");
+    if (measure) {
+      ok(searched > 0 && searched <= 2 * (byteLength + 3 * reads), "Delimiter searches cover only new text and three characters of overlap per chunk");
+    }
+  } finally {
+    measuring = false;
+    stringPrototype.lastIndexOf = savedLastIndexOf;
+    global.fetch = savedFetch;
+    WhimsyMCPClient._setTimingForTesting(null);
+  }
+}
+
+add_task(async function mcp_sse_every_byte_split() {
+  const reply = id => `data: {"jsonrpc":"2.0","id":${String(id).padStart(10)},\ndata: "result":{"text":"é☃😀"}}`;
+  for (const delimiter of ["\n\n", "\r\n\r\n", "\n\r\n", "\r\n\n"]) {
+    for (const final of [delimiter, ""]) {
+      const fixture = id => `: comment\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}${delimiter}` +
+        `data: {"jsonrpc":"2.0","id":"${String(id).padStart(10, "0")}","result":{"wrong":true}}${delimiter}` +
+        reply(id).replaceAll("\n", delimiter.startsWith("\r") ? "\r\n" : "\n") + final;
+      const length = new TextEncoder().encode(fixture(123456789)).length;
+      for (let split = 0; split <= length; split++) {
+        await checkMcpStream(fixture, [split]);
+      }
+      await checkMcpStream(fixture, Array.from({ length }, (_, i) => i + 1));
+    }
+  }
+});
+
+add_task(async function mcp_sse_large_and_awkward_chunks() {
+  const notification = 'data: {"jsonrpc":"2.0","method":"notifications/progress"}';
+  const result = "é☃😀".repeat(40000);
+  const fixtures = [
+    id => `${notification}\n\ndata: {"jsonrpc":"2.0","id":${id},"result":{"text":${JSON.stringify(result)}}}\n\n`,
+    id => `${notification}\r\n\r\ndata: {"jsonrpc":"2.0","id":${id},"result":{"text":${JSON.stringify(result)}}}\r\n\r\n`,
+    id => `${notification}\n\r\n${notification}\r\n\n`.repeat(1000) + `data: {"jsonrpc":"2.0","id":${id},"result":{"text":${JSON.stringify(result)}}}`,
+    id => `${notification}\n\ndata: invalid\n\n${notification}\r\n\r\ndata: {"jsonrpc":"2.0","id":${id},"result":null}\n\ndata: {"jsonrpc":"2.0","id":${id},"error":{"code":-1,"message":"later"}}\n\n`,
+    id => `data: {"jsonrpc":"2.0","id":${id},"error":{"code":-7,"message":"first"}}\r\n\r\ndata: {"jsonrpc":"2.0","id":${id},"result":{}}\n\n`,
+    id => `${notification}\n\ndata: {"jsonrpc":"2.0","id":${id},"result":{"text":"unfinished`,
+  ];
+  for (const fixture of fixtures.slice(3, 5)) {
+    const length = new TextEncoder().encode(fixture(123456789)).length;
+    for (let split = 0; split <= length; split++) {
+      await checkMcpStream(fixture, [split]);
+    }
+  }
+  let seed = 17;
+  for (const fixture of fixtures) {
+    for (let trial = 0; trial < 3; trial++) {
+      const length = new TextEncoder().encode(fixture(123456789)).length;
+      const cuts = [];
+      for (let end = 0; end < length;) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        end += 1 + seed % 2048;
+        if (end < length) {
+          cuts.push(end);
+        }
+      }
+      await checkMcpStream(fixture, cuts, { measure: true });
+    }
+  }
+  // A reader error must reject even if an unterminated event would
+  // otherwise be a valid reply. Mixed-only framing still waits for EOF.
+  const final = id => `data: {"jsonrpc":"2.0","id":${String(id).padStart(10)},"result":{"ok":true}}`;
+  for (const terminal of [null, "error", "abort", "idle"]) {
+    await checkMcpStream(final, [1, 4, 8], { terminal });
+    await checkMcpStream(id => final(id) + "\n\n", [1, 4, 8], { terminal });
+    await checkMcpStream(id => final(id) + "\n\r\n", [1, 4, 8], { terminal });
+  }
+  await checkMcpStream(id => final(id).slice(0, -4), [1, 4, 8], { terminal: "error" });
+  for (const terminal of [null, "error"]) {
+    await checkMcpStream(id => final(id) + "\n: 😀", [1, 4, 8], { terminal, truncate: 1 });
+  }
+  const exact = id => `data: {"jsonrpc":"2.0","id":${String(id).padStart(10)},"result":{}}\n\n`;
+  const exactBytes = new TextEncoder().encode(exact(0)).length;
+  await checkMcpStream(exact, [], { maxBytes: exactBytes });
+  await checkMcpStream(exact, [], { maxBytes: exactBytes - 1 });
+  const big = id => `${notification}\n\ndata: {"jsonrpc":"2.0","id":${id},"result":{"text":"${"x".repeat(5 * 1024 * 1024)}"}}\n\n`;
+  await checkMcpStream(big, Array.from({ length: 80 }, (_, i) => (i + 1) * 64 * 1024), { measure: true });
+  await checkMcpStream(big, [], { maxBytes: 128 });
+  await checkMcpStream(id => `${notification}\n\n`.repeat(20) + final(id), [100, 200, 300], { maxBytes: 200 });
+});
+
 // P2-L2: a server's sign-in metadata is bound to the server. Its
 // resource_metadata link is used only on its own origin, the metadata must
 // name this server (RFC 9728), and the authorization server and its
