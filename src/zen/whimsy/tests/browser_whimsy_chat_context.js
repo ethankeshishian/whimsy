@@ -110,71 +110,63 @@ add_task(async function all_my_tabs_widens_and_notes_left_out() {
   await closeAll(tab, priv, other);
 });
 
-// cost-alltabs: once "all my tabs" is sticky, pure display refreshes (the
-// chip bar's render(), and markReadTabs() on TabSelect/TabOpen/TabClose)
-// must list the tabs and their counts without re-extracting page text.
-// Only sending a message should read fresh text, once per eligible tab.
-add_task(async function all_my_tabs_display_paths_skip_extraction() {
+// Once a chat reads "All my tabs", redrawing its chips and the tab badges
+// (coming back to the chat's tab, opening or closing a tab) lists those tabs
+// without reading them. Only a message reads their text, once per tab. Each
+// tab has its own chat, and a chat's own tab may be read on any redraw, so
+// this counts the reads of the other tabs only.
+add_task(async function all_my_tabs_redraws_read_no_page_text() {
   const second = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER);
   const third = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER + "&third");
   const tab = await openOn();
+  const others = [second, third];
 
   const original = WhimsyAIContext.extract;
-  let extractCalls = 0;
-  WhimsyAIContext.extract = function (...args) {
-    extractCalls++;
-    return original.apply(this, args);
+  let read = [];
+  WhimsyAIContext.extract = function (browser, ...args) {
+    read.push(browser);
+    return original.call(this, browser, ...args);
   };
-  const reset = () => (extractCalls = 0);
+  const readsOf = t => read.filter(b => b == t.linkedBrowser).length;
+  const allTabsChip = () => part(".whimsy-chat-chip[data-kind='tabs']");
+  // Tab events redraw without being awaited; one more of each, awaited,
+  // finishes after them.
+  const redrawn = async () => {
+    await WhimsyChatContextUI.render(chat());
+    await WhimsyChatContextUI.markReadTabs(window);
+  };
 
   try {
-    // Sending the widening message reads every eligible tab's text once:
-    // the base tab (`tab`) plus the two "all my tabs" matches (second, third).
-    reset();
     type("Summarize all my tabs");
     await answered();
-    await TestUtils.waitForCondition(() => part(".whimsy-chat-chip[data-kind='tabs']"), "The widened chip shows");
-    const afterSend = extractCalls;
-    is(afterSend, 3, "Sending reads fresh text for the base tab and both widened tabs");
+    await TestUtils.waitForCondition(allTabsChip, "The widened chip shows");
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [1, 1], "The message reads each other tab once");
 
-    // Pure display refreshes now: switching tabs re-renders the chip bar
-    // and remarks read tabs (TabSelect), with "all my tabs" still sticky.
-    reset();
     gBrowser.selectedTab = second;
-    await TestUtils.waitForCondition(() => chat().ready, "Chat settled after the tab switch");
-    await TestUtils.waitForCondition(() => el().getAnimations({ subtree: true }).every(a => a.playState != "running"), "Chip-bar animations settled");
-    is(extractCalls, 0, "Switching tabs triggers zero extract() calls");
-    ok(part(".whimsy-chat-chip[data-kind='tabs']"), "The widened chip is still shown");
-    await TestUtils.waitForCondition(() => tab.hasAttribute("whimsy-chat-reads"), "markReadTabs still marks the other tabs");
-
-    reset();
-    gBrowser.selectedTab = third;
-    await TestUtils.waitForCondition(() => chat().ready, "Chat settled after switching again");
-    await TestUtils.waitForCondition(() => el().getAnimations({ subtree: true }).every(a => a.playState != "running"), "Chip-bar animations settled");
-    is(extractCalls, 0, "Switching tabs again still triggers zero extract() calls");
-
-    // TabOpen/TabClose also re-render through markReadTabs with no prompt.
-    reset();
-    const fourth = BrowserTestUtils.addTab(gBrowser, "about:blank");
-    await TestUtils.waitForTick();
-    is(extractCalls, 0, "Opening a tab triggers zero extract() calls");
-    reset();
-    BrowserTestUtils.removeTab(fourth);
-    await TestUtils.waitForTick();
-    is(extractCalls, 0, "Closing a tab triggers zero extract() calls");
-
-    // Re-rendering chips directly (no tab change) is also zero.
-    reset();
+    await TestUtils.waitForCondition(() => chat().ready && part(".whimsy-chat-chip[data-kind='tab']") && !allTabsChip(), "The second tab shows its own chat");
+    read = [];
     gBrowser.selectedTab = tab;
-    await WhimsyChatContextUI.render(chat());
-    is(extractCalls, 0, "render() alone triggers zero extract() calls");
+    await TestUtils.waitForCondition(() => chat().ready && allTabsChip(), "Coming back shows the widened chat");
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [0, 0], "Coming back reads no other tab");
+    ok(others.every(t => t.hasAttribute("whimsy-chat-reads")), "The other tabs keep their badges");
 
-    // Sending again still reads fresh text once per eligible tab: the win
-    // must never go stale by skipping extraction when a message is sent.
-    reset();
+    read = [];
+    const fourth = BrowserTestUtils.addTab(gBrowser, OTHER + "&fourth");
+    await BrowserTestUtils.browserLoaded(fourth.linkedBrowser);
+    await redrawn();
+    ok(fourth.hasAttribute("whimsy-chat-reads"), "A new tab joins the ones the chat reads");
+    BrowserTestUtils.removeTab(fourth);
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [0, 0], "Opening and closing a tab reads no other tab");
+
+    read = [];
     type("Anything new?");
+    await TestUtils.waitForCondition(() => calls.at(-1)?.request.lastUserText == "Anything new?", "The second message is sent");
     await answered();
-    is(extractCalls, 3, "Sending again still reads fresh text for all three tabs");
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [1, 1], "The next message reads each other tab fresh");
   } finally {
     WhimsyAIContext.extract = original;
   }
