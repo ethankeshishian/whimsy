@@ -433,6 +433,14 @@ export const WhimsyCommandBarAI = {
     }
   },
 
+  // Not in initWindow: a function made there would keep that window in memory.
+  registerHint() {
+    lazy.WhimsyAIHints.register({
+      id: "ask",
+      isVisible: w => !!w.gURLBar?.view.isOpen && !!w.gURLBar.view.panel.querySelector(`.urlbarView-row[dynamicType="${ASK_TYPE}"]`),
+    });
+  },
+
   initWindow(win) {
     this.init();
     win.windowUtils.loadSheetUsingURIString(SHEET, win.windowUtils.AUTHOR_SHEET);
@@ -461,10 +469,7 @@ export const WhimsyCommandBarAI = {
         }
       }).observe(panel, { childList: true, subtree: true });
     }
-    lazy.WhimsyAIHints.register({
-      id: "ask",
-      isVisible: w => !!w.gURLBar?.view.isOpen && !!w.gURLBar.view.panel.querySelector(`.urlbarView-row[dynamicType="${ASK_TYPE}"]`),
-    });
+    this.registerHint();
     lazy.WhimsyCommands.register(win, {
       id: "cmd_whimsyAskAI",
       l10nId: "whimsy-cmdbar-command-ask",

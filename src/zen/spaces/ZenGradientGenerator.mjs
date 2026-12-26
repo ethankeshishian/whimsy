@@ -1826,7 +1826,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
       }
 
       if (!skipUpdate) {
-        browser.gZenThemePicker.dots = [];
+        browser.gZenThemePicker.dots = new browser.Array(); // Whimsy hotfix: a list made here keeps this window in memory
         browser.gZenThemePicker.recalculateDots(workspaceTheme.gradientColors);
       }
     });

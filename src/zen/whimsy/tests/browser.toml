@@ -367,6 +367,9 @@ support-files = ["whimsy_feed_page.html", "whimsy_no_feed_page.html", "whimsy_di
 
 ["browser_whimsy_window_close.js"]
 
+# Closed windows must leave memory; one observer left behind keeps a whole window.
+["browser_whimsy_closed_window_memory.js"]
+
 ["browser_whimsy_window_on_top.js"]
 
 # W28: the real floating effect needs a headed window (HeadlessWidget under

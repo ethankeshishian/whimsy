@@ -2347,6 +2347,11 @@ export const WhimsyChatPanel = {
     Services.obs.notifyObservers(null, "whimsy-ai-settings-action", "add-provider");
   },
 
+  // Not in initWindow: a function made there would keep that window in memory.
+  registerHint() {
+    lazy.WhimsyAIHints.register({ id: "chat", isVisible: w => !this.forWindow(w).isOpen && Services.focus.activeWindow == w });
+  },
+
   initWindow(win) {
     // W25 designfix: Zen's compact-mode toggle (Hide Sidebar, ⌘S) asks this
     // first (overlay.py "compact-sidebar-*-motion"), so the sidebar moves
@@ -2373,7 +2378,7 @@ export const WhimsyChatPanel = {
     const panel = this.forWindow(win);
     panel.init();
     lazy.WhimsyChat.attach(win, panel.impl());
-    lazy.WhimsyAIHints.register({ id: "chat", isVisible: w => !this.forWindow(w).isOpen && Services.focus.activeWindow == w });
+    this.registerHint();
 
     // ⌘E is chat's; Firefox's Use Selection for Find stays, unbound.
     lazy.WhimsyShortcuts.releaseKey(win, "key_findSelection");

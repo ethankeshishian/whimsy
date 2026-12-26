@@ -957,6 +957,9 @@ export class ZenLibrary extends MozLitElement {
   }
 
   #teardown() {
+    // Whimsy hotfix: a closing window doesn't disconnect its elements, and
+    // this observer keeps the whole window in memory.
+    Services.prefs.removeObserver(HIDDEN_TABS_PREF, this.#tabsObserver);
     this.#cleanup();
     this.#cancelIdleCleanup();
     this.#contentMounted = false;
