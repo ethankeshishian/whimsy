@@ -284,6 +284,30 @@ registerCleanupFunction(() => {
   WhimsyEngineTabs._onNativeEvent = gOrigOnNativeEvent;
 });
 
+// Chromium copies the whole running app into the user's temporary files at
+// every start (MacAppCodeSignClone), about 290 MB each, and left the copies.
+add_task(async function test_chromium_leaves_no_copy_of_the_app() {
+  Assert.ok(spike(), "the Chromium engine service is in this build");
+  const init = JSON.parse(spike().initializeForTesting());
+  Assert.equal(init.state, "ready", `CEF started (${init.error || ""})`);
+  const id = AppConstants.MOZ_MACBUNDLE_ID;
+  const temp = Services.dirsvc.get("TmpD", Ci.nsIFile).path;
+  // /private/var/folders/<..>/<..>/T, and the copies go in X next to it.
+  const user = temp.match(/^(.*\/var\/folders\/[^/]+\/[^/]+)\//)?.[1];
+  Assert.ok(user, `the user's temporary folder is known (${temp})`);
+  const copies = PathUtils.join(user, "X", `${id}.code_sign_clone`);
+  const started = Services.startup.getStartupInfo().process.getTime();
+  const made = [];
+  if (await IOUtils.exists(copies)) {
+    for (const path of await IOUtils.getChildren(copies)) {
+      if ((await IOUtils.stat(path)).lastModified >= started) {
+        made.push(path);
+      }
+    }
+  }
+  Assert.deepEqual(made, [], "Chromium made no copy of the app");
+});
+
 add_task(async function test_chromium_makes_no_background_calls() {
   Assert.ok(spike(), "the Chromium engine service is in this build");
   const init = JSON.parse(spike().initializeForTesting());
