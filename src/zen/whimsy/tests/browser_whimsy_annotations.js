@@ -1380,3 +1380,44 @@ add_task(async function test_overlapping_highlights_keep_sequential_nesting() {
     ]);
   });
 });
+
+add_task(async function test_restoring_reads_the_page_once() {
+  await WhimsyAnnotations.resetForTests();
+  await BrowserTestUtils.withNewTab(TEST_URL, async browser => {
+    const [one, fifty] = await SpecialPowers.spawn(browser, [], async () => {
+      const doc = content.document;
+      const actor = content.windowGlobalChild.getActor("WhimsyAnnotations");
+      const highlights = [];
+      let html = "";
+      for (let i = 0; i < 200; i++) {
+        html += `<p>paragraph ${i}: unique-${i} end.</p>`;
+        highlights.push({ id: `h${i}`, text: `unique-${i} end`, color: "yellow", note: "" });
+      }
+      // Reading a piece of page text checks its parents against a Set of tags
+      // to skip, so those checks count the reading.
+      const { prototype } = Cu.getGlobalForObject(actor).Set;
+      const { has } = prototype;
+      const checksFor = async count => {
+        doc.body.innerHTML = html;
+        let checks = 0;
+        prototype.has = function (value) {
+          checks += value == "P";
+          return has.call(this, value);
+        };
+        try {
+          const result = await actor.receiveMessage({
+            name: "WhimsyAnnotations:Render",
+            data: { highlights: highlights.slice(0, count) },
+          });
+          is(result.anchoredIds.length, count, `Restored ${count} highlights`);
+        } finally {
+          prototype.has = has;
+        }
+        return checks;
+      };
+      return [await checksFor(1), await checksFor(50)];
+    });
+    Assert.greaterOrEqual(one, 200, "The count sees each paragraph");
+    Assert.lessOrEqual(fifty, one * 2, `50 highlights read the page as often as one (${one} and ${fifty} checks)`);
+  });
+});
