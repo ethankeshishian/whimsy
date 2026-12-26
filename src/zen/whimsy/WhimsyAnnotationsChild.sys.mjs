@@ -602,10 +602,18 @@ export class WhimsyAnnotationsChild extends JSWindowActorChild {
       return [];
     }
     const overlapping = [];
-    for (const entry of nodes) {
-      if (entry.end <= start) {
-        continue;
+    let low = 0;
+    let high = nodes.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (nodes[mid].end <= start) {
+        low = mid + 1;
+      } else {
+        high = mid;
       }
+    }
+    for (let i = low; i < nodes.length; i++) {
+      const entry = nodes[i];
       if (entry.start >= end) {
         break;
       }
@@ -684,17 +692,47 @@ export class WhimsyAnnotationsChild extends JSWindowActorChild {
       pink: [],
     };
 
-    for (const hl of highlights) {
-      if (!hl?.id || !hl?.text) {
-        continue;
+    const initialMap = this.#collectTextMap(doc.body);
+    const resolved = highlights
+      .filter(hl => hl?.id && hl?.text)
+      .map(hl => ({ hl, span: this.#findSpanInText(initialMap.fullText, hl) }));
+    const ordered = resolved
+      .filter(entry => entry.span)
+      .sort((a, b) => a.span.start - b.span.start);
+    // Fractional saved offsets retain the sequential path's splitText coercion.
+    const disjoint = ordered.every(
+      ({ span }, i) =>
+        Number.isInteger(span.start) &&
+        Number.isInteger(span.end) &&
+        (!i || ordered[i - 1].span.end <= span.start)
+    );
+    if (disjoint) {
+      // Marks preserve accepted text, and empty pins add none. Working backwards
+      // leaves the original nodes and local offsets for earlier spans intact.
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        const entry = ordered[i];
+        entry.marks = this.#wrapSpan(
+          initialMap.nodes,
+          entry.span.start,
+          entry.span.end,
+          entry.hl
+        );
       }
-      const { nodes, fullText } = this.#collectTextMap(doc.body);
-      const span = this.#findSpanInText(fullText, hl);
+    }
+
+    for (const entry of resolved) {
+      const { hl } = entry;
+      let { span, marks } = entry;
+      if (!disjoint) {
+        // Overlaps must retain input-order nesting and live Range updates.
+        const { nodes, fullText } = this.#collectTextMap(doc.body);
+        span = this.#findSpanInText(fullText, hl);
+        marks = span ? this.#wrapSpan(nodes, span.start, span.end, hl) : [];
+      }
       if (!span) {
         droppedIds.push(hl.id);
         continue;
       }
-      const marks = this.#wrapSpan(nodes, span.start, span.end, hl);
       if (marks.length) {
         anchoredIds.push(hl.id);
         const color = ["yellow", "green", "blue", "pink"].includes(hl.color)
