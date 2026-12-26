@@ -437,8 +437,18 @@ export const WhimsyAIContext = {
   },
 
 
-  /** Every web tab in every open (not hidden) space, in every window. */
-  async allTabs(prompt, win) {
+  /**
+   * Every web tab in every open (not hidden) space, in every window.
+   *
+   * @param {string} prompt
+   * @param {Window} win
+   * @param {{light?: boolean}} [opts] `light`: skip page-text extraction.
+   *   Only the tab list, chip, and counts are built — for display paths
+   *   (the chip bar, the sparkle badge) that never show page text.
+   *   Sending a message always calls this without `light`, so it always
+   *   re-reads fresh text.
+   */
+  async allTabs(prompt, win, { light = false } = {}) {
     const context = { chips: [], parts: [], leftOut: emptyLeftOut(), destination: null, widened: [] };
     const tabs = [];
     for (const w of browserWindows()) {
@@ -457,7 +467,7 @@ export const WhimsyAIContext = {
     }
     const kept = tabs.slice(0, MAX_WIDE_TABS);
     const chipId = `tabs:${win ? this.tabKey(win.gBrowser.selectedTab) : "all"}`;
-    const pages = await this.readPages(kept, chipId);
+    const pages = await this.readPages(kept, chipId, { light });
     context.chips.push({
       id: chipId,
       kind: "tabs",
@@ -471,13 +481,25 @@ export const WhimsyAIContext = {
     return context;
   },
 
-  /** One page part per tab, read the way All my tabs reads them. */
-  async readPages(tabs, chipId) {
+  /**
+   * One page part per tab, read the way All my tabs reads them.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {string} chipId
+   * @param {{light?: boolean}} [opts] `light`: no `extract()` call, so no
+   *   actor round trip and no page text; `size`/`text` come back empty.
+   *   Only for display paths (chips, the sparkle badge) that don't show
+   *   page text. The off-limits recheck below has no `await` ahead of it
+   *   in this mode, so the lock/private/hidden state can't change between
+   *   the caller's check and this one — the result is the same tab set
+   *   the caller already computed, just without a race window to recheck.
+   */
+  async readPages(tabs, chipId, { light = false } = {}) {
     const pages = [];
     for (const tab of tabs) {
       const browser = tab.linkedBrowser;
       const loaded = !tab.hasAttribute("pending") && browser?.browsingContext?.currentWindowGlobal;
-      const data = loaded ? await this.extract(browser) : null;
+      const data = light ? null : loaded ? await this.extract(browser) : null;
       if (this.isOffLimits(tab)) {
         continue;
       }
@@ -516,10 +538,16 @@ export const WhimsyAIContext = {
     return { ...group, tabs: tabs.slice(0, MAX_WIDE_TABS), leftOut };
   },
 
-  /** What a context group chip reads: read when the message is sent. */
-  async forGroup(win, desc) {
+  /**
+   * What a context group chip reads: read when the message is sent.
+   *
+   * @param {Window} win
+   * @param {object} desc
+   * @param {{light?: boolean}} [opts] `light`: see `readPages`.
+   */
+  async forGroup(win, desc, { light = false } = {}) {
     const group = this.groupTabs(win, desc.rootKey);
-    const pages = await this.readPages(group.tabs, desc.id);
+    const pages = await this.readPages(group.tabs, desc.id, { light });
     const label = group.title || desc.label || "";
     return {
       chips: [{
@@ -592,10 +620,16 @@ export const WhimsyAIContext = {
     return { label, tabs: tabs.slice(0, MAX_WIDE_TABS), leftOut };
   },
 
-  /** What a space or folder chip reads: read when the message is sent. */
-  async forScope(win, desc) {
+  /**
+   * What a space or folder chip reads: read when the message is sent.
+   *
+   * @param {Window} win
+   * @param {object} desc
+   * @param {{light?: boolean}} [opts] `light`: see `readPages`.
+   */
+  async forScope(win, desc, { light = false } = {}) {
     const scope = this.scopeTabs(win, desc.kind, desc.kind == "space" ? desc.spaceId : desc.folderId);
-    const pages = await this.readPages(scope.tabs, desc.id);
+    const pages = await this.readPages(scope.tabs, desc.id, { light });
     const label = scope.label || desc.label || "";
     return {
       chips: [{

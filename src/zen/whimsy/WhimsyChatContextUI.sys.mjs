@@ -182,22 +182,33 @@ export const WhimsyChatContextUI = {
     return { ...emptyContext(), ...ctx, chips: [...ctx.chips], parts: [...ctx.parts], leftOut: { ...emptyContext().leftOut, ...ctx.leftOut }, widened: [...(ctx.widened ?? [])] };
   },
 
-  async addedContext(win, desc, prompt) {
+  /**
+   * @param {Window} win
+   * @param {object} desc
+   * @param {string} prompt
+   * @param {{light?: boolean}} [opts] `light`: for the already-sticky
+   *   "tabs"/"group"/"space"/"folder" sources, list the tabs and build
+   *   their chip without reading page text (no `extract()` actor round
+   *   trip). Only for display refreshes (the chip bar, the sparkle
+   *   badge) that show counts and tab identity, never page text. Sending
+   *   a message never passes `light`, so it always re-reads fresh text.
+   */
+  async addedContext(win, desc, prompt, { light = false } = {}) {
     if (desc.kind == "tab") {
       const tab = tabByKey(win, desc.tabKey);
       return tab ? lazy.WhimsyAIContext.forTab(tab) : emptyContext();
     }
     if (desc.kind == "tabs") {
-      const ctx = await lazy.WhimsyAIContext.allTabs(prompt ?? "", win);
+      const ctx = await lazy.WhimsyAIContext.allTabs(prompt ?? "", win, { light });
       return { ...ctx, widened: [] };
     }
     // W29: a page and the tabs opened from it, read when the message is sent.
     if (desc.kind == "group") {
-      return lazy.WhimsyAIContext.forGroup(win, desc);
+      return lazy.WhimsyAIContext.forGroup(win, desc, { light });
     }
     // W30: every tab in a space or a Zen folder, read when the message is sent.
     if (desc.kind == "space" || desc.kind == "folder") {
-      return lazy.WhimsyAIContext.forScope(win, desc);
+      return lazy.WhimsyAIContext.forScope(win, desc, { light });
     }
     // W23 video: "This video", what Summarize read.
     if (desc.kind == "video") {
@@ -217,13 +228,24 @@ export const WhimsyChatContextUI = {
   /**
    * Everything the next message reads: the tab, what was added, what the
    * prompt widens to, less what was left out. Widening sticks for the chat.
+   *
+   * Without a `prompt` (the chip bar redrawing, the sparkle badge after
+   * TabSelect/TabOpen/TabClose), nothing is being sent, so by default this
+   * re-lists the already-added sources `light` (counts and tab identity,
+   * no page text), since those callers never show text. What AI sees
+   * (openSheet) does show text while displaying, so it passes
+   * `{light: false}` to force a full, fresh read even with no prompt. A
+   * real `prompt` (sending a message) always reads full, fresh text.
+   *
+   * @param {object} [opts]
+   * @param {boolean} [opts.light] Default: `prompt == null`.
    */
-  async contextFor(panel, thread, prompt = null) {
+  async contextFor(panel, thread, prompt = null, { light = prompt == null } = {}) {
     const { win } = panel;
     const state = this.stateOf(thread);
     const ctx = await this.baseFor(panel, thread);
     for (const desc of state.added) {
-      addInto(ctx, await this.addedContext(win, desc, prompt));
+      addInto(ctx, await this.addedContext(win, desc, prompt, { light }));
     }
     const live = liveChips.get(win);
     if (live) {
@@ -622,7 +644,9 @@ export const WhimsyChatContextUI = {
     const { doc, win } = panel;
     panel.el.querySelector(".whimsy-chat-sheet")?.remove();
     const thread = panel.thread;
-    const ctx = await this.contextFor(panel, thread);
+    // What AI sees shows the actual page text, so it reads it fresh and
+    // in full, unlike the chip bar / sparkle badge's `light` redraws.
+    const ctx = await this.contextFor(panel, thread, null, { light: false });
     const chips = chipId ? ctx.chips.filter(c => c.id == chipId) : ctx.chips;
     const parts = ctx.parts.filter(p => chips.some(c => c.id == p.chipId));
     const { provider, model } = lazy.WhimsyChatAnswer.resolve(thread, this.needsOf(ctx));

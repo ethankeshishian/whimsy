@@ -110,6 +110,69 @@ add_task(async function all_my_tabs_widens_and_notes_left_out() {
   await closeAll(tab, priv, other);
 });
 
+// Once a chat reads "All my tabs", redrawing its chips and the tab badges
+// (coming back to the chat's tab, opening or closing a tab) lists those tabs
+// without reading them. Only a message reads their text, once per tab. Each
+// tab has its own chat, and a chat's own tab may be read on any redraw, so
+// this counts the reads of the other tabs only.
+add_task(async function all_my_tabs_redraws_read_no_page_text() {
+  const second = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER);
+  const third = await BrowserTestUtils.openNewForegroundTab(gBrowser, OTHER + "&third");
+  const tab = await openOn();
+  const others = [second, third];
+
+  const original = WhimsyAIContext.extract;
+  let read = [];
+  WhimsyAIContext.extract = function (browser, ...args) {
+    read.push(browser);
+    return original.call(this, browser, ...args);
+  };
+  const readsOf = t => read.filter(b => b == t.linkedBrowser).length;
+  const allTabsChip = () => part(".whimsy-chat-chip[data-kind='tabs']");
+  // Tab events redraw without being awaited; one more of each, awaited,
+  // finishes after them.
+  const redrawn = async () => {
+    await WhimsyChatContextUI.render(chat());
+    await WhimsyChatContextUI.markReadTabs(window);
+  };
+
+  try {
+    type("Summarize all my tabs");
+    await answered();
+    await TestUtils.waitForCondition(allTabsChip, "The widened chip shows");
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [1, 1], "The message reads each other tab once");
+
+    gBrowser.selectedTab = second;
+    await TestUtils.waitForCondition(() => chat().ready && part(".whimsy-chat-chip[data-kind='tab']") && !allTabsChip(), "The second tab shows its own chat");
+    read = [];
+    gBrowser.selectedTab = tab;
+    await TestUtils.waitForCondition(() => chat().ready && allTabsChip(), "Coming back shows the widened chat");
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [0, 0], "Coming back reads no other tab");
+    ok(others.every(t => t.hasAttribute("whimsy-chat-reads")), "The other tabs keep their badges");
+
+    read = [];
+    const fourth = BrowserTestUtils.addTab(gBrowser, OTHER + "&fourth");
+    await BrowserTestUtils.browserLoaded(fourth.linkedBrowser);
+    await redrawn();
+    ok(fourth.hasAttribute("whimsy-chat-reads"), "A new tab joins the ones the chat reads");
+    BrowserTestUtils.removeTab(fourth);
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [0, 0], "Opening and closing a tab reads no other tab");
+
+    read = [];
+    type("Anything new?");
+    await TestUtils.waitForCondition(() => calls.at(-1)?.request.lastUserText == "Anything new?", "The second message is sent");
+    await answered();
+    await redrawn();
+    Assert.deepEqual(others.map(readsOf), [1, 1], "The next message reads each other tab fresh");
+  } finally {
+    WhimsyAIContext.extract = original;
+  }
+  await closeAll(tab, second, third);
+});
+
 add_task(async function remove_chip_note_line_undo() {
   const tab = await openOn();
   EventUtils.synthesizeMouseAtCenter(part(".whimsy-chat-chip[data-kind='tab'] .whimsy-chat-chip-x"), {});
