@@ -63,16 +63,22 @@ export function syncableEasel(easel, maxBytes = MAX_EASEL_BYTES) {
   const profileKey = typeof easel.profileKey == "string" && easel.profileKey ? easel.profileKey : "default";
   const pack = () => ({ title: easel.title ?? "", profileKey, items, updated: easel.updated ?? 0 });
   let packed = pack();
-  if (bytes(packed) > maxBytes) {
+  let size = bytes(packed);
+  if (size > maxBytes) {
     // Drawings carry the most data; drop the longest first.
     const pens = items.filter(i => i.type == "pen").sort((a, b) => (b.d?.length ?? 0) - (a.d?.length ?? 0));
+    const dropped = new Set();
     for (const pen of pens) {
-      items = items.filter(i => i != pen);
-      packed = pack();
-      if (bytes(packed) <= maxBytes) {
+      dropped.add(pen);
+      // Its own text and its comma: measuring the whole easel again for each
+      // drawing takes seconds on a big one.
+      size -= bytes(pen) + 1;
+      if (size <= maxBytes) {
         break;
       }
     }
+    items = items.filter(i => !dropped.has(i));
+    packed = pack();
   }
   return bytes(packed) <= maxBytes ? packed : null;
 }

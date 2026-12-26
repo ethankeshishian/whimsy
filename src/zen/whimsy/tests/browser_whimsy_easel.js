@@ -773,6 +773,112 @@ add_task(async function test_add_page_to_easel() {
   BrowserTestUtils.removeTab(about);
 });
 
+// Keep the original packing algorithm as a reference for byte-boundary decisions.
+function referenceSyncableEasel(easel, maxBytes) {
+  const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+  let items = (easel.items ?? []).filter(item => item.type != "image").map(item => {
+    if (item.type == "capture") {
+      const { image, ...rest } = item;
+      return rest;
+    }
+    return item;
+  });
+  const profileKey = typeof easel.profileKey == "string" && easel.profileKey ? easel.profileKey : "default";
+  const pack = () => ({ title: easel.title ?? "", profileKey, items, updated: easel.updated ?? 0 });
+  let packed = pack();
+  if (bytes(packed) > maxBytes) {
+    const pens = items.filter(i => i.type == "pen").sort((a, b) => (b.d?.length ?? 0) - (a.d?.length ?? 0));
+    for (const pen of pens) {
+      items = items.filter(i => i != pen);
+      packed = pack();
+      if (bytes(packed) <= maxBytes) {
+        break;
+      }
+    }
+  }
+  return bytes(packed) <= maxBytes ? packed : null;
+}
+
+add_task(function test_sync_size_accounting_matches_reference() {
+  const { syncableEasel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
+  const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+  let seed = 0x12345678;
+  const random = n => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  const freeze = value => {
+    if (value && typeof value == "object" && !Object.isFrozen(value)) {
+      Object.values(value).forEach(freeze);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const compare = (easel, cap, label) => {
+    const expected = referenceSyncableEasel(easel, cap);
+    const actual = syncableEasel(easel, cap);
+    Assert.deepEqual(actual, expected, label);
+    is(JSON.stringify(actual), JSON.stringify(expected), `${label}: key order`);
+  };
+  for (let n = 0; n < 20; n++) {
+    const items = Array.from({ length: 80 + random(40) }, (_, i) => {
+      switch (random(5)) {
+        case 0:
+          return { type: "image", image: "local.png", title: "画像" };
+        case 1:
+          return { type: "capture", image: "local.png", url: "https://example.com/雪", crop: { x: i, y: 0, w: 100, h: 80 } };
+        case 2:
+          return { type: "text", text: '雪🌈é\n"\\\ud800'.repeat(random(5)), omitted: undefined };
+        default:
+          return { type: "pen", id: i, d: "L1 1".repeat(random(8)), color: "虹" };
+      }
+    });
+    items.splice(3, 0, { type: "pen" });
+    const easel = freeze({ title: "絵🌈\n\udfff", profileKey: n % 2 ? "仕事" : "", updated: n, items });
+    const full = bytes(referenceSyncableEasel(easel, Infinity));
+    const minimum = bytes(referenceSyncableEasel({ ...easel, items: items.filter(i => i.type != "pen") }, Infinity));
+    for (const cap of [full, full - 1, minimum, minimum - 1, Math.floor(full / 2)]) {
+      compare(easel, cap, `Seeded easel ${n}, cap ${cap}`);
+    }
+  }
+
+  const a = { type: "pen", id: "a", d: "abcd" };
+  const b = { type: "pen", id: "b", d: "abcd" };
+  const tied = freeze({ items: [a, b] });
+  compare(tied, bytes(referenceSyncableEasel({ items: [b] }, Infinity)), "Equal lengths retain sort order");
+  const emptySize = bytes(referenceSyncableEasel({ items: [] }, Infinity));
+  for (const easel of [
+    {},
+    { items: [{ type: "image" }] },
+    { items: [{ type: "pen", d: "" }] },
+    { items: [{ type: "text", text: "unremovable雪" }] },
+  ]) {
+    freeze(easel);
+    const full = bytes(referenceSyncableEasel(easel, Infinity));
+    for (const cap of [0, emptySize - 1, emptySize, full - 1, full, Infinity]) {
+      compare(easel, cap, `Small and empty easels, cap ${cap}`);
+    }
+  }
+  const large = freeze({ title: "大きい🌈", items: Array.from({ length: 1500 }, (_, i) => ({ type: "pen", id: i, d: "L1 1".repeat(i % 20) })) });
+  compare(large, 150, "1500 strokes trimmed down to a small cap");
+});
+
+add_task(function test_sync_does_not_reserialize_per_stroke() {
+  const { syncableEasel } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyEaselSync.sys.mjs");
+  let visits = 0;
+  const items = Array.from({ length: 1500 }, (_, i) => ({
+    type: "pen",
+    d: "L0 0".repeat(i % 20),
+    // A stable getter counts JSON visits without changing the serialized data.
+    get color() {
+      visits++;
+      return "ink";
+    },
+  }));
+  is(syncableEasel({ items }, 1), null, "An impossible cap drops all strokes and still cannot fit");
+  Assert.lessOrEqual(visits, 3000, "Once for the whole easel, and once for each stroke dropped");
+});
+
 // wave7: easels sync over the prefs engine: images stay local, each easel
 // and the whole pref have size caps, deletions travel as tombstones.
 add_task(async function test_sync() {
