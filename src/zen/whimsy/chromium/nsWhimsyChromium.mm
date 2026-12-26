@@ -532,8 +532,20 @@ NSDictionary* HelpersSeenStatus() {
 // Gate 3: the external message pump. CEF asks for work from any thread
 // (OnScheduleMessagePumpWork); every CefDoMessageLoopWork runs on Gecko's
 // main thread, never re-entrantly.
-
-constexpr int64_t kMaxPumpDelayMs = 1000 / 30;
+//
+// CEF doesn't say when all of its delayed work is due (cefclient's
+// MainMessageLoopExternalPump keeps a 30 per second tick for that), so the
+// tick stays while there is a browser, a download, or a profile being set up
+// for it to serve. With none it would only wake the main thread 30 times a
+// second until Whimsy quits, so it slows down once CEF hasn't asked for work
+// for a while. CEF's own requests, now or later, still run on time.
+constexpr int64_t kBusyTickMs = 1000 / 30;
+constexpr int64_t kIdleTickMs = 1000;
+constexpr double kBusyForMs = 2000;
+double gLastAskedMs = 0;  // when CEF last asked for work right away
+double gAskedForMs = 0;   // when the work CEF asked for later is due, or 0
+// Whether anything needs Chromium right now; defined below.
+bool PumpHasClients();
 bool gInWork = false;
 bool gReentryPending = false;
 bool gTimerArmed = false;
@@ -558,7 +570,18 @@ void PumpTimerFired(nsITimer*, void*) {
   PerformWork();
 }
 
-void ArmPumpTimer(int64_t aDelayMs) {
+int64_t PumpDelayMs() {
+  const double now = NowMs();
+  const bool busy = gShuttingDown || PumpHasClients() ||
+                    now - gLastAskedMs < kBusyForMs;
+  int64_t delay = busy ? kBusyTickMs : kIdleTickMs;
+  if (gAskedForMs) {
+    delay = std::min(delay, int64_t(std::ceil(gAskedForMs - now)));
+  }
+  return delay;
+}
+
+void ArmPumpTimer() {
   if (gState != CefState::Ready || gFinishingShutdown) {
     return;
   }
@@ -571,7 +594,7 @@ void ArmPumpTimer(int64_t aDelayMs) {
   gTimerArmed = true;
   gPumpTimer->InitWithNamedFuncCallback(
       PumpTimerFired, nullptr,
-      uint32_t(std::clamp<int64_t>(aDelayMs, 1, kMaxPumpDelayMs)),
+      uint32_t(std::clamp<int64_t>(PumpDelayMs(), 1, kIdleTickMs)),
       nsITimer::TYPE_ONE_SHOT, "WhimsyChromium::Pump"_ns);
 }
 
@@ -581,13 +604,18 @@ void ScheduleWork(int64_t aDelayMs) {
       NS_DispatchToMainThread(
           NS_NewRunnableFunction("WhimsyChromium::Work", [] {
             gImmediatePending = false;
+            gLastAskedMs = NowMs();
             PerformWork();
           }));
     }
     return;
   }
   NS_DispatchToMainThread(NS_NewRunnableFunction(
-      "WhimsyChromium::ArmPump", [aDelayMs] { ArmPumpTimer(aDelayMs); }));
+      "WhimsyChromium::ArmPump", [due = NowMs() + double(aDelayMs)] {
+        // A new request replaces the last one.
+        gAskedForMs = due;
+        ArmPumpTimer();
+      }));
 }
 
 void PerformWork() {
@@ -608,6 +636,9 @@ void PerformWork() {
   gInWork = true;
   gWorkCalls++;
   double t0 = NowMs();
+  if (gAskedForMs <= t0) {
+    gAskedForMs = 0;
+  }
   gCef.do_message_loop_work();
   double ms = NowMs() - t0;
   gWorkTotalMs += ms;
@@ -616,10 +647,8 @@ void PerformWork() {
   if (gReentryPending) {
     gReentryPending = false;
     ScheduleWork(0);
-  } else if (!gTimerArmed) {
-    // As cefclient's MainMessageLoopExternalPump: keep a slow tick so work
-    // CEF forgot to schedule still runs.
-    ArmPumpTimer(kMaxPumpDelayMs);
+  } else {
+    ArmPumpTimer();
   }
 }
 
@@ -4444,6 +4473,13 @@ std::string ContextKey(NSString* aStore) {
 // callback has run; createTab refuses the others and the caller waits
 // (contextReady) instead of spinning a nested event loop here.
 std::set<std::string> gReadyContexts;
+
+// A download outlives its tab, and a profile is set up before its first tab,
+// so an open browser isn't the only client.
+bool PumpHasClients() {
+  return gOpenBrowsers > 0 || !gChromiumDownloads.empty() ||
+         !gContextInitialized || gReadyContexts.size() < gContexts.size();
+}
 
 // One handler per context, so the callback knows its key without comparing
 // contexts. CEF keeps a handler until everything using its context is gone,
