@@ -1982,7 +1982,11 @@ void CEF_CALLBACK OnBeforeCommandLineProcessing(cef_app_t*,
       @"AimServerRequestOnIdentityChangeEnabled,"
       // A page brought back from the back/forward cache skips
       // OnBeforeBrowse, so a VPN space couldn't hold the step.
-      @"BackForwardCache";
+      @"BackForwardCache,"
+      // Copies the whole app into /var/folders/.../X at every start, for
+      // Chrome's own updater. Whimsy doesn't use that updater, and the
+      // copies (about 290 MB each) were never removed.
+      @"MacAppCodeSignClone";
   AppendSwitch(aCmd, @"disable-background-networking");
   AppendSwitch(aCmd, @"disable-domain-reliability");
   AppendSwitch(aCmd, @"disable-component-update");
