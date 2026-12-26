@@ -467,7 +467,9 @@ add_task(async function query_matches_a_plain_reference() {
       }
     }
     is((await SpaceHistory.query({ search: "Reference 3", limit: 1000 })).length,
-      all.filter(v => v.title == "Reference 3").length, "Search still filters");
+      all.filter(v => ["reference", "3"].every(word =>
+        `${v.title} ${v.url}`.toLowerCase().includes(word))).length,
+      "Search still matches each word in the title or address");
   } finally {
     file.data.visits = visitsBefore;
     map.entries = realEntries;
