@@ -14,8 +14,11 @@ const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/compo
 
 const page = (tag, host = "example.com") => `https://${host}/?closedread=${tag}`;
 
+const opened = [];
+
 async function openTab(url) {
   const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, url);
+  opened.push(tab);
   await TabStateFlusher.flush(tab.linkedBrowser);
   return tab;
 }
@@ -32,6 +35,17 @@ function forgetAll() {
   while (SessionStore.getClosedTabCountForWindow(window)) {
     SessionStore.forgetClosedTabById(SessionStore.getClosedTabDataForWindow(window)[0].closedId, window);
   }
+}
+
+// Each test starts with its own tabs gone and nothing closed, even if the one
+// before it failed.
+function startClean() {
+  for (const tab of opened.splice(0)) {
+    if (tab.isConnected && !tab.closing) {
+      BrowserTestUtils.removeTab(tab);
+    }
+  }
+  forgetAll();
 }
 
 // Counts the deep copies made while `run` does its work.
@@ -61,15 +75,16 @@ add_setup(async function () {
   forgetAll();
   registerCleanupFunction(() => {
     WhimsyAdultHistory._resetForTesting();
-    forgetAll();
+    startClean();
   });
 });
 
 add_task(async function test_same_tabs_same_order() {
+  startClean();
   Assert.deepEqual(readClosedTabs(window), [], "Nothing closed yet");
   await closeTab(await openTab(page("before")));
   const grouped = [await openTab(page("group-1")), await openTab(page("group-2"))];
-  const group = gBrowser.addTabGroup(grouped, { label: "read" });
+  const group = gBrowser.addTabGroup(grouped, { label: "read", insertBefore: grouped[0] });
   await TabStateFlusher.flushWindow(window);
   const removed = BrowserTestUtils.waitForEvent(group, "TabGroupRemoved");
   await gBrowser.removeTabGroup(group);
@@ -121,6 +136,7 @@ add_task(function test_order_with_groups() {
 });
 
 add_task(async function test_closing_a_tab_copies_nothing() {
+  startClean();
   const plain = await openTab(page("plain"));
   const mixed = await openTab(page("adult", "example.net"));
   BrowserTestUtils.startLoadingURIString(mixed.linkedBrowser, page("later"));
@@ -145,6 +161,7 @@ add_task(async function test_closing_a_tab_copies_nothing() {
 
 // Several at once: forgetting one while reading must not skip its neighbor.
 add_task(async function test_neighbors_are_all_forgotten() {
+  startClean();
   await SpecialPowers.pushPrefEnv({ set: [[WhimsyAdultHistory.PREF, false]] });
   for (const tag of ["a", "b", "c"]) {
     await closeTab(await openTab(page(tag, "example.net")));
@@ -160,6 +177,7 @@ add_task(async function test_neighbors_are_all_forgotten() {
 // A page found clean isn't looked up again each time another tab closes, but
 // anything that could change the answer has it looked up again.
 add_task(async function test_each_page_is_checked_once() {
+  startClean();
   for (const tag of ["one", "two", "three"]) {
     await closeTab(await openTab(page(tag)));
   }
@@ -198,6 +216,7 @@ add_task(async function test_each_page_is_checked_once() {
 });
 
 add_task(async function test_command_bar_copies_nothing() {
+  startClean();
   for (const tag of ["one", "two", "three"]) {
     await closeTab(await openTab(page(tag)));
   }
