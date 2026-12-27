@@ -10,6 +10,7 @@
 #include "nsFrameStateBits.h"
 #include "nsGkAtoms.h"
 #include "nsIContent.h"
+#include "nsIContentInlines.h"
 #include "nsIFrame.h"
 #include "nsString.h"
 #include "nsUnicharUtils.h"
