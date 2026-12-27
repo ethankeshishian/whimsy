@@ -538,10 +538,11 @@ NSDictionary* HelpersSeenStatus() {
 // tick stays while there is a browser, a download, or a profile being set up
 // for it to serve. With none it would only wake the main thread 30 times a
 // second until Whimsy quits, so it slows down once CEF hasn't asked for work
-// for a while. CEF's own requests, now or later, still run on time.
+// for a moment. The moment is short because even a resting CEF asks now and
+// then. CEF's own requests, now or later, still run on time.
 constexpr int64_t kBusyTickMs = 1000 / 30;
 constexpr int64_t kIdleTickMs = 1000;
-constexpr double kBusyForMs = 2000;
+constexpr double kBusyForMs = 300;
 double gLastAskedMs = 0;  // when CEF last asked for work right away
 double gAskedForMs = 0;   // when the work CEF asked for later is due, or 0
 // Whether anything needs Chromium right now; defined below.

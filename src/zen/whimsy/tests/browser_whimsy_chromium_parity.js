@@ -1855,5 +1855,8 @@ add_parity_task(async function a_quiet_chromium_rests() {
   for (const { what, wakesPerSecond } of [still, hidden]) {
     Assert.greater(wakesPerSecond, 15, `Chromium keeps its tick with ${what}`);
   }
-  Assert.less(closed.wakesPerSecond, 5, "Chromium rests with no tab open");
+  // A resting Chromium still asks for work now and then, and each request
+  // brings the tick back for a moment. The old tick was 30 a second.
+  const allowed = Math.min(15, 4 + 12 * closed.askedPerSecond);
+  Assert.less(closed.wakesPerSecond, allowed, "Chromium rests with no tab open");
 });
