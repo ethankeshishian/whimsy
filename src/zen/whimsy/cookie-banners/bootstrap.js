@@ -18,6 +18,7 @@
   let mentioned = 0;
   let extensions = 20;
   let endTimer = 0;
+  let cost = 0; // How long the last check took, in ms.
   const added = new Set();
   const timing = { checks: [1000, 3000, 10000], end: 60000 };
   let prehideTimer = 0;
@@ -148,6 +149,11 @@
 
   // All text outside scripts and styles, like textOf(), but visiting only text.
   function pageText() {
+    // Reading it all at once is about 50 times faster, and enough to see that
+    // none of the words look() needs are there, in a script or outside one.
+    if (!/cookie|consent|privacy|admiral/i.test(document.documentElement?.textContent)) {
+      return "";
+    }
     let text = "";
     const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -187,6 +193,15 @@
   }
 
   function check() {
+    const start = performance.now();
+    try {
+      look();
+    } finally {
+      cost = performance.now() - start;
+    }
+  }
+
+  function look() {
     timer = 0;
     if (!active || loaded || loading) {
       added.clear();
@@ -218,9 +233,10 @@
   }
 
   function schedule() {
-    // One trailing check per 500 ms burst; busy pages cannot postpone it.
+    // One trailing check per 500 ms burst; busy pages cannot postpone it. On a
+    // huge page checks may take up to a tenth of the time, never more.
     if (active && !timer && !loaded && !loading) {
-      timer = setTimeout(check, 500);
+      timer = setTimeout(check, Math.max(500, cost * 10));
     }
   }
 

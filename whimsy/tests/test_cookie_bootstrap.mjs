@@ -141,7 +141,7 @@ for (const mainFrame of [true, false]) {
 const source = fs.readFileSync(base + 'bootstrap.js', 'utf8');
 function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = {}) {
   let now = 0, next = 1, full = false, style = null, observer, finishLoad;
-  let queries = 0, fullScans = 0, visits = 0;
+  let slow = 0, spent = 0, queries = 0, fullScans = 0, visits = 0;
   const tasks = new Map(), requests = [], matches = new Set(), elements = new Map();
   const docEvents = new Map(), winEvents = new Map(), messages = [], parts = [];
   const add = (map, n, f, options) => {
@@ -161,6 +161,8 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     get textContent() { throw Error('unbounded textContent read'); },
   });
   const body = node('', [], 'BODY'), html = node('', [body], 'HTML');
+  const everything = n => n.data + n.children.map(everything).join('');
+  Object.defineProperty(html, 'textContent', {get: () => { fullScans++; return everything(html); }});
   const doc = {body, documentElement: html, head: null, readyState: 'loading',
     location: {origin: 'https://example.com'},
     createElement(name) {
@@ -171,7 +173,6 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
     createTreeWalker(root, what, filter) {
       if (root === doc) {
-        fullScans++;
         // Only text nodes, each with the nearest element's closest().
         const texts = [];
         const collect = (parent, skipped) => {
@@ -196,7 +197,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
         return null;
       }};
     },
-    querySelector(s) { queries++; return elements.get(s)?.[0] || (matches.has(s) ? {} : null); },
+    querySelector(s) { queries++; spent += slow; return elements.get(s)?.[0] || (matches.has(s) ? {} : null); },
     // Reading names isn't a signal query: only those are counted.
     querySelectorAll(s) { if (s === '[id]' || s === '[class]') return elements.get(s) || []; queries++; return elements.get(s) || (matches.has(s) ? [{}] : []); },
     evaluate(s) { queries++; return {singleNodeValue: matches.has('xpath/' + s) ? {} : null}; },
@@ -208,7 +209,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     addEventListener: (n, f, o) => add(winEvents, n, f, o),
     removeEventListener: (n, f) => remove(winEvents, n, f),
   };
-  const context = {document: doc, window: win, Node: {TEXT_NODE: 3},
+  const context = {document: doc, window: win, performance: {now: () => now + spent}, Node: {TEXT_NODE: 3},
     NodeFilter: {SHOW_ALL: -1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
     XPathResult: {FIRST_ORDERED_NODE_TYPE: 9},
     setTimeout(f, ms) { const id = next++; tasks.set(id, {f, at: now + ms}); return id; },
@@ -235,7 +236,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
   return {doc, win, node, matches, elements, requests, tasks, flush, context,
     style: () => style, full: () => full, parts, observer: () => observer,
-    queries: () => queries, scans: () => fullScans, visits: () => visits,
+    queries: () => queries, scans: () => fullScans, slow(ms) { slow = ms; }, visits: () => visits,
     listeners: () => [...docEvents, ...winEvents].filter(([, f]) => f.size).map(([n]) => n).sort(),
     mutate(nodes = []) {if (observer?.active) observer.callback([{addedNodes: nodes}]);},
     emitDoc(n) {if (n === 'DOMContentLoaded') doc.readyState = 'interactive'; emit(docEvents, n);},
@@ -389,6 +390,15 @@ for (const api of p.apis) {
 {
   const s = surface({...p, selectors: ['xpath//div']}); await s.flush(); s.matches.add('xpath//div');
   s.mutate(); await s.advance(500); eq(s.full(), true, 'XPath signal');
+}
+{
+  // Each check of this page takes 200 ms, so they run at most every 2 s.
+  const s = surface(p); await s.flush(); s.emitWin('load'); s.slow(200); await s.advance(500);
+  const before = s.queries();
+  for (let i = 0; i < 200; i++) {s.mutate([s.node('update')]); await s.advance(100);}
+  eq(s.queries() - before, 10, 'checks take at most a tenth of the time');
+  s.slow(0); s.matches.add('#cmp'); s.mutate(); await s.advance(2000);
+  eq(s.full(), true, 'a slow page still finds its notice');
 }
 // Signals that need a name are tried only when an element carries it, whatever
 // its case, among any others, and whether it was there at first or added later.
