@@ -199,6 +199,7 @@ add_task(async function index_stays_exact_without_rebuilding_for_each_page() {
   const visitAndRemember = async (path, profile, offset) => {
     const visit = await visitIn(path, profile, offset);
     map.set(visit.guid, [profile]);
+    map.sync();
     return visit;
   };
   const incoming = entries => Services.prefs.setStringPref(map.pref,

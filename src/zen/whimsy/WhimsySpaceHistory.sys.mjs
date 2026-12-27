@@ -48,7 +48,7 @@ export const WhimsySpaceHistory = {
     if (!this._placeProfiles) {
       this._placeProfiles = new lazy.WhimsySyncedMap({
         pref: HISTORY_PROFILES_PREF, file: "whimsy-history-profiles.json",
-        maxEntries: 1500, maxAgeMs: 90 * 86400000,
+        maxEntries: 1500, maxAgeMs: 90 * 86400000, shareDelayMs: 30000,
       });
       // A page visited here is already in the index (indexVisit), and prune()
       // rebuilds it itself. Only another device's pages, coming or going, need
