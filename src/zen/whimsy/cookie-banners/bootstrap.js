@@ -14,6 +14,10 @@
   let active = false;
   let loadTimers = [];
   let fullText = false;
+  // The page mentions cookies: 1 = seen, 2 = fallback.js watches the page.
+  let mentioned = 0;
+  let extensions = 20;
+  let endTimer = 0;
   const added = new Set();
   const timing = { checks: [1000, 3000, 10000], end: 60000 };
   let prehideTimer = 0;
@@ -77,7 +81,7 @@
   }
 
   // Whether any signal is on the page. planSignals explains why looking up the
-  // page's ids and classes first misses nothing.
+  // page's ids, classes, tags, and attributes first misses nothing.
   function signalPresent() {
     const tried = new Set();
     for (const attribute of ["id", "class"]) {
@@ -101,7 +105,10 @@
         }
       }
     }
-    return plan.selectors.some(signal => matches(signal)) ||
+    const behind = (gated, chain) =>
+      [...gated].some(([gate, signals]) => matches(gate) && signals.some(signal => matches(signal, chain)));
+    return behind(plan.gated) || behind(plan.gatedChains, true) ||
+      plan.selectors.some(signal => matches(signal)) ||
       plan.chains.some(signal => matches(signal, true));
   }
 
@@ -113,7 +120,7 @@
     clearTimeout(prehideTimer);
     prehideTimer = 0;
     try {
-      await browser.runtime.sendMessage({ type: "whimsyCookieLoad" });
+      await browser.runtime.sendMessage({ type: "whimsyCookieLoad", part: mentioned === 2 ? "rest" : "all" });
       loaded = true;
       stop();
     } catch (e) {
@@ -121,6 +128,35 @@
     } finally {
       loading = false;
     }
+  }
+
+  // Autoconsent acts only on a rule that matches, and none can without a signal.
+  // On a page that merely mentions cookies (most footers do), it would try
+  // every rule up to 20 times for nothing. All such a page needs is the small
+  // fallback for unknown notices, while the checks here go on.
+  async function loadFallback() {
+    loading = true;
+    try {
+      await browser.runtime.sendMessage({ type: "whimsyCookieLoad", part: "fallback" });
+      mentioned = 2;
+      loading = false;
+      schedule(); // A check that came due meanwhile was dropped.
+    } catch (e) {
+      loading = false; // Injection denied or document gone: the next check retries.
+    }
+  }
+
+  // All text outside scripts and styles, like textOf(), but visiting only text.
+  function pageText() {
+    let text = "";
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.parentElement?.closest("script, style, noscript")) {
+        text += node.data;
+      }
+    }
+    return text;
   }
 
   function textOf(roots, maxText = 20480, maxVisits = 512) {
@@ -157,15 +193,25 @@
       fullText = false;
       return;
     }
-    const text = fullText
-      ? textOf([document.documentElement], Infinity, Infinity) : textOf(added);
+    const unread = plan.admiralText || (plan.textFallback && !mentioned);
+    const text = !unread ? "" : fullText ? pageText() : textOf(added);
     added.clear();
     fullText = false;
     // Broad text signals only load the real detectors, never choose consent.
     if (plan.eager || apiPresent() || signalPresent() ||
-        (plan.textFallback && /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) ||
         (plan.admiralText && /Admiral/i.test(text))) {
       load();
+    } else if (mentioned === 1) {
+      // As with Autoconsent, a known notice gets two passes to turn up first.
+      loadFallback();
+    } else if (!mentioned && plan.textFallback &&
+        /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) {
+      mentioned = 1;
+      schedule();
+    } else if (mentioned && endTimer && extensions-- > 0) {
+      // Autoconsent kept trying after a change for up to a minute at a time.
+      clearTimeout(endTimer);
+      endTimer = setTimeout(stop, timing.end);
     }
   }
 
@@ -206,7 +252,8 @@
     ready();
     loadTimers.forEach(clearTimeout);
     loadTimers = timing.checks.map(delay => setTimeout(schedule, delay));
-    loadTimers.push(setTimeout(stop, timing.end));
+    clearTimeout(endTimer);
+    endTimer = setTimeout(stop, timing.end);
   }
 
   function stop() {
@@ -214,9 +261,10 @@
     observer.disconnect();
     clearTimeout(timer);
     clearTimeout(prehideTimer);
+    clearTimeout(endTimer);
     loadTimers.forEach(clearTimeout);
     loadTimers = [];
-    timer = prehideTimer = 0;
+    timer = prehideTimer = endTimer = 0;
     added.clear();
     fullText = false;
     document.removeEventListener("DOMContentLoaded", ready);

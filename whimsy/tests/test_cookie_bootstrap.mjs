@@ -14,6 +14,31 @@ const all = JSON.parse(fs.readFileSync(base + 'autoconsent/compact-rules.json'))
 let checks = 0;
 const ok = (value, message) => { assert.ok(value, message); checks++; };
 const eq = (value, expected, message) => { assert.deepEqual(value, expected, message); checks++; };
+// Gecko recovers the missing ] at EOF in this vendored selector, but rejects
+// a comma-joined query containing it. The built-Gecko companion checks the
+// real parser; model that behavior here too, rather than accepting all groups.
+const incomplete = 'a[href^="https://policies.google.com/technologies/cookies"';
+ok(all.s.includes(incomplete), 'regression selector exists in the vendor table');
+globalThis.document={createDocumentFragment:()=>({querySelector(s){
+  if(s==='bad[' || (s.includes(incomplete) && !s.endsWith(incomplete))) throw Error('invalid');
+}})};
+// Autoconsent matches a rule only when every detectCmp step passes. So a rule
+// keeps all its signals, or at least a step that needs an id or class it names.
+const KEYS = ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector'];
+const own = step => KEYS.filter(key => step[key]).map(key => [Array.isArray(step[key]), [step[key]].flat()[0]]);
+const under = step => [step, ...[step.if, ...step.any ?? [], ...step.then ?? [], ...step.else ?? []].filter(Boolean).flatMap(under)];
+const named = selector => selector.replace(/:[\w-]+\((?:[^()]|\([^()]*\))*\)/g, '').split(',').every(part => /[#.][\w-]{2}|@id=|@class/.test(part.replace(/\[.*?\]/g, selector.startsWith('xpath/') ? '$&' : '')));
+const needsOne = step => !step.negated && !step.optional && step.check !== 'none' &&
+  (own(step).length ? own(step).some(([, s]) => named(s)) : step.any?.every(needsOne));
+let narrowed = 0;
+function retained(plan, rule, message) {
+  const has = step => under(step).flatMap(own).every(([chain, s]) => (chain ? plan.chains : plan.selectors).includes(s));
+  const steps = [...rule.detectCmp, ...rule.detectPopup];
+  if (!steps.every(has)) {
+    narrowed++;
+    ok(rule.detectCmp.some(step => needsOne(step) && has(step)), message + ': ' + rule.name);
+  } else ok(true, message);
+}
 const holder = {rules: []};
 AutoConsent.prototype.addDynamicRules.call(holder);
 eq(holder.rules.map(r => r.name).sort(), Object.keys(DYNAMIC_SIGNALS).sort(), 'dynamic CMP signal audit');
@@ -22,18 +47,10 @@ for (const mainFrame of [true, false]) {
   const compact = filterCompactRules(all, {url, mainFrame});
   const plan = bootstrapPlan(compact, url, mainFrame);
   eq(plan.eager, false, 'plain main/subframe does not load eagerly');
-  const visit = step => {
-    for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-      if (step[key]) ok((Array.isArray(step[key]) ? plan.chains : plan.selectors).includes(Array.isArray(step[key]) ? step[key][0] : step[key]), 'detection selector retained');
-    }
-    if (step.if) visit(step.if);
-    for (const key of ['any','then','else']) step[key]?.forEach(visit);
-  };
   for (const rule of decodeRules(compact)) {
     const ctx = {main: true, frame: false, ...rule.runContext};
     if (!(mainFrame ? ctx.main : ctx.frame)) continue;
-    rule.detectCmp.forEach(visit);
-    rule.detectPopup.forEach(visit);
+    retained(plan, rule, 'detection selector retained');
     for (const selector of rule.prehideSelectors) ok(plan.prehide.includes(selector), 'prehide retained');
   }
 }
@@ -42,19 +59,25 @@ for (const mainFrame of [true, false]) {
 const everyContext = {...all, r:all.r.map(rule=>{const copy=rule.slice();copy[3]='';return copy})};
 for (const mainFrame of [true,false]) {
  const plan=bootstrapPlan(everyContext,'https://example.com/',mainFrame);
- function visit(step) {
-  for (const key of ['exists','visible','waitFor','waitForVisible','waitForThenClick','click','hide','selector']) {
-   if(step[key])ok((Array.isArray(step[key])?plan.chains:plan.selectors).includes(Array.isArray(step[key])?step[key][0]:step[key]),'all-rules detector retained');
-  }
-  if(step.if)visit(step.if);
-  for(const key of ['any','then','else'])step[key]?.forEach(visit);
- }
  for(const rule of decodeRules(everyContext)) {
   const ctx={main:true,frame:false,...rule.runContext};
   if(!(mainFrame?ctx.main:ctx.frame))continue;
-  rule.detectCmp.forEach(visit);rule.detectPopup.forEach(visit);
+  retained(plan,rule,'all-rules detector retained');
   for(const selector of rule.prehideSelectors)ok(plan.prehide.includes(selector),'all-rules prehide retained');
  }
+}
+ok(narrowed > 0, 'some rules have a step too broad to load for');
+for (const [detectCmp, wanted] of [
+  [[{exists:'app-root'},{exists:'.cc-box'}], ['.cc-box']],
+  [[{exists:'app-root'},{exists:'.cc-box',optional:true}], ['app-root','.cc-box']],
+  [[{exists:'app-root'},{exists:'.cc-box',negated:true}], ['app-root','.cc-box']],
+  [[{exists:'app-root'},{visible:'.cc-box',check:'none'}], ['app-root','.cc-box']],
+  [[{exists:'app-root'},{any:[{exists:'.cc-box'},{exists:'dialog'}]}], ['app-root','.cc-box','dialog']],
+  [[{exists:'app-root'},{exists:'.cc-box,dialog'}], ['app-root','.cc-box,dialog']],
+]) {
+  const with_ = bootstrapPlan(encodeRules([{name:'t',detectCmp,detectPopup:[],optOut:[]}]),'https://example.com/',true).selectors;
+  const without = bootstrapPlan(encodeRules([]),'https://example.com/',true).selectors;
+  eq(with_.filter(s=>!without.includes(s)), wanted, 'only steps that can decide alone are signals');
 }
 const emptyPlan = bootstrapPlan({v:1,s:[],r:[]}, 'https://example.com/', false);
 eq(emptyPlan.eager, false, 'empty declarative rules still wait for dynamic signals');
@@ -69,14 +92,6 @@ for(const s of ['#host','xpath//div[@role="dialog"]','#gate','#then','#else','#h
 eq(customPlan.eager,false,'nested branches have positive signals');
 const noDOM = encodeRules([{name:'test',detectCmp:[{eval:'UNKNOWN_FUTURE_API'}],detectPopup:[],optOut:[]}]);
 eq(bootstrapPlan(noDOM,'https://example.com/',true).eager,true,'unknown non-DOM detector fails toward coverage');
-// Gecko recovers the missing ] at EOF in this vendored selector, but rejects
-// a comma-joined query containing it. The built-Gecko companion checks the
-// real parser; model that behavior here too, rather than accepting all groups.
-const incomplete = 'a[href^="https://policies.google.com/technologies/cookies"';
-ok(all.s.includes(incomplete), 'regression selector exists in the vendor table');
-globalThis.document={createDocumentFragment:()=>({querySelector(s){
-  if(s==='bad[' || (s.includes(incomplete) && !s.endsWith(incomplete))) throw Error('invalid');
-}})};
 eq(groupSelectors(['#a','bad[','xpath//div','#b']),['#a,#b','xpath//div'],'one invalid CSS signal cannot invalidate others');
 eq(groupSelectors([incomplete, '#cookie-notice']), [incomplete, '#cookie-notice'],
   'EOF-recovered vendor selector cannot poison the late CMP query');
@@ -99,17 +114,25 @@ for (const [selector, named] of [
   ["xpath///div[@id='Bar'][.//a]//button", [['bar', "xpath///div[@id='Bar'][.//a]//button"]]],
   ["xpath///*[contains(concat(' ', normalize-space(@class), ' '), ' notice ')]", [['notice', "xpath///*[contains(concat(' ', normalize-space(@class), ' '), ' notice ')]"]]],
 ]) {
-  eq(filed(selector), {always: [], named: new Map(named.map(([name, signal]) => [name, [signal]]))}, selector + ' needs a name');
+  eq(filed(selector), {always: [], named: new Map(named.map(([name, signal]) => [name, [signal]])), gated: new Map()}, selector + ' needs a name');
 }
-for (const selector of ['cookie-banner', ':is(.a, #b) button', ':not(.shown)', '[class*=".x"]', '#a\\:b', '.a /* , .c */ .b', '.caf\u00e9', '#a\u0000', '\u00a0#a', incomplete,
+// Without one, it's filed under a tag or attribute it needs.
+for (const [selector, gate] of [
+  ['cookie-banner', 'cookie-banner'], ['div cookie-banner > button', 'cookie-banner'], [':is(.a, #b) button', 'button'],
+  ['[class*=".x"]', '[class]'], ['div[ data-cc = "a,b" ][role=dialog]', '[data-cc]'], ['a[href$="]"]:not([data-long-name])', '[href]'],
+  ['p::before', 'p'],
+]) {
+  eq(filed(selector), {always: [], named: new Map(), gated: new Map([[gate, [selector]]])}, selector + ' needs ' + gate);
+}
+for (const selector of [':not(.shown)', ':has(> dialog)', '*', 'svg|a', '[svg|href]', '#a\\:b', '.a /* , .c */ .b', '.caf\u00e9', '#a\u0000', '\u00a0#a', incomplete,
   'xpath//div[@id="a" or @id="b"]', 'xpath//div[@id="a"] | //p', 'xpath//div[not(@id="a")]', 'xpath//div[.//p[@id="a"]]', 'xpath//div[contains(@class, "a")]']) {
-  eq(filed(selector), {always: [selector], named: new Map()}, selector + ' always runs');
+  eq(filed(selector), {always: [selector], named: new Map(), gated: new Map()}, selector + ' always runs');
 }
 for (const mainFrame of [true, false]) {
   const plan = bootstrapPlan(filterCompactRules(all, {url: lateURL, mainFrame}), lateURL, mainFrame);
-  const {always, named} = planSignals(plan.selectors);
+  const {always, named, gated} = planSignals(plan.selectors);
   const pieces = signal => signal.split(',').map(piece => piece.trim());
-  const kept = new Set([...always, ...[...named.values()].flat()].flatMap(pieces));
+  const kept = new Set([...always, ...[...named.values(), ...gated.values()].flat()].flatMap(pieces));
   // The stand-in parser above rejects a valid selector holding `incomplete`.
   eq(plan.selectors.filter(s => !s.includes(incomplete) && !pieces(s).every(piece => kept.has(piece))), [],
     'every signal is filed somewhere');
@@ -120,7 +143,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
   let now = 0, next = 1, full = false, style = null, observer, finishLoad;
   let queries = 0, fullScans = 0, visits = 0;
   const tasks = new Map(), requests = [], matches = new Set(), elements = new Map();
-  const docEvents = new Map(), winEvents = new Map(), messages = [];
+  const docEvents = new Map(), winEvents = new Map(), messages = [], parts = [];
   const add = (map, n, f, options) => {
     if (!map.has(n)) map.set(n, new Map());
     map.get(n).set(f, options);
@@ -147,7 +170,21 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
       return element;
     },
     createTreeWalker(root, what, filter) {
-      if (root === html) fullScans++;
+      if (root === doc) {
+        fullScans++;
+        // Only text nodes, each with the nearest element's closest().
+        const texts = [];
+        const collect = (parent, skipped) => {
+          for (const child of parent.children) {
+            const parentElement = {closest: () => (skipped ? {} : null)};
+            if (child.nodeType === 3) texts.push({data: child.data, parentElement});
+            else collect(child, skipped || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(child.nodeName));
+          }
+        };
+        eq(what, 4, 'a full read visits only text');
+        collect(html, false);
+        return {currentNode: null, nextNode() {return (this.currentNode = texts.shift() ?? null);}};
+      }
       const stack = [...root.children].reverse();
       return {nextNode() {
         while (stack.length) {
@@ -172,7 +209,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     removeEventListener: (n, f) => remove(winEvents, n, f),
   };
   const context = {document: doc, window: win, Node: {TEXT_NODE: 3},
-    NodeFilter: {SHOW_ALL: -1, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
+    NodeFilter: {SHOW_ALL: -1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
     XPathResult: {FIRST_ORDERED_NODE_TYPE: 9},
     setTimeout(f, ms) { const id = next++; tasks.set(id, {f, at: now + ms}); return id; },
     clearTimeout: id => tasks.delete(id),
@@ -185,18 +222,19 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     browser: {runtime: {
       onMessage: {addListener: f => messages.push(f)},
       async sendMessage(m) {
-        requests.push(m.type);
+        requests.push(m.type); if (m.part) parts.push(m.part);
         if (m.type === 'whimsyCookieBootstrap') return plan;
         if (rejectLoad) throw Error('denied');
         if (deferLoad) await new Promise(resolve => finishLoad = resolve);
-        full = true; return true;
+        if (m.part !== 'fallback') full = true;
+        return true;
       },
     }},
   };
   vm.runInNewContext(code, context);
   const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
   return {doc, win, node, matches, elements, requests, tasks, flush, context,
-    style: () => style, full: () => full, observer: () => observer,
+    style: () => style, full: () => full, parts, observer: () => observer,
     queries: () => queries, scans: () => fullScans, visits: () => visits,
     listeners: () => [...docEvents, ...winEvents].filter(([, f]) => f.size).map(([n]) => n).sort(),
     mutate(nodes = []) {if (observer?.active) observer.callback([{addedNodes: nodes}]);},
@@ -215,7 +253,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
   };
 }
-const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], named: new Map(), namedChains: new Map(), apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
+const p = {prehide: '#cookie-cmp', selectors: ['#cmp'], chains: [], named: new Map(), namedChains: new Map(), gated: new Map(), gatedChains: new Map(), apis: ['Cookiebot', '__cmp'], eager: false, textFallback: true, admiralText: true};
 // Execute real empty-rules plans: keep a lightweight dynamic watch rather than
 // returning null (late CMPs still need to work), but never plan/request a load
 // merely because ordinary text mentions cookies.
@@ -327,7 +365,9 @@ for (const api of p.apis) {
   s.doc.body.children.push(s.node('cookies')); s.mutate([s.node('ordinary update')]); await s.advance(500);
   eq(s.full(), false, 'mutations never reread existing page text'); eq(s.scans(), 0, 'no full text scans on mutations');
   s.mutate([s.node('This site uses cookies')]); await s.advance(499); eq(s.full(), false, '500ms trailing delay');
-  await s.advance(1); eq(s.full(), true, 'added fallback text triggers');
+  await s.advance(500); eq(s.parts, [], 'a known notice gets a second pass');
+  await s.advance(1); eq(s.parts, ['fallback'], 'added cookie text brings in the fallback');
+  eq(s.full(), false, 'cookie text alone never loads the rule runner');
 }
 {
   const s = surface(p); await s.flush(); await s.advance(500);
@@ -383,7 +423,53 @@ for (const [attribute, value] of [['class', 'one\tCMP two'], ['id', 'cmp']]) {
 for (const event of ['DOMContentLoaded', 'load']) {
   const s = surface(p); await s.flush(); s.doc.body.children.push(s.node('This site uses cookies'));
   if (event === 'load') s.emitWin(event); else s.emitDoc(event);
-  await s.advance(500); eq(s.full(), true, event + ' full text check finds existing fallback notice');
+  await s.advance(1000); eq(s.parts, ['fallback'], event + ' full text check finds existing fallback notice');
+}
+// A page that mentions cookies stays watched: a signal brings in the rest once.
+{
+  const s = surface(p); await s.flush(); s.doc.body.children.push(s.node('cookies')); s.emitWin('load');
+  await s.advance(1000); eq(s.parts, ['fallback'], 'mention loads the fallback only');
+  const scans = s.scans();
+  s.mutate([s.node('more about cookies')]); await s.advance(20000);
+  eq(s.parts, ['fallback'], 'the fallback loads once');
+  s.emitWin('pagehide'); s.emitWin('pageshow', {persisted: true}); await s.advance(1500);
+  eq(s.parts, ['fallback'], 'BFCache restore keeps the fallback it has');
+  ok(s.scans() - scans <= 1, 'mentioning cookies adds no full text reads');
+  s.matches.add('#cmp'); s.mutate(); await s.advance(500);
+  eq(s.parts, ['fallback', 'rest'], 'a late signal adds only the rule runner');
+  eq(s.full(), true, 'late signal hands off'); eq(s.tasks.size, 0, 'late handoff cancels timers');
+}
+{
+  const s = surface(p); await s.flush(); s.doc.body.children.push(s.node('cookies')); s.emitWin('load');
+  await s.advance(500); s.matches.add('#cmp'); await s.advance(500);
+  eq(s.parts, ['all'], 'a signal at the second pass loads everything at once');
+}
+{
+  const s = surface(p, {rejectLoad: true}); await s.flush(); s.doc.body.children.push(s.node('cookies')); s.emitWin('load');
+  await s.advance(10000);
+  ok(s.parts.length > 0 && s.parts.length <= 5, 'a denied fallback is retried only at the next checks');
+  await s.advance(120000); eq(s.tasks.size, 0, 'a denied fallback still expires');
+}
+{
+  const s = surface({...p, admiralText: false}); await s.flush(); s.doc.body.children.push(s.node('cookies')); s.emitWin('load');
+  await s.advance(1000);
+  for (let i = 0; i < 40; i++) {await s.advance(50000); if (s.observer().active) s.mutate([s.node('x')]);}
+  eq(s.observer().active, false, 'changes keep a mentioning page watched only so many times');
+  eq(s.tasks.size, 0, 'then it expires');
+}
+// Text is read without scripts, styles, and noscript, once a page is ready.
+for (const [nodeName, wanted] of [['SCRIPT', []], ['STYLE', []], ['NOSCRIPT', []], ['P', ['fallback']]]) {
+  const s = surface(p); await s.flush();
+  s.doc.body.children.push(s.node('', [s.node('', [s.node('cookies')], 'B')], nodeName)); s.emitWin('load');
+  await s.advance(1000); eq(s.parts, wanted, nodeName + ' text');
+}
+// A signal without a name is tried only when its tag or attribute is there.
+for (const [key, chain] of [['gated', false], ['gatedChains', true]]) {
+  const s = surface({...p, selectors: [], [key]: new Map([['[data-cc]', ['[data-cc] button']], ['cc-box', ['cc-box']]])});
+  await s.flush(); s.matches.add('[data-cc] button'); s.mutate(); await s.advance(500);
+  eq(s.queries(), 2, 'only the gates are tried'); eq(s.full(), false, 'no gate = no load');
+  s.matches.add('[data-cc]'); s.mutate(); await s.advance(500);
+  eq(s.full(), true, key + ' loads behind its gate');
 }
 // Execute the actual browser-test instrumentation, including its test-only timing message.
 {
@@ -494,9 +580,16 @@ eq(framePlan.textFallback, false, 'background keeps empty-rule generic text fall
 const parentPlan = await listener({type:'whimsyCookieBootstrap'}, {...sender, frameId:0, url:lateURL});
 ok(parentPlan.named.has('cookie-notice') && parentPlan.namedChains.size,
   'background files signals under the names they need');
-ok(parentPlan.chains.some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
-await listener({type:'whimsyCookieLoad'},sender);
+ok(parentPlan.gated.size && [...parentPlan.gatedChains.values()].flat().some(selector => selector.includes('iframe[src*=cookie]')), 'background preserves grouped chain signals separately');
+await listener({type:'whimsyCookieLoad',part:'all'},sender);
 eq(injected[0].target,{tabId:12,documentIds:['frame-document']},'full scripts pinned to document, not reused frameId');
 eq(injected[0].files,['fallback.js','autoconsent/content.js'],'fallback precedes Autoconsent');eq(injected[0].injectImmediately,true,'early injection requested');
-for(const bad of [{...sender,documentId:undefined},{...sender,url:'about:blank'}]){await assert.rejects(listener({type:'whimsyCookieLoad'},bad));checks++;}
+const switches=()=>sent.splice(0).map(args=>args[1]);switches();
+await listener({type:'whimsyCookieLoad',part:'fallback'},sender);
+eq(injected.at(-1).files,['fallback.js'],'fallback alone');eq(switches(),[{type:'whimsyCookieFallback',enabled:true}],'fallback starts watching');
+await listener({type:'whimsyCookieLoad',part:'rest'},sender);
+eq(injected.at(-1).files,['autoconsent/content.js'],'fallback is never injected twice');eq(switches(),[{type:'whimsyCookieFallback',enabled:false}],'known CMPs take over');
+ok(background.includes('heuristicMode: "off"'), 'Autoconsent looks only for known CMPs, so it needs a signal');
+for(const bad of [{...sender,documentId:undefined},{...sender,url:'about:blank'}]){await assert.rejects(listener({type:'whimsyCookieLoad',part:'rest'},bad));checks++;}
+eq(switches(),[],'an ineligible document is never messaged');
 console.log(`PASS ${checks} assertions: vendored signal coverage, lazy bootstrap, timers, fallback/API/XPath signals, and document-targeted injection`);

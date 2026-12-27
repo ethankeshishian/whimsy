@@ -4,7 +4,7 @@
 "use strict";
 
 // The small cookie banner script tries a signal only when the page has the id
-// or class it needs. That must give the same answer as trying every signal, on
+// class, tag, or attribute it needs. That must give the same answer as trying every signal, on
 // ordinary and quirks-mode pages. The real vendored rules, Gecko's own selector
 // engine, and the packaged script are used; only the pages are made up.
 
@@ -32,6 +32,8 @@ function comparePages() {
     const names = mark => all.flatMap(s => [...s.matchAll(new RegExp(`\\${mark}([\\w-]+)`, "g"))].map(m => m[1]));
     const ids = names("#");
     const classes = names(".");
+    const attributes = all.flatMap(s => [...s.matchAll(/\[([\w-]+)[~|^$*]?=["']?([\w -]+)/g)].map(m => [m[1], m[2]]));
+    const tags = [...new Set(all.flatMap(s => s.match(/(?<![\w.#:=[-])[a-z]+(?:-[a-z]+)+(?![\w-]*[=\]"'])/g) ?? []))];
     const kinds = [plan.selectors, plan.chains].map(list => ({ every: groupSelectors(list), planned: planSignals(list) }));
     result.signals = all.length;
     const flip = s => s.replace(/[a-z]/gi, c => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
@@ -40,12 +42,15 @@ function comparePages() {
         `${page % 2 ? "" : "<!doctype html>"}<html><head></head><body class="home page"></body></html>`, "text/html");
       let parent = doc.body;
       for (let i = 0; i <= random(6); i++) {
-        const element = doc.createElement(pick(["div", "a", "button", "section", "iframe", "dialog"]));
+        const element = doc.createElement(random(8) ? pick(["div", "a", "button", "section", "iframe", "dialog"]) : pick(tags));
         const spelled = name => (random(4) ? name : flip(name));
         if (random(2)) {
           element.id = spelled(pick(random(5) ? ids : classes));
         }
         element.className = Array.from({ length: random(4) }, () => spelled(pick(random(5) ? classes : ids))).join(pick([" ", "\n", "\t "]));
+        if (!random(3)) {
+          element.setAttribute(...pick(attributes));
+        }
         parent.append(element);
         parent = random(2) ? element : parent;
       }
@@ -54,6 +59,7 @@ function comparePages() {
       for (const { every, planned } of kinds) {
         const before = every.some(s => matches(doc, s));
         const now = [...[...present].flatMap(name => planned.named.get(name) ?? []),
+          ...[...planned.gated].flatMap(([gate, signals]) => (matches(doc, gate) ? signals : [])),
           ...planned.always].some(s => matches(doc, s));
         result[before ? "matched" : "unmatched"]++;
         if (before !== now) {
