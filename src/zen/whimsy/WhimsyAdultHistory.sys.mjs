@@ -27,6 +27,8 @@
 // is Settings › Privacy › "Keep adult sites out of history"
 // (whimsy.adult-history.enabled, on by default).
 
+import { readClosedTabs } from "resource:///modules/whimsy/WhimsyClosedTabs.sys.mjs";
+
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -48,6 +50,10 @@ let filter = null;
 const testHashes = new Set();
 // Pages that labelled themselves this session (no fragment).
 const labelled = new Set();
+// Pages in closed tabs already found clean: SessionStore's own entry object,
+// and the address it had. Weak, so nothing here outlives a forgotten tab.
+// Started over whenever a page that was clean could have stopped being so.
+let clean = new WeakMap();
 // Tabs' browsers (or browsing contexts) this module took out of global history.
 const disabled = new WeakSet();
 // The same entries, held weakly so they can be listed: turning the feature
@@ -78,6 +84,13 @@ function baseDomain(uri) {
   }
 }
 
+function label(spec) {
+  if (!labelled.has(spec)) {
+    labelled.add(spec);
+    clean = new WeakMap();
+  }
+}
+
 export const WhimsyAdultHistory = {
   FEATURE,
   PREF,
@@ -88,6 +101,11 @@ export const WhimsyAdultHistory = {
 
   /** Whether a page's address is an adult site's (the list, or a page that labelled itself). */
   isAdultUrl(url) {
+    return this._verdict(url) === true;
+  },
+
+  // true, false, or null when the list couldn't be asked.
+  _verdict(url) {
     if (!url) {
       return false;
     }
@@ -114,8 +132,20 @@ export const WhimsyAdultHistory = {
       filter ??= lazy.FilterAdultComponent.init();
       return filter.contains(domain);
     } catch {
+      return null;
+    }
+  },
+
+  // A closed tab's page, checked once rather than each time any tab closes.
+  _isAdultEntry(entry) {
+    if (!entry || (clean.has(entry) && clean.get(entry) === entry.url)) {
       return false;
     }
+    const verdict = this._verdict(entry.url);
+    if (verdict === false) {
+      clean.set(entry, entry.url);
+    }
+    return verdict === true;
   },
 
   /** For the other history-like stores: false when this page must not be kept. */
@@ -260,7 +290,7 @@ export const WhimsyAdultHistory = {
           // No header.
         }
         if (LABELS.has(rating.trim().toLowerCase())) {
-          labelled.add(channel.URI.specIgnoringRef);
+          label(channel.URI.specIgnoringRef);
           this._setHistory(bc, false);
         }
         break;
@@ -281,15 +311,15 @@ export const WhimsyAdultHistory = {
     }
     this._scrubbing = true;
     try {
-      const adult = tabData => (tabData?.state?.entries ?? []).some(entry => this.isAdultUrl(entry.url));
+      const adult = tabData => (tabData?.state?.entries ?? []).some(entry => this._isAdultEntry(entry));
       for (const win of lazy.BrowserWindowTracker.orderedWindows) {
         if (lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
           continue;
         }
-        for (const tabData of lazy.SessionStore.getClosedTabDataForWindow(win)) {
-          if (adult(tabData)) {
-            lazy.SessionStore.forgetClosedTabById(tabData.closedId, win);
-          }
+        // The ids first: forgetting one changes the list being read.
+        const ids = readClosedTabs(win).filter(adult).map(tabData => tabData.closedId);
+        for (const id of ids) {
+          lazy.SessionStore.forgetClosedTabById(id, win);
         }
       }
       for (const tabData of lazy.SessionStore.getClosedTabDataFromClosedWindows()) {
@@ -313,7 +343,7 @@ export const WhimsyAdultHistory = {
       return;
     }
     const spec = withoutRef(url);
-    labelled.add(spec);
+    label(spec);
     if (browsingContext && !browsingContext.parent) {
       this._setHistory(browsingContext, false);
     }
@@ -327,6 +357,7 @@ export const WhimsyAdultHistory = {
 
   _addTestHashForTesting(hex) {
     testHashes.add(hex);
+    clean = new WeakMap();
   },
 
   _md5ForTesting(text) {
@@ -336,6 +367,7 @@ export const WhimsyAdultHistory = {
   _resetForTesting() {
     testHashes.clear();
     labelled.clear();
+    clean = new WeakMap();
   },
 };
 
