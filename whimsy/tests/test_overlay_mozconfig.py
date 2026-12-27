@@ -92,9 +92,24 @@ printf 'CFLAGS=%s\\nCXXFLAGS=%s\\nLDFLAGS=%s\\nCARGO_BUILD_JOBS=%s\\nCARGO_RUSTC
         self.assertIn("export CARGO_RUSTCFLAGS= -Clto=off", make)
         self.assertEqual(values["CARGO_BUILD_JOBS"], "4")
         self.assertIn("-Clto=off", values["CARGO_RUSTCFLAGS"])
-        self.assertEqual(values["LDFLAGS"], "-existing-ld -Wl,--threads=4 -Wl,--thinlto-jobs=4 -Wl,--thinlto-cache-dir=" + str(self.home) + "/.whimsy-pgo/thinlto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=3g")
+        self.assertEqual(values["LDFLAGS"], "-existing-ld -Wl,--threads=4 -Wl,--thinlto-jobs=4 -Wl,-cache_path_lto," + str(self.home) + "/.whimsy-pgo/thinlto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=3g")
         self.assertIn("-existing-c", values["CFLAGS"])
         self.assertIn("-existing-cxx", values["CXXFLAGS"])
+
+    def test_the_bootstrap_linker_accepts_every_flag(self):
+        # ld64.lld spells some flags differently from ELF lld, and an unknown one
+        # only fails minutes into a build.
+        clang = Path.home() / ".mozbuild/clang/bin/clang"
+        if not clang.exists():
+            self.skipTest("no bootstrap clang")
+        self.profile()
+        _, values, _ = self.evaluate(LDFLAGS="")
+        flags = [f for f in values["LDFLAGS"].replace(str(self.home), "/nonexistent").split() if f]
+        self.assertGreaterEqual(len(flags), 4)
+        result = subprocess.run([str(clang), "--target=arm64-apple-macos", "-fuse-ld=lld", "-nostdlib",
+                                 *flags, "-Wl,--help"], capture_output=True, text=True)
+        self.assertNotRegex(result.stderr, "unknown argument|error:")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_profile_keeps_lane_build_uninstrumented_and_unbounded(self):
         options, values, make = self.evaluate()
