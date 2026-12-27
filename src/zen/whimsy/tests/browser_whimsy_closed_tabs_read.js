@@ -157,6 +157,46 @@ add_task(async function test_neighbors_are_all_forgotten() {
   forgetAll();
 });
 
+// A page found clean isn't looked up again each time another tab closes, but
+// anything that could change the answer has it looked up again.
+add_task(async function test_each_page_is_checked_once() {
+  for (const tag of ["one", "two", "three"]) {
+    await closeTab(await openTab(page(tag)));
+  }
+  WhimsyAdultHistory.scrubClosedTabs();
+  const real = WhimsyAdultHistory._verdict;
+  let asked = [];
+  WhimsyAdultHistory._verdict = function (url) {
+    asked.push(url);
+    return real.call(this, url);
+  };
+  try {
+    WhimsyAdultHistory.scrubClosedTabs();
+    Assert.deepEqual(asked, [], "Nothing is looked up twice");
+
+    const entry = readClosedTabs(window)[0].state.entries[0];
+    const was = entry.url;
+    entry.url = page("changed");
+    WhimsyAdultHistory.scrubClosedTabs();
+    Assert.deepEqual(asked, [page("changed")], "A page whose address changed is looked up again");
+    entry.url = was;
+
+    asked = [];
+    WhimsyAdultHistory._verdict = url => (asked.push(url), null);
+    WhimsyAdultHistory.scrubClosedTabs();
+    WhimsyAdultHistory.scrubClosedTabs();
+    Assert.deepEqual(asked, [was, was], "A lookup that failed is tried again next time");
+  } finally {
+    WhimsyAdultHistory._verdict = real;
+  }
+
+  await WhimsyAdultHistory.forgetLabelledPage(null, page("two"));
+  WhimsyAdultHistory.scrubClosedTabs();
+  Assert.deepEqual(urlsOf(readClosedTabs(window)), [page("three"), page("one")],
+    "A page that labels itself after it was found clean is still forgotten");
+  forgetAll();
+});
+
 add_task(async function test_command_bar_copies_nothing() {
   for (const tag of ["one", "two", "three"]) {
     await closeTab(await openTab(page(tag)));
