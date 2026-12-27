@@ -229,7 +229,7 @@
 
   function schedule() {
     // One trailing check per 500 ms burst; busy pages cannot postpone it. On a
-    // huge page checks may take up to a tenth of the time, never more.
+    // huge page, checks take about a tenth of the time at most.
     if (active && !timer && !loaded && !loading) {
       timer = setTimeout(check, Math.max(500, cost * 10));
     }
