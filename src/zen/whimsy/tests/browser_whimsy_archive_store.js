@@ -160,12 +160,29 @@ add_task(async function test_forgotten_tabs_stay_forgotten() {
   ok(!(await onDisk()).join("").includes(BASE + "one"), "So it leaves the disk");
 });
 
-add_task(async function test_failed_write_is_made_up_for() {
+// A whole save that can't work: the folder it's meant for is a file. (A
+// folder that's only missing would be created.)
+async function failWholeSave(during = () => {}) {
   const { store } = WhimsyArchive;
   const path = store.path;
-  store.path = PathUtils.join(PathUtils.profileDir, "no-such-folder", "archive.json");
-  await store._save();
-  store.path = path;
+  const notFolder = PathUtils.join(PathUtils.profileDir, "whimsy-not-a-folder");
+  await IOUtils.writeUTF8(notFolder, "");
+  store._saver.disarm();
+  store.path = PathUtils.join(notFolder, "archive.json");
+  try {
+    const saved = store._save();
+    await during();
+    await saved;
+  } finally {
+    store.path = path;
+    await IOUtils.remove(notFolder);
+  }
+  ok(WhimsyArchive._unsaved, "The whole save failed");
+}
+
+add_task(async function test_failed_write_is_made_up_for() {
+  const { store } = WhimsyArchive;
+  await failWholeSave();
   await openAndClose("after-failure");
   ok(store._saver.isArmed, "After a failed save, the next tab writes the store");
   store._saver.disarm();
@@ -174,4 +191,46 @@ add_task(async function test_failed_write_is_made_up_for() {
   await openAndClose("after-recovery");
   await WhimsyArchive.writeLines();
   ok(!store._saver.isArmed, "Then tabs are added as lines again");
+});
+
+// Quitting after a failed save must not lose the tabs closed around it.
+add_task(async function test_failed_writes_lose_no_tab() {
+  const { store } = WhimsyArchive;
+  store._saver.disarm();
+  await store._save();
+
+  // The whole save fails with a closed tab still waiting for its line.
+  let go;
+  WhimsyArchive.inTurn(() => new Promise(resolve => (go = resolve)));
+  await failWholeSave(async () => {
+    await openAndClose("waiting");
+    go();
+  });
+  await WhimsyArchive._writes;
+  store._saver.disarm();
+  ok((await onDisk())[1].includes("waiting"), "The waiting tab is on disk without another save");
+
+  // Adding a line fails, then so does the whole save meant to make up for it.
+  await store._save();
+  await IOUtils.makeDirectory(WhimsyArchive.changesPath);
+  await openAndClose("no-line");
+  await TestUtils.waitForCondition(() => store._saver.isArmed, "A line that fails asks for a whole save");
+  await failWholeSave();
+  await WhimsyArchive._writes;
+  await IOUtils.remove(WhimsyArchive.changesPath);
+  Assert.deepEqual(await fromDisk(), JSON.parse(JSON.stringify(WhimsyArchive.storedEntries)), "The tab is still written once there's a way to");
+  store._saver.disarm();
+  await store._save();
+
+  // A tab forgotten before it reached the disk doesn't get there this way.
+  WhimsyArchive.inTurn(() => new Promise(resolve => (go = resolve)));
+  await failWholeSave(async () => {
+    await openAndClose("never-written");
+    WhimsyArchive.store.data.entries = WhimsyArchive.storedEntries.filter(e => !e.url.includes("never-written"));
+    go();
+  });
+  await WhimsyArchive._writes;
+  store._saver.disarm();
+  ok(!(await onDisk()).join("").includes("never-written"), "A forgotten tab isn't written when the save fails");
+  await store._save();
 });

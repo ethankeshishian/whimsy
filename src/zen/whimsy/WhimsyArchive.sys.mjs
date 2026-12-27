@@ -138,6 +138,7 @@ export const WhimsyArchive = {
       store._save = () => this.inTurn(async () => {
         const { data } = store;
         failed = false;
+        const waiting = this._lines;
         this._lines = [];
         this._whole = data.entries.length;
         data.of = Services.uuid.generateUUID().toString().slice(1, -1);
@@ -145,6 +146,11 @@ export const WhimsyArchive = {
         this._unsaved = failed;
         if (failed) {
           data.of = this._of;
+          // They aren't on disk after all, so they still need their lines,
+          // except a tab forgotten in the meantime: that one never gets there.
+          const kept = new Set(data.entries.map(e => e.id));
+          this._lines = [...waiting.filter(c => c.gone || kept.has(c.entry.id)), ...this._lines];
+          this.writeLines().catch(() => {});
           return;
         }
         this._of = data.of;
@@ -230,10 +236,16 @@ export const WhimsyArchive = {
       if (!this._lines.length) {
         return;
       }
-      const lines = this._lines.map(change => JSON.stringify({ of: this._of, ...change }));
+      const changes = this._lines;
+      const lines = changes.map(change => JSON.stringify({ of: this._of, ...change }));
       this._lines = [];
-      // A line break on both sides: one cut short can't spoil the next.
-      await IOUtils.writeUTF8(this.changesPath, `\n${lines.join("\n")}\n`, { mode: "appendOrCreate" });
+      try {
+        // A line break on both sides: one cut short can't spoil the next.
+        await IOUtils.writeUTF8(this.changesPath, `\n${lines.join("\n")}\n`, { mode: "appendOrCreate" });
+      } catch (e) {
+        this._lines = [...changes, ...this._lines];
+        throw e;
+      }
       this._changes += lines.length;
       if (this._changes > Math.max(MIN_FOLD, this._whole / 4)) {
         this._store.saveSoon();
