@@ -101,6 +101,7 @@ export const WhimsySpaceHistory = {
         failed = false;
         this._whole = Object.keys(file.data.visits).length;
         await saveWhole();
+        this._unsaved = failed;
         if (!failed) {
           await IOUtils.remove(this.addedPath, { ignoreAbsent: true });
           this._added = 0;
@@ -135,7 +136,9 @@ export const WhimsySpaceHistory = {
     try {
       // A line break on both sides: one cut short can't spoil the next.
       await IOUtils.writeUTF8(this.addedPath, `\n${JSON.stringify(visit)}\n`, { mode: "appendOrCreate" });
-      if (++this._added > Math.max(MIN_FOLD, this._whole / 4)) {
+      // After a failed whole write, the next visit tries it again: an earlier
+      // visit may be in neither file.
+      if (++this._added > Math.max(MIN_FOLD, this._whole / 4) || this._unsaved) {
         file.saveSoon();
       }
     } catch (e) {
