@@ -1333,7 +1333,7 @@ main {
   :root[whimsy-season-decor="holidays"] .wh-season-shelf-bottom {
     &::before,
     &::after {
-      animation: wh-season-twinkle 3.2s ease-in-out infinite alternate;
+      animation: wh-season-twinkle 3.2s steps(8) infinite alternate;
     }
 
     &::after {
@@ -1342,9 +1342,20 @@ main {
   }
 }
 
+/* Ease in and out, but in 32 small steps: the window redraws 10 times a
+   second instead of 60. */
 @keyframes wh-season-twinkle {
   from {
     opacity: 0.15;
+  }
+  25% {
+    opacity: 0.247;
+  }
+  50% {
+    opacity: 0.525;
+  }
+  75% {
+    opacity: 0.803;
   }
   to {
     opacity: 0.9;

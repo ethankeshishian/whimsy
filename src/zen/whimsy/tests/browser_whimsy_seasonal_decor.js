@@ -185,6 +185,20 @@ add_task(async function command_bar_trim_per_season() {
       }
       if (look == "holidays") {
         is(getComputedStyle(bottom, "::before").animationName, "whimsy-season-twinkle", "Holiday lights twinkle");
+        // Every step redraws the window, so an endless smooth fade costs a
+        // fifth of a core for as long as the bar is open.
+        for (const pseudo of ["::before", "::after"]) {
+          const [twinkle] = bottom.getAnimations({ subtree: true }).filter(a => a.effect.pseudoElement == pseudo);
+          const seen = new Set();
+          twinkle.pause();
+          for (let ms = 0; ms < 3200; ms += 5) {
+            twinkle.currentTime = 6400 + ms;
+            seen.add(getComputedStyle(bottom, pseudo).opacity);
+          }
+          Assert.lessOrEqual(seen.size, 33, `${pseudo} takes at most 10 steps a second`);
+          Assert.greater(seen.size, 20, `${pseudo} still fades gradually`);
+          twinkle.play();
+        }
       }
       assertOutsideTheBar(look);
       const input = gURLBar.querySelector(".urlbar-input-container").getBoundingClientRect();

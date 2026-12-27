@@ -5669,7 +5669,7 @@ panel.whimsy-teach {
   :root[whimsy-season-decor="holidays"] #urlbar[open][zen-floating-urlbar="true"] .whimsy-season-trim-bottom {
     &::before,
     &::after {
-      animation: whimsy-season-twinkle 3.2s ease-in-out infinite alternate;
+      animation: whimsy-season-twinkle 3.2s steps(8) infinite alternate;
     }
 
     &::after {
@@ -5678,9 +5678,20 @@ panel.whimsy-teach {
   }
 }
 
+/* Ease in and out, but in 32 small steps: the window redraws 10 times a
+   second instead of 60. */
 @keyframes whimsy-season-twinkle {
   from {
     opacity: 0.15;
+  }
+  25% {
+    opacity: 0.247;
+  }
+  50% {
+    opacity: 0.525;
+  }
+  75% {
+    opacity: 0.803;
   }
   to {
     opacity: 0.9;
