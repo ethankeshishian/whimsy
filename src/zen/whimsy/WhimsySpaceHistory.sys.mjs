@@ -3,6 +3,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // batch hist: Places owns the visits; this sidecar stores only their space.
+// A new visit is added to the end of its own file (FILE_ADDED), so opening a
+// page never writes every visit again. FILE is written whole, and FILE_ADDED
+// deleted, when visits are removed or the additions reach a quarter of it.
+// Reading an addition twice is harmless, and prune() drops any whose visit
+// is gone from Places.
 // Never infer a space from a container (several spaces can share one).
 import { setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
@@ -21,6 +26,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 const RECORD_ATTEMPTS_MS = [250, 1000, 2500];
 const PREF = "whimsy.feature.space-history";
 const TOPIC = "whimsy-space-history-changed";
+const FILE = "whimsy-space-history.json";
+const FILE_ADDED = "whimsy-space-history-added.jsonl";
+const MIN_FOLD = 1000;
 const EVENTS = ["page-visited", "page-removed", "history-cleared", "purge-caches"];
 
 // Several snapshots that disagree on the space still name one profile only
@@ -42,9 +50,14 @@ export const WhimsySpaceHistory = {
         pref: HISTORY_PROFILES_PREF, file: "whimsy-history-profiles.json",
         maxEntries: 1500, maxAgeMs: 90 * 86400000,
       });
-      this._placeProfiles.onChange(() => {
-        if (this._filePromise) {
-          this.file().then(file => this.rebuildIndex(file)).catch(console.error);
+      // A page visited here is already in the index (indexVisit), and prune()
+      // rebuilds it itself. Only another device's pages, coming or going, need
+      // a rebuild. In the queue, so it can't miss a visit recorded meanwhile.
+      this._placeProfiles.onChange(({ incoming, dropped }) => {
+        const gone = () => dropped.some(([guid, keys]) => Array.isArray(keys) &&
+          keys.some(profile => !this._visitedHere?.has(`${guid} ${profile}`)));
+        if (this._filePromise && (incoming || gone())) {
+          this.enqueue(async () => this.rebuildIndex(await this.file())).catch(() => {});
         }
       });
     }
@@ -60,15 +73,65 @@ export const WhimsySpaceHistory = {
   },
   async file() {
     this._filePromise ??= (async () => {
+      let failed = false;
       const file = new lazy.JSONFile({
-        path: PathUtils.join(PathUtils.profileDir, "whimsy-space-history.json"),
+        path: PathUtils.join(PathUtils.profileDir, FILE),
         dataPostProcessor: data => ({ visits: data?.visits || {} }),
+        saveFailureHandler: ex => {
+          failed = true;
+          console.error("Whimsy: saving space history", ex);
+        },
       });
       await file.load();
+      this._whole = Object.keys(file.data.visits).length;
+      this._added = await this.readAdded(file.data.visits);
+      // In the queue, so no visit is added between the write and the delete.
+      const saveWhole = file._save.bind(file);
+      file._save = () => this.enqueue(async () => {
+        failed = false;
+        this._whole = Object.keys(file.data.visits).length;
+        await saveWhole();
+        if (!failed) {
+          await IOUtils.remove(this.addedPath, { ignoreAbsent: true });
+          this._added = 0;
+        }
+      });
       await this.rebuildIndex(file).catch(console.error);
       return file;
     })();
     return this._filePromise;
+  },
+  get addedPath() {
+    return PathUtils.join(PathUtils.profileDir, FILE_ADDED);
+  },
+  /** Puts the visits added since FILE was written into `visits`; returns how many. */
+  async readAdded(visits) {
+    let count = 0;
+    const text = await IOUtils.readUTF8(this.addedPath).catch(() => "");
+    for (const line of text.split("\n")) {
+      if (line) {
+        count++;
+        try {
+          const visit = JSON.parse(line);
+          visits[visit.id] = visit;
+        } catch {
+          // Cut short when the Mac lost power: that visit has no space.
+        }
+      }
+    }
+    return count;
+  },
+  async addVisit(file, visit) {
+    try {
+      // A line break on both sides: one cut short can't spoil the next.
+      await IOUtils.writeUTF8(this.addedPath, `\n${JSON.stringify(visit)}\n`, { mode: "appendOrCreate" });
+      if (++this._added > Math.max(MIN_FOLD, this._whole / 4)) {
+        file.saveSoon();
+      }
+    } catch (e) {
+      console.error(e);
+      file.saveSoon();
+    }
   },
   enqueue(task) {
     const result = this._queue.then(task);
@@ -114,8 +177,8 @@ export const WhimsySpaceHistory = {
     Services.prefs.addObserver(PREF, this._prefObserver);
     Services.prefs.addObserver("places.history.enabled", this._prefObserver);
     // Prune stale sidecar entries from expiry/deletion while we were closed.
-    IOUtils.exists(PathUtils.join(PathUtils.profileDir, "whimsy-space-history.json"))
-      .then(exists => exists && this.enqueue(() => this.prune())).catch(console.error);
+    Promise.all([PathUtils.join(PathUtils.profileDir, FILE), this.addedPath].map(path => IOUtils.exists(path)))
+      .then(exist => exist.includes(true) && this.enqueue(() => this.prune())).catch(console.error);
   },
   // A space by id from any window: spaces are shared between windows, and
   // a window that has none of its own (Mini Whimsy, popups) still has
@@ -267,6 +330,9 @@ export const WhimsySpaceHistory = {
       spaceId: oneSpace ? candidate.spaceId : null, spaceName,
       ...(candidate.profile ? { profile: candidate.profile } : {}) };
     this.indexVisit(file.data.visits[visit.id], visit.url);
+    if (candidate.profile) {
+      this._visitedHere?.add(`${visit.guid} ${candidate.profile}`);
+    }
     // Every default-container visit carries a profile key (WhimsyProfiles.
     // keyFor(0)), so this would otherwise sync-write whimsy.profiles.
     // history-places on practically any page load — including ordinary
@@ -281,8 +347,8 @@ export const WhimsySpaceHistory = {
         this.placeProfiles.set(visit.guid, [...keys, candidate.profile].sort());
       }
     }
-    file.saveSoon();
     this.changed();
+    await this.addVisit(file, file.data.visits[visit.id]);
   },
   async prune() {
     const file = await this.file();
@@ -323,6 +389,7 @@ export const WhimsySpaceHistory = {
   // here.
   async rebuildIndex(file) {
     const attributed = Object.values(file.data.visits).filter(visit => visit.profile);
+    const visitedHere = new Set(attributed.map(visit => `${visit.guid} ${visit.profile}`));
     // Pages other devices attributed (synced), as visit-like entries.
     for (const [guid, keys] of this.placeProfiles.entries()) {
       for (const profile of Array.isArray(keys) ? keys : []) {
@@ -339,6 +406,7 @@ export const WhimsySpaceHistory = {
         urls.set(row.getResultByName("guid"), row.getResultByName("url"));
       }
     }
+    this._visitedHere = visitedHere;
     this._urlProfiles = new Map();
     this._originProfiles = new Map();
     for (const visit of attributed) {

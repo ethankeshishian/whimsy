@@ -70,6 +70,8 @@ export class WhimsySyncedMap {
     map.file.data.entries = map.readPref();
     map.file.saveSoon();
     map.sync();
+    // The entries were swapped underneath the listeners.
+    map._tell({ incoming: true, dropped: [] });
     return true;
   }
 
@@ -124,12 +126,21 @@ export class WhimsySyncedMap {
     return Object.fromEntries(list);
   }
 
-  /** Merges the synced pref and the cache, and writes the result to both. */
+  /**
+   * Merges the synced pref and the cache, and writes the result to both.
+   * Listeners are told whether another device's entries came `incoming`, and
+   * which entries were `dropped` to stay within the limits.
+   */
   sync() {
     const file = this._file ?? this.file;
     const merged = this.prune(mergeEntries(file.data.entries, this.readPref()));
     const json = JSON.stringify(merged);
+    let incoming = false;
+    let dropped = [];
     if (JSON.stringify(file.data.entries) != json) {
+      const own = file.data.entries;
+      incoming = Object.keys(merged).some(id => merged[id] !== own[id]);
+      dropped = Object.entries(own).filter(([id]) => !merged[id]).map(([id, [value]]) => [id, value]);
       file.data.entries = merged;
       file.saveSoon();
     }
@@ -147,9 +158,13 @@ export class WhimsySyncedMap {
         this._writing--;
       }
     }
+    this._tell({ incoming, dropped });
+  }
+
+  _tell(change) {
     for (const listener of this._listeners) {
       try {
-        listener();
+        listener(change);
       } catch (e) {
         console.error(e);
       }
