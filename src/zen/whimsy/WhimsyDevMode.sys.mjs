@@ -175,6 +175,7 @@ export const WhimsyDevMode = {
   placeToasts(win, bar) {
     const root = win.document.documentElement;
     const generation = (win._whimsyDevModeToasts = (win._whimsyDevModeToasts ?? 0) + 1);
+    root.toggleAttribute("whimsy-devmode-bar", !bar.hidden);
     if (bar.hidden) {
       root.style.removeProperty("--whimsy-devmode-bar-bottom");
       return;
