@@ -149,11 +149,6 @@
 
   // All text outside scripts and styles, like textOf(), but visiting only text.
   function pageText() {
-    // Reading it all at once is about 50 times faster, and enough to see that
-    // none of the words look() needs are there, in a script or outside one.
-    if (!/cookie|consent|privacy|admiral/i.test(document.documentElement?.textContent)) {
-      return "";
-    }
     let text = "";
     const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {

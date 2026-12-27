@@ -161,8 +161,6 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     get textContent() { throw Error('unbounded textContent read'); },
   });
   const body = node('', [], 'BODY'), html = node('', [body], 'HTML');
-  const everything = n => n.data + n.children.map(everything).join('');
-  Object.defineProperty(html, 'textContent', {get: () => { fullScans++; return everything(html); }});
   const doc = {body, documentElement: html, head: null, readyState: 'loading',
     location: {origin: 'https://example.com'},
     createElement(name) {
@@ -173,6 +171,7 @@ function surface(plan, {deferLoad = false, rejectLoad = false, code = source} = 
     },
     createTreeWalker(root, what, filter) {
       if (root === doc) {
+        fullScans++;
         // Only text nodes, each with the nearest element's closest().
         const texts = [];
         const collect = (parent, skipped) => {
