@@ -105,7 +105,11 @@ add_task(async function check_again_reruns_and_shows_checking() {
       "Checking again shows a spinner (or has already landed)"
     );
     await TestUtils.waitForCondition(() => updatesRow.classList.contains("is-warn"), "Re-running picks up the new staged update");
-    is(updatesRow.querySelector(".whimsy-safety-check-status").textContent, "An update is ready", "Updates warn text");
+    // Fluent fills in the text a frame after the row's class changes.
+    await TestUtils.waitForCondition(
+      () => updatesRow.querySelector(".whimsy-safety-check-status").textContent == "An update is ready",
+      "Updates warn text"
+    );
   });
 });
 
