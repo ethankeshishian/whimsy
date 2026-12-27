@@ -27,6 +27,8 @@
 // is Settings › Privacy › "Keep adult sites out of history"
 // (whimsy.adult-history.enabled, on by default).
 
+import { readClosedTabs } from "resource:///modules/whimsy/WhimsyClosedTabs.sys.mjs";
+
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -286,10 +288,10 @@ export const WhimsyAdultHistory = {
         if (lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
           continue;
         }
-        for (const tabData of lazy.SessionStore.getClosedTabDataForWindow(win)) {
-          if (adult(tabData)) {
-            lazy.SessionStore.forgetClosedTabById(tabData.closedId, win);
-          }
+        // The ids first: forgetting one changes the list being read.
+        const ids = readClosedTabs(win).filter(adult).map(tabData => tabData.closedId);
+        for (const id of ids) {
+          lazy.SessionStore.forgetClosedTabById(id, win);
         }
       }
       for (const tabData of lazy.SessionStore.getClosedTabDataFromClosedWindows()) {

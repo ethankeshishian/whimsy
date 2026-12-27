@@ -11,6 +11,7 @@
 // bar must keep doing what it does (load the URL that's in it).
 import { UrlbarProvider } from "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs";
 import { UrlbarShared } from "chrome://browser/content/urlbar/UrlbarShared.mjs";
+import { readClosedTabs } from "resource:///modules/whimsy/WhimsyClosedTabs.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -163,7 +164,7 @@ export class WhimsyRecentTabsProvider extends UrlbarProvider {
       return [];
     }
     try {
-      return lazy.SessionStore.getClosedTabDataForWindow(win).slice(0, CLOSED_LIMIT);
+      return readClosedTabs(win).slice(0, CLOSED_LIMIT);
     } catch {
       return [];
     }

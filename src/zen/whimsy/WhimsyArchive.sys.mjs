@@ -19,6 +19,8 @@
 // click away. Arc's Archive view is a searchable, by-day list of everything
 // that left a space, one click restoring it where it was.
 
+import { readClosedTabs } from "resource:///modules/whimsy/WhimsyClosedTabs.sys.mjs";
+
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
@@ -275,7 +277,7 @@ export const WhimsyArchive = {
     for (const win of Services.wm.getEnumerator("navigator:browser")) {
       let data = [];
       try {
-        data = lazy.SessionStore.getClosedTabDataForWindow(win) || [];
+        data = readClosedTabs(win);
       } catch (e) {
         continue;
       }
@@ -507,7 +509,7 @@ export const WhimsyArchive = {
       : [];
     let raw = [];
     try {
-      raw = lazy.SessionStore.getClosedTabDataForWindow(win) || [];
+      raw = readClosedTabs(win);
     } catch (e) {
       // An untracked window (closing, or not a browser window).
     }
