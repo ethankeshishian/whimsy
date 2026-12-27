@@ -358,15 +358,17 @@ add_task(async function test_lazy_frame_loading() {
       ok(state.active, "The page is still watched for a known CMP");
       await SpecialPowers.spawn(browser, [], () => {
         const doc = content.document;
-        const banner = doc.createElement("div");
-        banner.id = "cookie-notice";
-        banner.className = "cookie-notice-visible";
+        // Nothing is added: an element already there becomes the notice.
+        const banner = doc.body.appendChild(doc.createElement("div"));
         banner.innerHTML = '<span id="cn-notice-buttons"><button id="cn-refuse-cookie">Reject</button></span>';
         banner.querySelector("#cn-refuse-cookie").addEventListener("click", () => {
           doc.body.dataset.choice = "reject";
           banner.remove();
         });
-        doc.body.append(banner);
+        content.setTimeout(() => {
+          banner.id = "cookie-notice";
+          banner.className = "cookie-notice-visible";
+        }, 1000);
       });
       state = await waitForSnapshotChoice(mention, "A known CMP that turns up later is still rejected");
       ok(state.full, "The known CMP brought in Autoconsent");

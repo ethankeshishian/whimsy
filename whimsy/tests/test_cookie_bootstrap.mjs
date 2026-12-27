@@ -313,7 +313,7 @@ for (const mainFrame of [true, false]) {
 {
   const s = surface(p); await s.flush();
   ok(s.style().children[0].data.includes('opacity: 0 !important; z-index: -1 !important; pointer-events: none !important;'), 'prehide declarations');
-  eq(JSON.stringify(s.observer().options), JSON.stringify({subtree: true, childList: true}), 'only childList observed');
+  eq(JSON.stringify(s.observer().options), JSON.stringify({subtree: true, childList: true, attributes: false}), 'only childList observed');
   s.emitDoc('DOMContentLoaded'); await s.advance(500); eq(s.scans(), 1, 'one full scan at DOM ready');
   s.emitWin('load'); await s.advance(500); eq(s.scans(), 2, 'one full scan at load');
   await s.advance(60000);
@@ -366,7 +366,10 @@ for (const api of p.apis) {
   eq(s.full(), false, 'mutations never reread existing page text'); eq(s.scans(), 0, 'no full text scans on mutations');
   s.mutate([s.node('This site uses cookies')]); await s.advance(499); eq(s.full(), false, '500ms trailing delay');
   await s.advance(500); eq(s.parts, [], 'a known notice gets a second pass');
-  await s.advance(1); eq(s.parts, ['fallback'], 'added cookie text brings in the fallback');
+  await s.advance(30000); eq(s.parts, [], 'the fallback waits for the whole page');
+  s.emitDoc('DOMContentLoaded'); await s.advance(500);
+  eq(s.parts, ['fallback'], 'added cookie text brings in the fallback');
+  eq(s.observer().options.attributes, true, 'a mentioning page is watched for attributes too');
   eq(s.full(), false, 'cookie text alone never loads the rule runner');
 }
 {
@@ -588,7 +591,7 @@ const switches=()=>sent.splice(0).map(args=>args[1]);switches();
 await listener({type:'whimsyCookieLoad',part:'fallback'},sender);
 eq(injected.at(-1).files,['fallback.js'],'fallback alone');eq(switches(),[{type:'whimsyCookieFallback',enabled:true}],'fallback starts watching');
 await listener({type:'whimsyCookieLoad',part:'rest'},sender);
-eq(injected.at(-1).files,['autoconsent/content.js'],'fallback is never injected twice');eq(switches(),[{type:'whimsyCookieFallback',enabled:false}],'known CMPs take over');
+eq(injected.at(-1).files,['autoconsent/content.js'],'fallback is never injected twice');eq(switches(),[],'Autoconsent itself reports whether a known CMP takes over');
 ok(background.includes('heuristicMode: "off"'), 'Autoconsent looks only for known CMPs, so it needs a signal');
 for(const bad of [{...sender,documentId:undefined},{...sender,url:'about:blank'}]){await assert.rejects(listener({type:'whimsyCookieLoad',part:'rest'},bad));checks++;}
 eq(switches(),[],'an ineligible document is never messaged');

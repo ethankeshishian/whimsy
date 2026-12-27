@@ -72,10 +72,6 @@ async function onMessage(msg, sender) {
       if (!sender.documentId || !/^https?:\/\//.test(sender.url)) {
         throw new Error("Cookie banner document is no longer eligible");
       }
-      if (msg.part === "rest") {
-        // A known CMP takes over from a fallback that's already watching.
-        await reply({ type: "whimsyCookieFallback", enabled: false });
-      }
       const results = await browser.scripting.executeScript({
         target: { tabId, documentIds: [sender.documentId] },
         injectImmediately: true,
@@ -88,6 +84,7 @@ async function onMessage(msg, sender) {
       if (!results.length || results.some(result => result.error)) {
         throw new Error("Cookie banner script injection failed");
       }
+      // Turned off again by Autoconsent's report of a known CMP, if any.
       if (msg.part === "fallback") {
         await reply({ type: "whimsyCookieFallback", enabled: true });
       }

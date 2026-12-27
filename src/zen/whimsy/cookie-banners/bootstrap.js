@@ -201,12 +201,14 @@
     if (plan.eager || apiPresent() || signalPresent() ||
         (plan.admiralText && /Admiral/i.test(text))) {
       load();
-    } else if (mentioned === 1) {
-      // As with Autoconsent, a known notice gets two passes to turn up first.
+    } else if (mentioned === 1 && document.readyState !== "loading") {
+      // Like Autoconsent, wait for the whole page, then give a known notice
+      // two passes to turn up first.
       loadFallback();
     } else if (!mentioned && plan.textFallback &&
         /\bcookies?\b|\b(consent preferences|privacy choices)\b/i.test(text)) {
       mentioned = 1;
+      observe();
       schedule();
     } else if (mentioned && endTimer && extensions-- > 0) {
       // Autoconsent kept trying after a change for up to a minute at a time.
@@ -278,12 +280,17 @@
     }
   }
 
+  function observe() {
+    // Autoconsent also sees an element become a notice by its attributes.
+    observer.observe(document, { subtree: true, childList: true, attributes: !!mentioned });
+  }
+
   function watch() {
     if (loaded) {
       return;
     }
     active = true;
-    observer.observe(document, { subtree: true, childList: true });
+    observe();
     document.addEventListener("DOMContentLoaded", ready, { once: true });
     window.addEventListener("load", onLoad, { once: true });
     window.addEventListener("pagehide", stop);
