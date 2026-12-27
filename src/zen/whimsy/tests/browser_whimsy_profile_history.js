@@ -165,6 +165,11 @@ add_task(async function address_bar_filters_by_the_tab_profile() {
   }
 });
 
+async function writeNow(file) {
+  file._saver.disarm();
+  await file._save();
+}
+
 // A page visited here goes into the index by itself; only another device's
 // pages rebuild it. Either way it matches a whole rebuild.
 add_task(async function index_stays_exact_without_rebuilding_for_each_page() {
@@ -244,6 +249,30 @@ add_task(async function index_stays_exact_without_rebuilding_for_each_page() {
     makeOldest(late);
     await check(() => visitAndRemember("exact-4", workKey, 600), 1, "Dropping a page only visited elsewhere");
     ok(!SpaceHistory.profilesFor(`https://${HOST}/exact-late`), "It leaves the index");
+    map.maxEntries = maxBefore;
+
+    // Firefox Sync brings the page map first and the history after it.
+    const early = "whimsyEarly1";
+    await check(() => incoming({ [early]: [[workKey], Date.now()] }), 1, "A page that isn't in history yet");
+    await check(async () => {
+      await HistoryPlaces.history.insert({ guid: early, url: `https://${HOST}/exact-early`,
+        visits: [{ date: new Date() }] });
+      is((await HistoryPlaces.history.fetch(early)).url.href, `https://${HOST}/exact-early`, "It arrives");
+    }, 0, "Its history arriving");
+    ok(SpaceHistory.profilesFor(`https://${HOST}/exact-early`)?.has(workKey), "It is in the index");
+    await check(() => HistoryPlaces.history.remove(early), 1, "Deleting it, with no visit recorded here");
+    ok(!SpaceHistory.profilesFor(`https://${HOST}/exact-early`), "It leaves the index");
+
+    // Launch: the index is new, so checking for removed pages can leave it.
+    const launch = () => SpaceHistory.enqueue(() => SpaceHistory.prune({ atLaunch: true }));
+    await writeNow(file);
+    await check(launch, 0, "A launch with nothing removed");
+    ok(!file._saver.isArmed, "...and nothing to write");
+    file.data.visits[99999999] = { id: 99999999, time: 1, guid: "whimsyGone01", spaceId: "a", spaceName: "a", profile: workKey };
+    await check(launch, 1, "A launch after a page was removed");
+    ok(!file.data.visits[99999999], "...drops its visit");
+    ok(file._saver.isArmed, "...and writes the file");
+    await writeNow(file);
   } finally {
     map.maxEntries = maxBefore;
     SpaceHistory.rebuildIndex = realRebuild;

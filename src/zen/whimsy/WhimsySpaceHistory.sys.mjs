@@ -37,6 +37,16 @@ function allNameAProfile(candidates) {
   return candidates.every(item => item.profile);
 }
 
+// Adds to a map of sets.
+function addTo(map, key, value) {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(value);
+}
+
 export const HISTORY_PROFILES_PREF = "whimsy.profiles.history-places";
 
 export const WhimsySpaceHistory = {
@@ -147,6 +157,7 @@ export const WhimsySpaceHistory = {
     }
     this._initialized = true;
     this._placesListener = events => {
+      this.pagesArrived(events);
       // Copy event data before crossing an async boundary.
       for (const event of events) {
         if (event.type === "page-visited") {
@@ -178,7 +189,7 @@ export const WhimsySpaceHistory = {
     Services.prefs.addObserver("places.history.enabled", this._prefObserver);
     // Prune stale sidecar entries from expiry/deletion while we were closed.
     Promise.all([PathUtils.join(PathUtils.profileDir, FILE), this.addedPath].map(path => IOUtils.exists(path)))
-      .then(exist => exist.includes(true) && this.enqueue(() => this.prune())).catch(console.error);
+      .then(exist => exist.includes(true) && this.enqueue(() => this.prune({ atLaunch: true }))).catch(console.error);
   },
   // A space by id from any window: spaces are shared between windows, and
   // a window that has none of its own (Mini Whimsy, popups) still has
@@ -350,7 +361,7 @@ export const WhimsySpaceHistory = {
     this.changed();
     await this.addVisit(file, file.data.visits[visit.id]);
   },
-  async prune() {
+  async prune({ atLaunch = false } = {}) {
     const file = await this.file();
     const db = await lazy.PlacesUtils.promiseDBConnection();
     const rows = await db.execute(`
@@ -360,9 +371,11 @@ export const WhimsySpaceHistory = {
         AND p.guid = json_extract(m.value, '$.guid')`,
     { metadata: JSON.stringify(file.data.visits) });
     const live = new Set(rows.map(row => row.getResultByName("id")));
+    let removed = false;
     for (const id of Object.keys(file.data.visits)) {
       if (!live.has(Number(id))) {
         delete file.data.visits[id];
+        removed = true;
       }
     }
     // Pages gone from history (deleted here, or by history sync) leave the
@@ -379,8 +392,14 @@ export const WhimsySpaceHistory = {
         }
       }
     }
-    await this.rebuildIndex(file);
-    file.saveSoon();
+    // At launch the index was only just built, and most launches find nothing
+    // to remove.
+    if (!atLaunch || removed || !this._urlProfiles || this.placeProfiles.entries().length != mapped.length) {
+      await this.rebuildIndex(file);
+    }
+    if (removed) {
+      file.saveSoon();
+    }
     this.changed();
   },
   // wave5/profiles: which profiles visited a URL (and an origin), from the
@@ -388,20 +407,28 @@ export const WhimsySpaceHistory = {
   // copies URLs: they're looked up in Places). Unattributed history isn't in
   // here.
   async rebuildIndex(file) {
-    const attributed = Object.values(file.data.visits).filter(visit => visit.profile);
-    const visitedHere = new Set(attributed.map(visit => `${visit.guid} ${visit.profile}`));
-    // Pages other devices attributed (synced), as visit-like entries.
-    for (const [guid, keys] of this.placeProfiles.entries()) {
-      for (const profile of Array.isArray(keys) ? keys : []) {
-        attributed.push({ guid, profile });
+    // Each page once, however many visits it has.
+    const pages = new Map();
+    const visitedHere = new Set();
+    for (const { guid, profile } of Object.values(file.data.visits)) {
+      if (profile) {
+        addTo(pages, guid, profile);
+        visitedHere.add(`${guid} ${profile}`);
+      }
+    }
+    // Pages other devices attributed (synced).
+    const synced = this.placeProfiles.entries().filter(([, keys]) => Array.isArray(keys));
+    for (const [guid, keys] of synced) {
+      for (const profile of keys) {
+        addTo(pages, guid, profile);
       }
     }
     const urls = new Map();
-    if (attributed.length) {
+    if (pages.size) {
       const db = await lazy.PlacesUtils.promiseDBConnection();
       const rows = await db.execute(`SELECT p.guid, p.url FROM moz_places p
         WHERE p.guid IN (SELECT value FROM json_each(:guids))`,
-      { guids: JSON.stringify([...new Set(attributed.map(visit => visit.guid))]) });
+      { guids: JSON.stringify([...pages.keys()]) });
       for (const row of rows) {
         urls.set(row.getResultByName("guid"), row.getResultByName("url"));
       }
@@ -409,25 +436,39 @@ export const WhimsySpaceHistory = {
     this._visitedHere = visitedHere;
     this._urlProfiles = new Map();
     this._originProfiles = new Map();
-    for (const visit of attributed) {
-      this.indexVisit(visit, urls.get(visit.guid));
+    for (const [guid, profiles] of pages) {
+      for (const profile of profiles) {
+        this.indexVisit({ guid, profile }, urls.get(guid));
+      }
     }
+    // Firefox Sync brings the page map before the history it's about.
+    this._awaited = new Map(synced.filter(([guid]) => !urls.has(guid)));
+  },
+  // Indexes pages the page map named before they were in Places. In the
+  // queue, so a rebuild that read Places too early can't miss one.
+  pagesArrived(events) {
+    const arrived = events.filter(event => event.type === "page-visited")
+      .map(event => [event.pageGuid, event.url]);
+    if (!arrived.length || !this._filePromise) {
+      return;
+    }
+    this.enqueue(async () => {
+      await this._filePromise;
+      for (const [guid, url] of arrived) {
+        for (const profile of this._awaited?.get(guid) ?? []) {
+          this.indexVisit({ guid, profile }, url);
+        }
+        this._awaited?.delete(guid);
+      }
+    }).catch(() => {});
   },
   indexVisit(visit, url) {
     if (!url || !visit?.profile || !this._urlProfiles) {
       return;
     }
-    const add = (map, key) => {
-      let set = map.get(key);
-      if (!set) {
-        set = new Set();
-        map.set(key, set);
-      }
-      set.add(visit.profile);
-    };
-    add(this._urlProfiles, url);
+    addTo(this._urlProfiles, url, visit.profile);
     try {
-      add(this._originProfiles, new URL(url).origin);
+      addTo(this._originProfiles, new URL(url).origin, visit.profile);
     } catch {}
   },
   /** Profile keys that visited `url` (or its origin), or null if unknown. */
