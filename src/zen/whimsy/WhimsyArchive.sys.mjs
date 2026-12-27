@@ -847,6 +847,7 @@ export const WhimsyArchive = {
       this.store.data.entries = kept;
       Services.obs.notifyObservers(null, CHANGED_TOPIC);
     }
+    await this._writes; // A line on its way to disk counts too.
     if (removed || this.store._saver?.isArmed || this._changes || this._lines.length) {
       this.store._saver?.disarm();
       await this.store._save();

@@ -152,6 +152,23 @@ add_task(async function test_forgotten_tabs_stay_forgotten() {
   ok(!(await onDisk()).join("").includes("reopened"), "A purge also drops a tab that had been reopened");
   BrowserTestUtils.removeTab(tab);
 
+  // The same while the reopened tab's line is still being written.
+  await openAndClose("mid-write");
+  WhimsyArchive.store._saver.disarm();
+  await WhimsyArchive.store._save();
+  let go;
+  WhimsyArchive.inTurn(() => new Promise(resolve => (go = resolve)));
+  const second = SessionStore.undoCloseTab(window, 0);
+  await TestUtils.waitForCondition(() => WhimsyArchive._lines.length, "Reopened, with its line waiting");
+  go();
+  for (let i = 0; WhimsyArchive._lines.length && i < 1000; i++) {
+    await null;
+  }
+  ok(!WhimsyArchive._lines.length && !WhimsyArchive._changes, "The line is being written");
+  await WhimsyArchive.purgeStored(() => false);
+  ok(!(await onDisk()).join("").includes("mid-write"), "A purge in that moment drops it too");
+  BrowserTestUtils.removeTab(second);
+
   await openAndClose("one");
   WhimsyArchive.forget(window, WhimsyArchive.listEntries(window).find(e => e.url == BASE + "one").closedId);
   ok(WhimsyArchive.store._saver.isArmed, "Removing one tab from the Archive writes the store");
