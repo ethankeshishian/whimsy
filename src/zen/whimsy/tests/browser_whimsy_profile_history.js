@@ -164,3 +164,119 @@ add_task(async function address_bar_filters_by_the_tab_profile() {
     BrowserTestUtils.removeTab(plain);
   }
 });
+
+async function writeNow(file) {
+  file._saver.disarm();
+  await file._save();
+}
+
+// A page visited here goes into the index by itself; only another device's
+// pages rebuild it. Either way it matches a whole rebuild.
+add_task(async function index_stays_exact_without_rebuilding_for_each_page() {
+  const { WhimsySyncedMap } = ChromeUtils.importESModule(
+    "resource:///modules/whimsy/WhimsyProfileSync.sys.mjs"
+  );
+  const file = await SpaceHistory.file();
+  const map = SpaceHistory.placeProfiles;
+  const prefBefore = Services.prefs.getStringPref(map.pref, undefined);
+  const maxBefore = map.maxEntries;
+  const realRebuild = SpaceHistory.rebuildIndex;
+  let rebuilds = 0;
+  SpaceHistory.rebuildIndex = function (...args) {
+    rebuilds++;
+    return realRebuild.apply(this, args);
+  };
+  const settle = () => SpaceHistory.enqueue(() => {});
+  const plain = index => [...index].map(([key, set]) => [key, [...set].sort()])
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const check = async (change, expected, message) => {
+    await settle();
+    rebuilds = 0;
+    await change();
+    await settle();
+    is(rebuilds, expected, `${message}: index rebuilds`);
+    const index = [plain(SpaceHistory._urlProfiles), plain(SpaceHistory._originProfiles)];
+    await realRebuild.call(SpaceHistory, file);
+    Assert.deepEqual(index, [plain(SpaceHistory._urlProfiles), plain(SpaceHistory._originProfiles)],
+      `${message}: same as a whole rebuild`);
+  };
+  // recordVisit() leaves the map out under automation.
+  const visitAndRemember = async (path, profile, offset) => {
+    const visit = await visitIn(path, profile, offset);
+    map.set(visit.guid, [profile]);
+    map.sync();
+    return visit;
+  };
+  const incoming = entries => Services.prefs.setStringPref(map.pref,
+    JSON.stringify({ ...map.readPref(), ...entries }));
+  const pageOnly = async path => {
+    const url = `https://${HOST}/${path}`;
+    await HistoryPlaces.history.insert({ url, visits: [{ date: new Date() }] });
+    return (await HistoryPlaces.history.fetch(url)).guid;
+  };
+  try {
+    WhimsySyncedMap.restoreForTesting(map.pref, undefined);
+    await check(() => visitAndRemember("exact-1", workKey, 300), 0, "A first visit here");
+    const remote = await pageOnly("exact-remote");
+    await check(() => incoming({ [remote]: [[workKey], Date.now()] }), 1, "A page from another device");
+    ok(SpaceHistory.profilesFor(`https://${HOST}/exact-remote`)?.has(workKey), "It is in the index");
+    await check(() => incoming({ [remote]: [null, Date.now() + 5] }), 1, "Its removal there");
+    ok(!SpaceHistory.profilesFor(`https://${HOST}/exact-remote`), "It leaves the index");
+
+    // The pref changed underneath, and a visit here is what notices.
+    const late = await pageOnly("exact-late");
+    await check(async () => {
+      map._writing++;
+      incoming({ [late]: [["default"], Date.now()] });
+      map._writing--;
+      await visitAndRemember("exact-2", "default", 400);
+    }, 1, "A visit here that brings in another device's page");
+    ok(SpaceHistory.profilesFor(`https://${HOST}/exact-late`)?.has("default"), "It is in the index");
+
+    // A full map drops its oldest page for each new one.
+    const makeOldest = guid => {
+      map.file.data.entries[guid][1] = Date.now() - 86400000;
+      map._writing++;
+      Services.prefs.setStringPref(map.pref, JSON.stringify(map.file.data.entries));
+      map._writing--;
+    };
+    map.maxEntries = Object.keys(map.file.data.entries).length;
+    const visited = await HistoryPlaces.history.fetch(`https://${HOST}/exact-1`);
+    makeOldest(visited.guid);
+    await check(() => visitAndRemember("exact-3", workKey, 500), 0, "Dropping a page visited here");
+    is(map.get(visited.guid), undefined, "The oldest page was dropped");
+    ok(SpaceHistory.profilesFor(`https://${HOST}/exact-1`)?.has(workKey), "...and its visit still counts");
+    makeOldest(late);
+    await check(() => visitAndRemember("exact-4", workKey, 600), 1, "Dropping a page only visited elsewhere");
+    ok(!SpaceHistory.profilesFor(`https://${HOST}/exact-late`), "It leaves the index");
+    map.maxEntries = maxBefore;
+
+    // Firefox Sync brings the page map first and the history after it.
+    const early = "whimsyEarly1";
+    await check(() => incoming({ [early]: [[workKey], Date.now()] }), 1, "A page that isn't in history yet");
+    await check(async () => {
+      await HistoryPlaces.history.insert({ guid: early, url: `https://${HOST}/exact-early`,
+        visits: [{ date: new Date() }] });
+      is((await HistoryPlaces.history.fetch(early)).url.href, `https://${HOST}/exact-early`, "It arrives");
+    }, 0, "Its history arriving");
+    ok(SpaceHistory.profilesFor(`https://${HOST}/exact-early`)?.has(workKey), "It is in the index");
+    await check(() => HistoryPlaces.history.remove(early), 1, "Deleting it, with no visit recorded here");
+    ok(!SpaceHistory.profilesFor(`https://${HOST}/exact-early`), "It leaves the index");
+
+    // Launch: the index is new, so checking for removed pages can leave it.
+    const launch = () => SpaceHistory.enqueue(() => SpaceHistory.prune({ atLaunch: true }));
+    await writeNow(file);
+    await check(launch, 0, "A launch with nothing removed");
+    ok(!file._saver.isArmed, "...and nothing to write");
+    file.data.visits[99999999] = { id: 99999999, time: 1, guid: "whimsyGone01", spaceId: "a", spaceName: "a", profile: workKey };
+    await check(launch, 1, "A launch after a page was removed");
+    ok(!file.data.visits[99999999], "...drops its visit");
+    ok(file._saver.isArmed, "...and writes the file");
+    await writeNow(file);
+  } finally {
+    map.maxEntries = maxBefore;
+    SpaceHistory.rebuildIndex = realRebuild;
+    WhimsySyncedMap.restoreForTesting(map.pref, prefBefore);
+    await settle();
+  }
+});

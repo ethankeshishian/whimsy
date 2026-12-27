@@ -505,3 +505,114 @@ add_task(async function space_filter_follows_space_order() {
     await gZenWorkspaces.removeWorkspace(zulu.uuid);
   }
 });
+
+const SPACE_FILE = () => PathUtils.join(PathUtils.profileDir, "whimsy-space-history.json");
+const addedText = () => IOUtils.readUTF8(SpaceHistory.addedPath).catch(() => null);
+
+// Starts from one whole file with nothing waiting to be written.
+async function writtenWhole() {
+  const file = await SpaceHistory.file();
+  file._saver.disarm();
+  await file._save();
+  return file;
+}
+
+// A whole write that can't work: the folder it's meant for is a file. (A
+// folder that's only missing would be created.)
+async function failWholeWrite(file) {
+  const path = file.path;
+  const notFolder = PathUtils.join(PathUtils.profileDir, "whimsy-not-a-folder");
+  await IOUtils.writeUTF8(notFolder, "");
+  file._saver.disarm();
+  file.path = PathUtils.join(notFolder, "x.json");
+  await file._save();
+  file.path = path;
+  await IOUtils.remove(notFolder);
+  ok(SpaceHistory._unsaved, "The whole write failed");
+}
+
+// As at the next start: everything is read back from disk.
+async function restartSpaceHistory() {
+  await SpaceHistory._queue;
+  const file = await SpaceHistory.file();
+  const before = JSON.parse(JSON.stringify(file.data.visits));
+  ok(!file._saver.isArmed, "Nothing else is waiting to be written");
+  await file.finalize();
+  SpaceHistory._filePromise = null;
+  return { before, after: (await SpaceHistory.file()).data.visits };
+}
+
+// Opening a page writes that visit, not every visit again.
+add_task(async function a_new_visit_is_saved_on_its_own() {
+  const first = await historyVisit("hist-work", "Work", 0, "own-1");
+  await writtenWhole();
+  is(await addedText(), null, "A whole write leaves no additions");
+  const whole = await IOUtils.readUTF8(SPACE_FILE());
+  const second = await historyVisit("hist-home", "Home", 100, "own-2");
+  const third = await historyVisit("hist-work", "Work", 200, "own-3");
+  is(await IOUtils.readUTF8(SPACE_FILE()), whole, "Two new visits leave the whole file alone");
+  const lines = (await addedText()).split("\n").filter(Boolean).map(line => JSON.parse(line).id);
+  Assert.deepEqual(lines, [second.id, third.id], "...and only they are written");
+  ok(!(await addedText()).includes("https://"), "The additions hold no address either");
+
+  const { before, after } = await restartSpaceHistory();
+  Assert.deepEqual(after, before, "A restart gives every visit back");
+  is(after[third.id].spaceName, "Work", "...with its space");
+  ok(after[first.id], "...and the older ones");
+
+  await HistoryPlaces.history.remove(third.url);
+  await SpaceHistory.enqueue(() => SpaceHistory.prune());
+  await writtenWhole();
+  is(await addedText(), null, "Removing a page from history deletes the additions");
+  ok(!JSON.parse(await IOUtils.readUTF8(SPACE_FILE())).visits[third.id], "...and the visit isn't in the whole file");
+});
+
+add_task(async function additions_survive_a_cut_write_and_a_failed_save() {
+  const file = await writtenWhole();
+  const first = await historyVisit("hist-work", "Work", 300, "cut-1");
+  // The Mac lost power halfway through a visit; the next one is whole.
+  await IOUtils.writeUTF8(SpaceHistory.addedPath, '\n{"id":99999999,"spa', { mode: "append" });
+  const second = await historyVisit("hist-home", "Home", 400, "cut-2");
+  const read = {};
+  await SpaceHistory.readAdded(read);
+  Assert.deepEqual(Object.keys(read).map(Number), [first.id, second.id], "Only the cut visit is lost");
+
+  await failWholeWrite(file);
+  ok((await addedText())?.includes(String(second.id)), "A whole write that fails keeps the additions");
+  await writtenWhole();
+  is(await addedText(), null, "...until one works");
+  ok(JSON.parse(await IOUtils.readUTF8(file.path)).visits[second.id], "...with the visits in it");
+
+  // Adding a visit fails, then so does the whole write meant to make up for it.
+  await IOUtils.makeDirectory(SpaceHistory.addedPath);
+  const third = await historyVisit("hist-work", "Work", 420, "cut-3");
+  await SpaceHistory._queue;
+  ok(file._saver.isArmed, "An addition that fails asks for a whole write");
+  await failWholeWrite(file);
+  await IOUtils.remove(SpaceHistory.addedPath);
+  const fourth = await historyVisit("hist-home", "Home", 440, "cut-4");
+  await SpaceHistory._queue;
+  ok(file._saver.isArmed, "If that fails too, the next visit tries again");
+  await writtenWhole();
+  const { visits } = JSON.parse(await IOUtils.readUTF8(file.path));
+  ok(visits[third.id] && visits[fourth.id], "...and neither visit is lost");
+  await historyVisit("hist-home", "Home", 460, "cut-5");
+  await SpaceHistory._queue;
+  ok(!file._saver.isArmed, "Then visits are added on their own again");
+});
+
+add_task(async function additions_fold_into_the_whole_file() {
+  const file = await writtenWhole();
+  SpaceHistory._added = 999;
+  await historyVisit("hist-work", "Work", 500, "fold-1");
+  ok(!file._saver.isArmed, "The 1,000th addition waits");
+  await historyVisit("hist-work", "Work", 600, "fold-2");
+  ok(file._saver.isArmed, "...one more writes the whole file");
+  await writtenWhole();
+  is(SpaceHistory._added, 0, "...and the count starts again");
+  SpaceHistory._whole = 40000;
+  SpaceHistory._added = 5000;
+  await historyVisit("hist-work", "Work", 700, "fold-3");
+  ok(!file._saver.isArmed, "A large history waits for a quarter of its size");
+  await writtenWhole();
+});

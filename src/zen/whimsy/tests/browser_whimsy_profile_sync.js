@@ -48,6 +48,64 @@ add_task(function merge_is_deterministic() {
   is(mergeEntries({ x: ["work", 10] }, { x: [null, 20] }).x[0], null, "A newer deletion wins");
 });
 
+// Every new page changes this map, so its pref isn't written for each one.
+add_task(async function visited_pages_are_shared_together() {
+  const map = WhimsySpaceHistory.placeProfiles;
+  const before = Services.prefs.getStringPref(map.pref, undefined);
+  const delayBefore = map.shareDelayMs;
+  const { WhimsySyncedMap } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsyProfileSync.sys.mjs");
+  let writes = 0;
+  const count = () => writes++;
+  try {
+    WhimsySyncedMap.restoreForTesting(map.pref, undefined);
+    Services.prefs.addObserver(map.pref, count);
+    ok(delayBefore > 0, "The page map waits");
+    for (let i = 0; i < 20; i++) {
+      map.set(`waiting-${i}`, ["default"]);
+    }
+    is(writes, 0, "New pages don't write the pref one by one");
+    Assert.deepEqual(map.get("waiting-19"), ["default"], "...but they are known here at once");
+    ok(map.file._saver.isArmed, "...and on their way to the cache file");
+
+    // Another device's pages arrive meanwhile: nothing on either side is lost.
+    Services.prefs.setStringPref(map.pref, JSON.stringify({ elsewhere: [["default"], Date.now()] }));
+    Assert.deepEqual(map.get("elsewhere"), ["default"], "An incoming page comes in");
+    Assert.deepEqual(map.readPref()["waiting-3"]?.[0], ["default"], "...and the waiting ones go out with it");
+    ok(!map._shareTimer, "Nothing is left waiting");
+
+    // Quitting before the write: the cache file brings it back.
+    map.set("quit-early", ["default"]);
+    ok(!map.readPref()["quit-early"], "Not shared yet");
+    await map.file._save();
+    forgetTimer(map);
+    map.file.data = JSON.parse(await IOUtils.readUTF8(map.file.path));
+    map.sync();
+    Assert.deepEqual(map.readPref()["quit-early"]?.[0], ["default"], "Shared at the next start");
+
+    // Removed pages never wait, and take the waiting ones along.
+    map.set("waiting-more", ["default"]);
+    map.set("waiting-1", null);
+    is(map.readPref()["waiting-1"]?.[0], null, "A removal is shared at once");
+    ok(map.readPref()["waiting-more"], "...with whatever was waiting");
+
+    writes = 0;
+    map.shareDelayMs = 50;
+    map.set("timed-1", ["default"]);
+    map.set("timed-2", ["default"]);
+    await TestUtils.waitForCondition(() => map.readPref()["timed-2"], "The wait ends by itself");
+    is(writes, 1, "Two pages, one write");
+  } finally {
+    Services.prefs.removeObserver(map.pref, count);
+    map.shareDelayMs = delayBefore;
+    WhimsySyncedMap.restoreForTesting(map.pref, before);
+  }
+});
+
+function forgetTimer(map) {
+  clearTimeout(map._shareTimer);
+  map._shareTimer = null;
+}
+
 // Every synced map, with its prefs-engine pref.
 function maps() {
   return [
@@ -130,6 +188,8 @@ add_task(async function two_device_round_trip() {
     const [stored] = await Services.logins.searchLoginsAsync({ guid: login.guid, origin: ORIGIN });
     await WhimsyProfilePasswords.tag(stored, key);
     WhimsySpaceHistory.placeProfiles.set("placeGuidAAA", [key]);
+    // Visited pages wait to be shared together; this is that moment.
+    WhimsySpaceHistory.placeProfiles.sync();
     WhimsyProfileSettings.engines.set(key, "whimsy-test-engine");
     WhimsySpaceExtensions.choices.set("ext@whimsy.test", [key]);
 

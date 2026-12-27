@@ -20,6 +20,8 @@
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   JSONFile: "resource://gre/modules/JSONFile.sys.mjs",
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 /** Deterministic per-entry merge of two maps (see the banner). */
@@ -70,6 +72,8 @@ export class WhimsySyncedMap {
     map.file.data.entries = map.readPref();
     map.file.saveSoon();
     map.sync();
+    // The entries were swapped underneath the listeners.
+    map._tell({ incoming: true, dropped: [] });
     return true;
   }
 
@@ -80,13 +84,18 @@ export class WhimsySyncedMap {
    * @param {number} [o.maxEntries]
    * @param {number} [o.maxAgeMs] - drop entries (and tombstones) older than this
    * @param {number} [o.tombstoneMs]
+   * @param {number} [o.shareDelayMs] - for a map that changes all the time:
+   *   what set() adds reaches the pref, and other devices, up to this much
+   *   later, in one write. The cache file has it at once, and is merged into
+   *   the pref at the next start, so quitting first loses nothing.
    */
-  constructor({ pref, file, maxEntries = 5000, maxAgeMs = Infinity, tombstoneMs = 60 * 86400000 }) {
+  constructor({ pref, file, maxEntries = 5000, maxAgeMs = Infinity, tombstoneMs = 60 * 86400000, shareDelayMs = 0 }) {
     this.pref = pref;
     this.fileName = file;
     this.maxEntries = maxEntries;
     this.maxAgeMs = maxAgeMs;
     this.tombstoneMs = tombstoneMs;
+    this.shareDelayMs = shareDelayMs;
     this._listeners = new Set();
     this._writing = 0;
     maps.set(pref, this);
@@ -124,12 +133,25 @@ export class WhimsySyncedMap {
     return Object.fromEntries(list);
   }
 
-  /** Merges the synced pref and the cache, and writes the result to both. */
+  /**
+   * Merges the synced pref and the cache, and writes the result to both.
+   * Listeners are told whether another device's entries came `incoming`, and
+   * which entries were `dropped` to stay within the limits.
+   */
   sync() {
+    if (this._shareTimer) {
+      lazy.clearTimeout(this._shareTimer);
+      this._shareTimer = null;
+    }
     const file = this._file ?? this.file;
     const merged = this.prune(mergeEntries(file.data.entries, this.readPref()));
     const json = JSON.stringify(merged);
+    let incoming = false;
+    let dropped = [];
     if (JSON.stringify(file.data.entries) != json) {
+      const own = file.data.entries;
+      incoming = Object.keys(merged).some(id => merged[id] !== own[id]);
+      dropped = Object.entries(own).filter(([id]) => !merged[id]).map(([id, [value]]) => [id, value]);
       file.data.entries = merged;
       file.saveSoon();
     }
@@ -147,9 +169,13 @@ export class WhimsySyncedMap {
         this._writing--;
       }
     }
+    this._tell({ incoming, dropped });
+  }
+
+  _tell(change) {
     for (const listener of this._listeners) {
       try {
-        listener();
+        listener(change);
       } catch (e) {
         console.error(e);
       }
@@ -188,6 +214,12 @@ export class WhimsySyncedMap {
       return;
     }
     entries[id] = [value, Math.max(time, (entry?.[1] ?? 0) + 1)];
+    // Something removed here should be gone everywhere, so that never waits.
+    if (this.shareDelayMs && value !== null) {
+      this.file.saveSoon();
+      this._shareTimer ??= lazy.setTimeout(() => this.sync(), this.shareDelayMs);
+      return;
+    }
     this.file.saveSoon();
     this.sync();
   }
