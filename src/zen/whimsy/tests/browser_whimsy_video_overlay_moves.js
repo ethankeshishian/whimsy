@@ -36,7 +36,7 @@ function movesOver(browser, frames) {
       watcher.observe(el, { childList: true, characterData: true, subtree: true });
     }
     let asked = 0;
-    const started = Cu.now();
+    const started = ChromeUtils.now();
     actor.sendQuery = function (name, ...rest) {
       asked += name == "WhimsyVideoSpeed:SummaryState" ? 1 : 0;
       return Object.getPrototypeOf(this).sendQuery.call(this, name, ...rest);
@@ -50,7 +50,7 @@ function movesOver(browser, frames) {
       watcher.disconnect();
       return {
         same: value.firstChild == before[0] && summlabel.firstChild == before[1],
-        changes, asked, took: Cu.now() - started, shown: bar.hasAttribute("data-shown"),
+        changes, asked, took: ChromeUtils.now() - started, shown: bar.hasAttribute("data-shown"),
         text: value.textContent, label: summlabel.textContent,
       };
     } finally {
@@ -63,13 +63,14 @@ add_task(async function moving_over_a_video_redraws_nothing() {
   const { tab, browser } = await openVideo();
   await hoverVideo(browser);
   await shownControl(browser);
-  const moved = await movesOver(browser, 40);
+  const moved = await movesOver(browser, 80);
   info(JSON.stringify(moved));
   ok(moved.shown, "The control stays up");
   is(moved.text, "1×", "It says the speed");
   ok(moved.label, "Summarize has its label");
   ok(moved.same, "The labels are the same text nodes as before");
   is(moved.changes, 0, "Nothing in them was written again");
+  Assert.greater(moved.asked, 0, "The parent is still asked");
   Assert.lessOrEqual(moved.asked, 2 + Math.floor(moved.took / 500), "The parent is asked at most twice a second");
 
   await SpecialPowers.spawn(browser, [], () => (content.document.getElementById("video").playbackRate = 2));

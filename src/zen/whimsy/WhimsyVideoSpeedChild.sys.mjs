@@ -911,7 +911,7 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     if (!this.summaryAllowed) {
       return;
     }
-    const wait = this._askedAbout?.deref() == video ? this._askedAt + SUMMARY_ASK_MS - Cu.now() : 0;
+    const wait = this._askedAbout?.deref() == video ? this._askedAt + SUMMARY_ASK_MS - ChromeUtils.now() : 0;
     if (wait > 0) {
       this.askTimer ??= setTimeout(() => {
         this.askTimer = null;
@@ -923,7 +923,7 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
       return;
     }
     this._askedAbout = new WeakRef(video);
-    this._askedAt = Cu.now();
+    this._askedAt = ChromeUtils.now();
     try {
       const state = await this.sendQuery("WhimsyVideoSpeed:SummaryState", { videoId: this.idOf(video) });
       if (this.current == video && state) {
