@@ -2089,10 +2089,11 @@ tab[whimsy-devmode][selected] {
   font-size: 0.85em;
 }
 /* The bar's toolbar layer stacks above the page's, where toasts live: they
-   start below the bar so their top and ✕ take clicks (WhimsyDevMode). W32
-   P2 (A7): the bar is always a child of the navbar container, so the :has()
-   names that parent, which keeps unrelated DOM changes from re-testing it. */
-:root:has(#zen-appcontent-navbar-container > #whimsy-devmode-bar:not([hidden])) #zen-toast-container {
+   start below the bar so their top and ✕ take clicks (WhimsyDevMode sets the
+   attribute). Never a :has() on the window: Firefox would then walk the whole
+   window each time anything in it is shown or hidden. The id keeps this above
+   the find card's and the focus session's toast rules. */
+#main-window[whimsy-devmode-bar] #zen-toast-container {
   top: calc(var(--whimsy-devmode-bar-bottom, 0px) + var(--zen-toast-spacing));
 }
 

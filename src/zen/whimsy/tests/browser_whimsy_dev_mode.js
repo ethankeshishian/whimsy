@@ -80,3 +80,57 @@ add_task(async function test_toast_above_the_dev_bar() {
     }
   });
 });
+
+// Where toasts start: below the bar while it shows, at Zen's own place
+// otherwise. The bar's rule wins over the find card's and the focus session's.
+add_task(async function test_toasts_start_below_the_bar() {
+  const root = document.documentElement;
+  const container = document.getElementById("zen-toast-container");
+  const top = () => parseFloat(getComputedStyle(container).top);
+  const toast = gZenUIManager.toasts.open("whimsy-archive-toast", { timeout: 0 });
+  try {
+    await TestUtils.waitForCondition(() => container.childElementCount, "A toast is open");
+    const plain = top();
+    await BrowserTestUtils.withNewTab("http://mochi.test:8888/", async () => {
+      const bar = document.getElementById("whimsy-devmode-bar");
+      await TestUtils.waitForCondition(() => bar && !bar.hidden, "The bar shows");
+      const below = () => Math.abs(top() - plain - Math.ceil(bar.getBoundingClientRect().bottom)) < 1;
+      await TestUtils.waitForCondition(below, "Toasts start below the bar");
+      for (const name of ["whimsy-find-card-open", "whimsy-focus"]) {
+        const had = root.hasAttribute(name);
+        root.toggleAttribute(name, true);
+        ok(below(), `They still do with ${name}`);
+        root.toggleAttribute(name, had);
+      }
+    });
+    await TestUtils.waitForCondition(() => document.getElementById("whimsy-devmode-bar").hidden, "The bar hides");
+    is(top(), plain, "Toasts go back to their usual place");
+  } finally {
+    toast.close({ instant: true });
+  }
+});
+
+// A :has() on the whole window makes Firefox walk every element in it each
+// time anything is shown or hidden (50 to 190 microseconds each, and more
+// with more tabs).
+add_task(async function test_no_has_on_the_whole_window() {
+  const response = await fetch("chrome://browser/content/whimsy/whimsy-browser.css");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync((await response.text()).replace(/^@import.*$/gm, ""));
+  const found = [];
+  let rules = 0;
+  const walk = list => {
+    for (const rule of list) {
+      if (rule.selectorText) {
+        rules++;
+        if (/(?:^|[\s,])(?::root|#main-window|body)[^\s,>+~]*:has\(/.test(rule.selectorText)) {
+          found.push(rule.selectorText);
+        }
+      }
+      walk(rule.cssRules ?? []);
+    }
+  };
+  walk(sheet.cssRules);
+  Assert.greater(rules, 500, "The sheet's rules were read");
+  Assert.deepEqual(found, [], "No rule looks inside the whole window");
+});
