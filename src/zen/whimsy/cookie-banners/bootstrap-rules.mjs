@@ -82,12 +82,153 @@ export function groupSelectors(selectors) {
   return [...groups(css), ...xpath];
 }
 
+// An XPath predicate that only elements with this exact id or class pass.
+const XPATH_NAME = /^(?:@id=(["'])([\w-]+)\1|contains\(concat\(' ', ?(?:@class|normalize-space\(@class\)), ?' '\), ?' ([\w-]+) '\))$/;
+
+// The parts of a signal (a CSS selector list, or an XPath), each with one id or
+// class name an element on the page must carry for that part to match, or ""
+// when none is certain. A CSS part without a name comes with a tag or attribute
+// it needs instead, as a selector. Only what's outside strings and :pseudo(...)
+// arguments counts. A signal this can't read for certain comes back whole.
+function signalParts(signal) {
+  const whole = [{ signal, name: "", gate: "" }];
+  const xpath = signal.startsWith("xpath/");
+  if (!xpath && /[^\t\n\f\r -~]|\\|\/\*/.test(signal)) {
+    return whole;
+  }
+  const parts = [];
+  const open = [];
+  let start = 0;
+  let name = "";
+  let gate = "";
+  // The longest name is the least likely to be on an ordinary page. A custom
+  // tag or attribute (with a hyphen) is less likely than a standard one.
+  const needs = found => {
+    if (found.length > name.length) {
+      name = found;
+    }
+  };
+  const rarity = found => found.length + (found.includes("-") ? 100 : 0);
+  const needsGate = found => {
+    if (rarity(found) > rarity(gate)) {
+      gate = found;
+    }
+  };
+  const end = at => {
+    parts.push({ signal: signal.slice(start, at).trim(), name, gate: name ? "" : gate });
+    start = at + 1;
+    name = gate = "";
+  };
+  for (let i = 0; i < signal.length; i++) {
+    const c = signal[i];
+    if (c === '"' || c === "'") {
+      i = signal.indexOf(c, i + 1);
+      if (i < 0) {
+        return whole;
+      }
+    } else if (c === "(" || c === "[") {
+      open.push({ closer: c === "(" ? ")" : "]", from: i + 1 });
+    } else if (c === ")" || c === "]") {
+      const last = open.pop();
+      if (last?.closer !== c) {
+        return whole;
+      }
+      if (xpath && !open.length && c === "]") {
+        const found = XPATH_NAME.exec(signal.slice(last.from, i));
+        needs(found?.[2] ?? found?.[3] ?? "");
+      } else if (!open.length && c === "]") {
+        const attribute = /^\s*([\w-]+)\s*(?:[~|^$*]?=|$)/.exec(signal.slice(last.from, i))?.[1];
+        needsGate(attribute ? `[${attribute}]` : "");
+      }
+    } else if (open.length) {
+      continue;
+    } else if (xpath) {
+      if (c === "|") {
+        return whole;
+      }
+    } else if (c === ",") {
+      end(i);
+    } else if (c === "#" || c === "." || c === ":") {
+      const found = /^:?[\w-]+/.exec(signal.slice(i + 1))?.[0];
+      if (!found) {
+        return whole;
+      }
+      if (c !== ":") {
+        needs(found);
+      }
+      i += found.length;
+    } else if (c === "|") {
+      return whole;
+    } else if (/[\w-]/.test(c)) {
+      const tag = /^[\w-]+/.exec(signal.slice(i))[0];
+      needsGate(tag);
+      i += tag.length - 1;
+    }
+  }
+  if (xpath) {
+    return open.length ? whole : [{ signal, name, gate: "" }];
+  }
+  end(signal.length);
+  return open.length || parts.some(part => !part.signal) ? whole : parts;
+}
+
+// Every frame asks for a plan, and most ask for the same signals.
+const partsOf = new Map();
+function partsFor(signal) {
+  if (!partsOf.has(signal)) {
+    // Drop what groupSelectors drops, before it's split into parts.
+    partsOf.set(signal, groupSelectors([signal]).length ? signalParts(signal) : []);
+  }
+  return partsOf.get(signal);
+}
+
+// A page is scanned several times, and nearly always has no consent popup, so
+// every signal is tried in full each time. Trying one means comparing it with
+// every element; looking a name up doesn't. `named` holds the signals that need
+// an id or class, under that name in lowercase (a quirks-mode page ignores its
+// case); `gated` holds the ones that need a tag or attribute, under a selector
+// for it; `always` holds the rest. Together they match exactly when `signals`
+// do.
+export function planSignals(signals) {
+  const always = new Set();
+  const named = new Map();
+  const gated = new Map();
+  const file = (map, key, part) => map.set(key, (map.get(key) ?? new Set()).add(part));
+  for (const { signal, name, gate } of [...signals].flatMap(partsFor)) {
+    if (name) {
+      file(named, name.toLowerCase(), signal);
+    } else if (gate) {
+      file(gated, gate, signal);
+    } else {
+      always.add(signal);
+    }
+  }
+  // A part with a name or gate was read to its end, so joining it can't break
+  // the others.
+  const joined = map => new Map([...map].map(([key, parts]) => {
+    const { css = [], xpath = [] } = Object.groupBy(parts, part => (part.startsWith("xpath/") ? "xpath" : "css"));
+    return [key, css.length ? [css.join(","), ...xpath] : xpath];
+  }));
+  return { always: groupSelectors(always), named: joined(named), gated: joined(gated) };
+}
+
 function needsSignal(step) {
-  if (step.negated || step.optional) {
+  if (step.negated || step.optional || step.check === "none") {
     return false;
   }
   return SELECTOR_STEPS.some(key => step[key]) || step.eval in API_SIGNALS ||
     (step.any?.length > 0 && step.any.every(needsSignal));
+}
+
+// Whether this step passes only when the page has some id or class it names.
+function needsName(step) {
+  if (!needsSignal(step)) {
+    return false;
+  }
+  const own = SELECTOR_STEPS.map(key => step[key]).filter(Boolean);
+  return own.length
+    ? own.some(selector => partsFor([selector].flat()[0]).every(part => part.name))
+    : !!step.any && step.any.every(needsName);
 }
 
 export function bootstrapPlan(compact, url, mainFrame) {
@@ -130,8 +271,16 @@ export function bootstrapPlan(compact, url, mainFrame) {
     }
     textFallback = true;
     rule.prehideSelectors.forEach(selector => { prehide.add(selector); add(selector); });
-    rule.detectCmp.forEach(visit);
-    rule.detectPopup.forEach(visit);
+    // Every detectCmp step must pass before a rule matches, and detectPopup
+    // runs only after that. So a rule with a step that names an id or class
+    // can't match without it, and its broader steps say nothing alone (one
+    // site's rule also looks for a tag every Next.js site has).
+    const named = rule.detectCmp.some(needsName);
+    for (const step of [...rule.detectCmp, ...rule.detectPopup]) {
+      if (!named || !needsSignal(step) || needsName(step)) {
+        visit(step);
+      }
+    }
     // Future cookie/eval/negation-only detectors cannot safely be gated on
     // a positive DOM match. Prefer an eager load to losing their coverage.
     eager ||= !rule.detectCmp.some(needsSignal);
@@ -160,6 +309,7 @@ export function bootstrapPlan(compact, url, mainFrame) {
   }
   // Empty declarative rulesets retain dynamic watches, but generic cookie
   // text is not evidence of a dynamic CMP. Admiral has its own text signal.
-  return { selectors: [...selectors], chains: [...chains],
+  return { selectors: [...selectors], chains: [...chains], named: new Map(), namedChains: new Map(),
+    gated: new Map(), gatedChains: new Map(),
     prehide: [...prehide].join(","), eager, apis: [...apis], textFallback, admiralText };
 }

@@ -241,14 +241,14 @@ add_task(async function test_lazy_frame_loading() {
     is(state.url, url, "The probe answered for this document");
     return state;
   };
-  const waitForSnapshotChoice = async (url, message) => {
+  const waitForSnapshotChoice = async (url, message, choice = "reject") => {
     let state;
     try {
       // 500 ms bootstrap throttle + up to 500 ms idle scheduling + 1 s eval
       // response deadlines in the first findCmp pass. This fixture's Reject
       // button already exists, so its 10 s waitForElement limit is not spent.
       // Keep the 5 s condition deadline; no load event/retry wait is needed.
-      await TestUtils.waitForCondition(async () => (state = await snapshot(url)).choice === "reject",
+      await TestUtils.waitForCondition(async () => (state = await snapshot(url)).choice === choice,
         message, 100, 50);
     } catch (error) {
       throw new Error(`${error}; snapshot=${JSON.stringify(state)}`);
@@ -335,6 +335,44 @@ add_task(async function test_lazy_frame_loading() {
       ok(state.prehideBeforeFull, "Prehide was installed before the full script ran");
       is(state.prehidden, "true", "The banner stayed prehidden through rejection");
       is(state.loads, 1, "Concurrent signals did not duplicate the injection");
+    });
+
+    // Most pages only mention cookies. They get the small fallback for unknown
+    // notices, and the rule runner only once something it knows turns up.
+    const mention = `${base}cookie_banner_none.html?probe=${probe}-mention`;
+    await BrowserTestUtils.withNewTab(mention, async browser => {
+      await SpecialPowers.spawn(browser, [], () => {
+        const doc = content.document;
+        const notice = doc.createElement("div");
+        notice.style = "position: fixed; bottom: 0; left: 0; width: 300px; height: 80px";
+        notice.innerHTML = "This site uses cookies. <button>Accept</button><button>Dismiss</button>";
+        notice.lastChild.addEventListener("click", () => {
+          doc.body.dataset.choice = "dismissed";
+          notice.remove();
+        });
+        doc.body.append(notice);
+      });
+      let state = await waitForSnapshotChoice(mention, "The fallback dismissed the unknown notice", "dismissed");
+      ok(!state.full, "Mentioning cookies did not load Autoconsent");
+      is(state.loads, 1, "Only the fallback was requested");
+      ok(state.active, "The page is still watched for a known CMP");
+      await SpecialPowers.spawn(browser, [], () => {
+        const doc = content.document;
+        // Nothing is added: an element already there becomes the notice.
+        const banner = doc.body.appendChild(doc.createElement("div"));
+        banner.innerHTML = '<span id="cn-notice-buttons"><button id="cn-refuse-cookie">Reject</button></span>';
+        banner.querySelector("#cn-refuse-cookie").addEventListener("click", () => {
+          doc.body.dataset.choice = "reject";
+          banner.remove();
+        });
+        content.setTimeout(() => {
+          banner.id = "cookie-notice";
+          banner.className = "cookie-notice-visible";
+        }, 1000);
+      });
+      state = await waitForSnapshotChoice(mention, "A known CMP that turns up later is still rejected");
+      ok(state.full, "The known CMP brought in Autoconsent");
+      is(state.loads, 2, "Nothing was injected twice");
     });
 
     const late = `${base}cookie_banner_none.html?probe=${probe}-late`;

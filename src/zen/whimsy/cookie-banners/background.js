@@ -12,7 +12,7 @@
 // Security → "Reject cookie banners" turns the whole add-on off.
 
 import { evalSnippets, filterCompactRules } from "./autoconsent/autoconsent.mjs";
-import { bootstrapPlan, groupSelectors } from "./bootstrap-rules.mjs";
+import { bootstrapPlan, planSignals } from "./bootstrap-rules.mjs";
 
 const CONFIG = {
   enabled: true,
@@ -20,6 +20,9 @@ const CONFIG = {
   enablePrehide: true,
   enableCosmeticRules: true,
   enableHeuristicDetection: false,
+  // bootstrap.js loads Autoconsent only for a page one of its rules may match.
+  // Its own search for unknown popups would need the page's text as a signal.
+  heuristicMode: "off",
   // Every key, not just errors: Autoconsent replaces the whole logs object,
   // and a missing detectionsteps makes its rule runner default to logging
   // each step, about a thousand console.log lines per page. Those fill
@@ -57,8 +60,8 @@ async function onMessage(msg, sender) {
     case "whimsyCookieBootstrap": {
       const plan = bootstrapPlan(await frameRules(), sender.url, frameId === 0);
       if (plan) {
-        plan.selectors = groupSelectors(plan.selectors);
-        plan.chains = groupSelectors(plan.chains);
+        ({ always: plan.selectors, named: plan.named, gated: plan.gated } = planSignals(plan.selectors));
+        ({ always: plan.chains, named: plan.namedChains, gated: plan.gatedChains } = planSignals(plan.chains));
       }
       return plan;
     }
@@ -72,10 +75,18 @@ async function onMessage(msg, sender) {
       const results = await browser.scripting.executeScript({
         target: { tabId, documentIds: [sender.documentId] },
         injectImmediately: true,
-        files: ["fallback.js", "autoconsent/content.js"],
+        files: {
+          all: ["fallback.js", "autoconsent/content.js"],
+          fallback: ["fallback.js"],
+          rest: ["autoconsent/content.js"],
+        }[msg.part],
       });
       if (!results.length || results.some(result => result.error)) {
         throw new Error("Cookie banner script injection failed");
+      }
+      // Turned off again by Autoconsent's report of a known CMP, if any.
+      if (msg.part === "fallback") {
+        await reply({ type: "whimsyCookieFallback", enabled: true });
       }
       return true;
     }
