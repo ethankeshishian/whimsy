@@ -61,6 +61,14 @@ export const GROUP_KEY = "whimsy-archive-group";
 export const ID_KEY = "whimsy-archive-id";
 
 const STORE_FILENAME = "whimsy-archive.json";
+// Closing or reopening one tab adds a line here instead of writing every
+// archived tab again: {of, entry} or {of, gone: id}. The whole store is
+// written, and this file deleted, whenever entries are forgotten, and once the
+// lines pass a quarter of the store. `of` names the whole store the line adds
+// to, so a line that outlives it (a crash before the delete) never brings a
+// forgotten tab back.
+const CHANGES_FILENAME = "whimsy-archive-changes.jsonl";
+const MIN_FOLD = 200;
 // Arc keeps the Archive until Clear Archive; this cap only stops a runaway
 // file. Each entry keeps the tab's last few history steps, like a closed tab.
 const MAX_ENTRIES = 5000;
@@ -106,13 +114,143 @@ export const WhimsyArchive = {
 
   get store() {
     if (!this._store) {
-      this._store = new lazy.JSONFile({
+      let failed = false;
+      const store = new lazy.JSONFile({
         path: PathUtils.join(PathUtils.profileDir, STORE_FILENAME),
         dataPostProcessor: data => (data && Array.isArray(data.entries) ? data : { version: 1, entries: [] }),
+        saveFailureHandler: ex => {
+          failed = true;
+          console.error("Whimsy: saving the archive", ex);
+        },
       });
-      this._store.ensureDataReady();
+      store.ensureDataReady();
+      this._lines = [];
+      this._writes = Promise.resolve();
+      this._changes = this.readChanges(store.data);
+      this._unsaved = false;
+      // Kept here too: at shutdown the store lets go of its data while lines
+      // may still be waiting for their turn.
+      this._of = store.data.of;
+      this._whole = store.data.entries.length;
+      const saveWhole = store._save.bind(store);
+      // In turn with the added lines, so none is written between the two
+      // steps and lost. What the whole store holds needs no line of its own.
+      store._save = () => this.inTurn(async () => {
+        const { data } = store;
+        failed = false;
+        const waiting = this._lines;
+        this._lines = [];
+        this._whole = data.entries.length;
+        data.of = Services.uuid.generateUUID().toString().slice(1, -1);
+        await saveWhole();
+        this._unsaved = failed;
+        if (failed) {
+          data.of = this._of;
+          // They aren't on disk after all, so they still need their lines,
+          // except a tab forgotten in the meantime: that one never gets there.
+          const kept = new Set(data.entries.map(e => e.id));
+          this._lines = [...waiting.filter(c => c.gone || kept.has(c.entry.id)), ...this._lines];
+          this.writeLines().catch(() => {});
+          return;
+        }
+        this._of = data.of;
+        await IOUtils.remove(this.changesPath, { ignoreAbsent: true });
+        this._changes = 0;
+      });
+      IOUtils.profileBeforeChange.addBlocker("Whimsy: archive changes", () => this.writeLines());
+      this._store = store;
     }
     return this._store;
+  },
+
+  get changesPath() {
+    return PathUtils.join(PathUtils.profileDir, CHANGES_FILENAME);
+  },
+
+  inTurn(task) {
+    const result = this._writes.then(task);
+    this._writes = result.catch(e => console.error("Whimsy: archive write", e));
+    return result;
+  },
+
+  // Applies the added lines to `data`; returns how many there were.
+  // Synchronous, like the store's own first read.
+  readChanges(data) {
+    let text = "";
+    try {
+      const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+      file.initWithPath(this.changesPath);
+      if (!file.exists()) {
+        return 0;
+      }
+      text = Cu.readUTF8File(file);
+    } catch (e) {
+      console.error("Whimsy: archive changes", e);
+      return 0;
+    }
+    const added = new Map();
+    const gone = new Set();
+    let count = 0;
+    for (const line of text.split("\n")) {
+      if (!line) {
+        continue;
+      }
+      count++;
+      try {
+        const change = JSON.parse(line);
+        if (change.of != data.of) {
+          continue;
+        }
+        if (change.gone) {
+          gone.add(change.gone);
+        } else if (change.entry?.id) {
+          added.set(change.entry.id, change.entry);
+        }
+      } catch (e) {
+        // Cut short when the Mac lost power: only that tab is missing.
+      }
+    }
+    if (count) {
+      // Newest first, as recordClose keeps them.
+      data.entries = [...[...added.values()].reverse(), ...data.entries.filter(e => !added.has(e.id))]
+        .filter(e => !gone.has(e.id))
+        .slice(0, MAX_ENTRIES);
+    }
+    return count;
+  },
+
+  // One closed or reopened tab. Tabs closed together share one write.
+  addChange(change) {
+    const { store } = this;
+    this._lines.push(change);
+    if (this._unsaved) {
+      store.saveSoon();
+    } else if (this._lines.length == 1) {
+      this.writeLines().catch(() => store.saveSoon());
+    }
+    Services.obs.notifyObservers(null, CHANGED_TOPIC);
+  },
+
+  writeLines() {
+    return this.inTurn(async () => {
+      if (!this._lines.length) {
+        return;
+      }
+      const changes = this._lines;
+      const lines = changes.map(change => JSON.stringify({ of: this._of, ...change }));
+      this._lines = [];
+      try {
+        // A line break on both sides: one cut short can't spoil the next.
+        await IOUtils.writeUTF8(this.changesPath, `\n${lines.join("\n")}\n`, { mode: "appendOrCreate" });
+      } catch (e) {
+        this._lines = [...changes, ...this._lines];
+        throw e;
+      }
+      this._changes += lines.length;
+      if (this._changes > Math.max(MIN_FOLD, this._whole / 4)) {
+        this._store.saveSoon();
+      }
+    });
   },
 
   get storedEntries() {
@@ -255,7 +393,7 @@ export const WhimsyArchive = {
     if (list.length > MAX_ENTRIES) {
       list.length = MAX_ENTRIES;
     }
-    this.changed();
+    this.addChange({ entry });
     return entry;
   },
 
@@ -266,7 +404,7 @@ export const WhimsyArchive = {
       return null;
     }
     const [entry] = list.splice(i, 1);
-    this.changed();
+    this.addChange({ gone: id });
     return entry;
   },
 
@@ -663,6 +801,7 @@ export const WhimsyArchive = {
         lazy.SessionStore.forgetClosedTabById(closed.closedId, closed.win);
       }
       this.removeStored(closedId);
+      this.store.saveSoon(); // Off the disk too, not just marked gone.
     } catch (e) {
       console.error("Whimsy: archive forget", e);
     }
@@ -708,7 +847,8 @@ export const WhimsyArchive = {
       this.store.data.entries = kept;
       Services.obs.notifyObservers(null, CHANGED_TOPIC);
     }
-    if (removed || this.store._saver?.isArmed) {
+    await this._writes; // A line on its way to disk counts too.
+    if (removed || this.store._saver?.isArmed || this._changes || this._lines.length) {
       this.store._saver?.disarm();
       await this.store._save();
     }
