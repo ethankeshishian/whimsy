@@ -59,6 +59,8 @@ const INSET = 8;
 // controls, and lingers this long after the pointer leaves the video.
 const IDLE_MS = 2500;
 const LEAVE_MS = 300;
+// Whether the video's summary is showing is asked this often at most.
+const SUMMARY_ASK_MS = 500;
 // Hidden pieces are parked once their fade (120ms) has finished.
 const PARK_MS = 250;
 // A player that puts the speed back to 1× this soon after Whimsy applied the
@@ -112,6 +114,14 @@ const MARKUP = `<template>
 
 // Gecko's slowest speed is 1/16× (shown as 0.06×); the rest round to hundredths.
 export const clampRate = rate => (rate <= MIN_RATE ? MIN_RATE : Math.round(Math.min(MAX_RATE, rate) * 100) / 100);
+
+// Writing the same text again still replaces it and repaints the control,
+// which the pointer's every move over a video would do.
+function setText(el, text) {
+  if (el.textContent != text) {
+    el.textContent = text;
+  }
+}
 
 // The legacy range, while the W23 range's switch is off.
 const clampLegacy = rate => Math.round(Math.min(4, Math.max(0.25, rate)) * 100) / 100;
@@ -894,10 +904,26 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     this.querySummary(video);
   }
 
+  // The chat can open, close, or change under the pointer, so this is asked
+  // for as long as the pointer moves over the video: at once when the control
+  // appears, then at most twice a second, and once more after the last move.
   async querySummary(video) {
     if (!this.summaryAllowed) {
       return;
     }
+    const wait = this._askedAbout?.deref() == video ? this._askedAt + SUMMARY_ASK_MS - ChromeUtils.now() : 0;
+    if (wait > 0) {
+      this.askTimer ??= setTimeout(() => {
+        this.askTimer = null;
+        if (this.showing && this.current) {
+          this._askedAbout = null;
+          this.querySummary(this.current);
+        }
+      }, wait);
+      return;
+    }
+    this._askedAbout = new WeakRef(video);
+    this._askedAt = ChromeUtils.now();
     try {
       const state = await this.sendQuery("WhimsyVideoSpeed:SummaryState", { videoId: this.idOf(video) });
       if (this.current == video && state) {
@@ -963,6 +989,9 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
   clearTimers() {
     clearTimeout(this.hideTimer);
     clearTimeout(this.idleTimer);
+    clearTimeout(this.askTimer);
+    this.askTimer = null;
+    this._askedAbout = null;
     this.stopHoldSeek();
   }
 
@@ -1141,7 +1170,7 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     seekstart.hidden = !seekEnds;
     seekend.hidden = !seekEnds;
     this.els.seekplate.hidden = !this.sheetReady || !seekOk;
-    value.textContent = this.format(rate);
+    setText(value, this.format(rate));
     value.setAttribute("aria-label", this.strings.value.replace("{rate}", this.format(rate)));
     for (const item of menu.children) {
       item.setAttribute("aria-checked", String(Number(item.dataset.rate) == rate));
@@ -1184,7 +1213,7 @@ export class WhimsyVideoSpeedChild extends JSWindowActorChild {
     const state = this.summarizing ? "busy" : this.summaryState;
     summ.dataset.state = state;
     summ.setAttribute("aria-pressed", String(state == "shown"));
-    summlabel.textContent = state == "busy" ? this.strings.summarizing : this.strings.summarize;
+    setText(summlabel, state == "busy" ? this.strings.summarizing : this.strings.summarize);
     const tip = { none: this.strings.summarizeTip, shown: this.strings.hideSummary, hidden: this.strings.showSummary, busy: this.strings.summarizing }[state];
     summ.title = tip;
     summ.setAttribute("aria-label", tip);
