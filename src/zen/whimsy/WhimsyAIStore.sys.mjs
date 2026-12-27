@@ -341,12 +341,40 @@ export const WhimsyAIStore = {
     await queue(() => writeFile(path, value));
   },
 
-  /** Writes a lane's binary file (a Uint8Array) into the store with the store's modes. */
-  async writeBytes(path, bytes) {
+  /**
+   * Writes a lane's binary file (a Uint8Array) into the store with the
+   * store's modes, then deletes the file it `replaces`, if any.
+   *
+   * @returns {Promise<boolean>} whether it was written.
+   */
+  async writeBytes(path, bytes, { replaces = null } = {}) {
+    if (![path, replaces ?? path].every(p => p.startsWith(dir() + "/"))) {
+      throw new Error("Outside the AI store");
+    }
+    let written = false;
+    await queue(async () => {
+      await writeBytes(path, bytes);
+      written = true;
+      if (replaces) {
+        await IOUtils.remove(replaces, { ignoreAbsent: true });
+      }
+    });
+    return written;
+  },
+
+  /** The same, added to the end of the file (made if it isn't there). */
+  async appendBytes(path, bytes) {
     if (!path.startsWith(dir() + "/")) {
       throw new Error("Outside the AI store");
     }
-    await queue(() => writeBytes(path, bytes));
+    let written = false;
+    await queue(async () => {
+      await ensureDir(PathUtils.parent(path));
+      await IOUtils.write(path, bytes, { mode: "appendOrCreate" });
+      await IOUtils.setPermissions(path, FILE_MODE);
+      written = true;
+    });
+    return written;
   },
 
   /**

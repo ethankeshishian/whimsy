@@ -18,6 +18,12 @@
 // entries' fields as JSON, then every vector as float64, so a save no longer
 // stringifies 20,000 vectors. The JSON file older builds wrote is read once
 // and rewritten in the new format.
+//
+// A save of new pages adds just those to index.add, not the whole index
+// again (51 MB when full). index.bin is written whole, and index.add
+// deleted, when the additions reach a quarter of it, and at every clear or
+// forget, so nothing dropped stays on disk. Each index.bin has an id, and
+// only additions with the same id count.
 
 import { UrlbarProvider } from "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs";
 import { UrlbarShared } from "chrome://browser/content/urlbar/UrlbarShared.mjs";
@@ -108,6 +114,9 @@ const TITLE_HEAVY = 0.75;
 
 const FOLDER_KIND = "index";
 const FILE_NAME = "index.bin";
+const ADDED_NAME = "index.add";
+// index.add is folded into index.bin past this many pages, or a quarter of it.
+const MIN_FOLD = 256;
 const FEATURE = "ai-related";
 const MAX_ENTRIES = 20000;
 const TEXT_CHARS = 2000;
@@ -134,7 +143,11 @@ const HEADER_BYTES = 16;
 
 let embedder = null;
 let embedderChecked = false;
-let state = null; // { entries: [{url, title, vector, date}] }
+// { entries: [{url, title, vector, date}],
+//   unsaved: [entries added since the last write],
+//   disk: { id, whole, added } (the two files' id and how many entries each
+//         has), or null when the next write has to be a whole one }
+let state = null;
 let loading = null;
 let testEmbedder = null;
 let testKnows = null;
@@ -374,13 +387,17 @@ function cosine(a, b) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-async function path() {
+async function paths() {
   const dir = await lazy.WhimsyAIStore.folder(FOLDER_KIND);
-  return PathUtils.join(dir, FILE_NAME);
+  return { file: PathUtils.join(dir, FILE_NAME), added: PathUtils.join(dir, ADDED_NAME) };
 }
 
-// The file's bytes for `entries`.
-function encode(entries) {
+function newState(entries, disk = null) {
+  return { entries, disk, unsaved: [] };
+}
+
+// The bytes for `entries`: all of index.bin, or one addition to index.add.
+function encode(entries, id) {
   const fields = [];
   const lengths = [];
   let floats = 0;
@@ -390,7 +407,7 @@ function encode(entries) {
     lengths.push(n);
     floats += n;
   }
-  const json = new TextEncoder().encode(JSON.stringify({ entries: fields, lengths }));
+  const json = new TextEncoder().encode(JSON.stringify({ id, entries: fields, lengths }));
   const jsonBytes = Math.ceil(json.length / 8) * 8;
   const bytes = new Uint8Array(HEADER_BYTES + jsonBytes + floats * 8);
   bytes.set(MAGIC, 0);
@@ -411,8 +428,9 @@ function encode(entries) {
   return bytes;
 }
 
-// The entries in a file's bytes: this format, or the JSON one before W32
-// ({ entries: [{ url, title, vector, date, chars }] }). Null when neither.
+// { id, entries } from a file's bytes: this format (no id before index.add),
+// or the JSON one before W32 ({ entries: [{ url, title, vector, date, chars }] }).
+// Null when neither.
 function decode(bytes) {
   if (bytes.length >= HEADER_BYTES && MAGIC.every((b, i) => bytes[i] == b)) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -421,21 +439,85 @@ function decode(bytes) {
     if (view.getUint32(4, true) != FORMAT || bytes.length != HEADER_BYTES + jsonBytes + floats * 8) {
       return null;
     }
-    const { entries, lengths } = JSON.parse(new TextDecoder().decode(bytes.subarray(HEADER_BYTES, HEADER_BYTES + jsonBytes)));
+    const { id, entries, lengths } = JSON.parse(new TextDecoder().decode(bytes.subarray(HEADER_BYTES, HEADER_BYTES + jsonBytes)));
     const start = HEADER_BYTES + jsonBytes;
     const all = (bytes.byteOffset + start) % 8 == 0
       ? new Float64Array(bytes.buffer, bytes.byteOffset + start, floats)
       : new Float64Array(bytes.slice(start).buffer);
     let at = 0;
-    return entries.map((fields, i) => {
-      const n = lengths[i] ?? 0;
-      const vector = Array.from(all.subarray(at, at + n));
-      at += n;
-      return { ...fields, vector };
-    });
+    return {
+      id,
+      entries: entries.map((fields, i) => {
+        const n = lengths[i] ?? 0;
+        const vector = Array.from(all.subarray(at, at + n));
+        at += n;
+        return { ...fields, vector };
+      }),
+    };
   }
   const saved = JSON.parse(new TextDecoder().decode(bytes));
-  return Array.isArray(saved?.entries) ? saved.entries : null;
+  return Array.isArray(saved?.entries) ? { entries: saved.entries } : null;
+}
+
+// The additions in index.add's bytes, one after another. `whole` is false
+// when the end is cut short (the Mac lost power during a write).
+function decodeAdded(bytes) {
+  const parts = [];
+  let at = 0;
+  try {
+    while (at < bytes.length) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset + at, HEADER_BYTES);
+      const size = HEADER_BYTES + view.getUint32(8, true) + view.getUint32(12, true) * 8;
+      const part = at + size <= bytes.length ? decode(bytes.subarray(at, at + size)) : null;
+      if (!part) {
+        break;
+      }
+      parts.push(part);
+      at += size;
+    }
+  } catch {
+    // Cut inside a header, or not ours: keep what came before.
+  }
+  return { parts, whole: at == bytes.length };
+}
+
+// What's on disk, both files together: the state to start from, and whether
+// it has to be written whole at once.
+async function read() {
+  const { file, added } = await paths();
+  let saved = null;
+  let rewrite = false;
+  try {
+    const bytes = await IOUtils.read(file);
+    saved = decode(bytes);
+    rewrite = bytes[0] != MAGIC[0];
+  } catch {
+    // No index yet, or one that can't be read: start empty.
+  }
+  const id = saved?.id;
+  let entries = saved?.entries ?? [];
+  const disk = id ? { id, whole: entries.length, added: 0 } : null;
+  let bytes = null;
+  try {
+    bytes = await IOUtils.read(added);
+  } catch {
+    // Nothing added since index.bin was written.
+  }
+  if (bytes) {
+    const { parts, whole } = decodeAdded(bytes);
+    const ours = parts.filter(part => id && part.id == id);
+    // Left from another index.bin, or cut short: write one clean file.
+    rewrite ||= !whole || ours.length != parts.length;
+    // As when they were added: a page seen again moves to the end.
+    const newer = new Map();
+    for (const entry of ours.flatMap(part => part.entries)) {
+      newer.delete(entry.url);
+      newer.set(entry.url, entry);
+      disk.added++;
+    }
+    entries = [...entries.filter(e => !newer.has(e.url)), ...newer.values()].slice(-MAX_ENTRIES);
+  }
+  return { state: newState(entries, disk), rewrite };
 }
 
 async function load() {
@@ -443,18 +525,12 @@ async function load() {
     return state;
   }
   loading ??= (async () => {
-    let entries = [];
-    let migrate = false;
-    try {
-      const bytes = await IOUtils.read(await path());
-      entries = decode(bytes) ?? [];
-      migrate = bytes[0] != MAGIC[0];
-    } catch {
-      // No index yet, or one that can't be read: start empty.
-    }
-    state = { entries: entries.filter(e => !isAuthPage(e.url, e.title)) };
+    const { state: saved, rewrite } = await read();
+    const count = saved.entries.length;
+    saved.entries = saved.entries.filter(e => !isAuthPage(e.url, e.title));
+    state = saved;
     loading = null;
-    if (migrate || state.entries.length != entries.length) {
+    if (rewrite || state.entries.length != count) {
       await save().catch(() => {});
     }
     return state;
@@ -475,13 +551,51 @@ async function current(vector) {
   return s;
 }
 
-// Writes the index now (a clear, a forget, a migration, shutdown).
+// Writes the whole index now (a clear, a forget, a migration, a fold).
 async function save() {
   cancelSave();
   if (!state) {
     return;
   }
-  await lazy.WhimsyAIStore.writeBytes(await path(), encode(state.entries));
+  const { file, added } = await paths();
+  const s = state;
+  if (!s) {
+    return;
+  }
+  // Until this is on disk, any other write is a whole one too.
+  const disk = { id: Services.uuid.generateUUID().toString(), whole: s.entries.length, added: 0 };
+  s.disk = null;
+  s.unsaved = [];
+  s.writing = disk;
+  if (await lazy.WhimsyAIStore.writeBytes(file, encode(s.entries, disk.id), { replaces: added }) && s.writing == disk) {
+    s.disk = disk;
+  }
+}
+
+// Writes only what was added since the last write, when it can.
+async function saveAdded() {
+  cancelSave();
+  if (!state) {
+    return;
+  }
+  const { added } = await paths();
+  const s = state;
+  if (!s) {
+    return;
+  }
+  const { disk, unsaved } = s;
+  if (!disk || disk.added + unsaved.length > Math.max(MIN_FOLD, disk.whole / 4)) {
+    await save();
+    return;
+  }
+  if (!unsaved.length) {
+    return;
+  }
+  s.unsaved = [];
+  disk.added += unsaved.length;
+  if (!(await lazy.WhimsyAIStore.appendBytes(added, encode(unsaved, disk.id))) && s.disk == disk) {
+    s.disk = null;
+  }
 }
 
 function cancelSave() {
@@ -497,7 +611,7 @@ function scheduleSave() {
   dirty = true;
   saveTimer ??= lazy.setTimeout(() => {
     saveTimer = null;
-    save().catch(e => console.error("Whimsy: saving the Related index", e));
+    saveAdded().catch(e => console.error("Whimsy: saving the Related index", e));
   }, saveDelayMs);
 }
 
@@ -532,7 +646,7 @@ export const WhimsyAIIndex = {
     lazy.WhimsyAIStore.registerClearer("index", async ({ since = null } = {}) => {
       this._clears++;
       dropPending();
-      const s = since == null ? (state = { entries: [] }) : await load();
+      const s = since == null ? (state = newState([])) : await load();
       s.entries = since == null ? [] : s.entries.filter(e => (e.date ?? 0) < since);
       await save().catch(() => {});
     });
@@ -549,7 +663,7 @@ export const WhimsyAIIndex = {
   /** Writes any add not yet on disk; resolves once it is. */
   async flush() {
     if (dirty) {
-      await save();
+      await saveAdded();
     }
     await lazy.WhimsyAIStore.flush();
   },
@@ -578,7 +692,9 @@ export const WhimsyAIIndex = {
     this.init();
     const s = await load();
     s.entries = s.entries.filter(e => e.url != url);
-    s.entries.push({ url, title, vector, date, chars: String(text ?? "").trim().length });
+    const entry = { url, title, vector, date, chars: String(text ?? "").trim().length };
+    s.entries.push(entry);
+    s.unsaved.push(entry);
     if (s.entries.length > MAX_ENTRIES) {
       s.entries.splice(0, s.entries.length - MAX_ENTRIES);
     }
@@ -788,8 +904,11 @@ export const WhimsyAIIndex = {
 
   // Tests: what's on disk now (entries as stored, vectors included).
   async _readFileForTesting() {
-    return decode(await IOUtils.read(await path()));
+    return (await read()).state.entries;
   },
+
+  // Tests: writes the whole index now.
+  _saveForTesting: () => save(),
 
   /** Tests: idle callbacks (fn() -> Promise<IdleDeadline-like>), the save delay; null puts back the real ones. */
   _setIdleSchedulerForTesting(fn) {
