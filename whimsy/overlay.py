@@ -3638,7 +3638,7 @@ if test -n "$WHIMSY_PGO_GENERATE" || { test -z "$WHIMSY_NO_OPT" -a -f "$HOME/.wh
   if test "$(uname -s)" = Darwin; then
     # lto-pgo.configure has no MOZ_LTO_JOBS knob. Use ld64.lld's real flags.
     ac_add_options --enable-linker=lld
-    export LDFLAGS="$LDFLAGS -Wl,--threads=4 -Wl,--thinlto-jobs=4 -Wl,--thinlto-cache-dir=$HOME/.whimsy-pgo/thinlto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=3g"
+    export LDFLAGS="$LDFLAGS -Wl,--threads=4 -Wl,--thinlto-jobs=4 -Wl,-cache_path_lto,$HOME/.whimsy-pgo/thinlto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=3g"
     if test "$SURFER_COMPAT" != x86_64; then
       export CFLAGS="$CFLAGS -mcpu=apple-m1"
       export CXXFLAGS="$CXXFLAGS -mcpu=apple-m1"

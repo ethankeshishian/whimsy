@@ -86,7 +86,7 @@ from mozbuild.base import MozbuildObject
 assert Path(MozbuildObject.from_environment().topobjdir).resolve() == Path(os.environ["MOZ_OBJDIR"]).resolve(), "pgo: custom mozconfig selects another objdir"
 '
 python3 "$WHIMSY_MAIN/whimsy/tools/buildstate.py" invalidate --by pgo.sh
-echo 'pgo: instrumenting the shared objdir (two build/Cargo jobs, no LTO)'
+echo 'pgo: instrumenting the shared objdir (no LTO)'
 WHIMSY_PGO_GENERATE=1 ./mach configure
 WHIMSY_PGO_GENERATE=1 ./mach build -j6
 # stage-package produces packed omni.ja files (needed for the jarlog), but
