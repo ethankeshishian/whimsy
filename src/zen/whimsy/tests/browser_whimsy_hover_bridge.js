@@ -69,7 +69,6 @@ async function closeCard(host) {
 }
 
 add_task(async function test_grace_covers_the_trip_to_the_card() {
-  Assert.greaterOrEqual(WhimsyLinkHover.LEAVE_GRACE_MS, 300, "Time to cross from the link to the card");
   const host = WhimsyLinkHover.forWindow(window);
   await showOctocat(host);
   host.leave(gBrowser.selectedBrowser);

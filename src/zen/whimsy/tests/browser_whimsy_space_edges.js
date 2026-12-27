@@ -44,6 +44,10 @@ function command(id) {
 add_setup(async function () {
   await TestUtils.waitForCondition(() => WhimsySpaceSwitchQueue.debugState(window), "Space switching set up");
   await SpecialPowers.pushPrefEnv({ set: [["zen.workspaces.wrap-around-navigation", true]] });
+  // With the mouse over the sidebar, a step past the first space opens the
+  // Library instead of stopping. Another file may have left it there.
+  EventUtils.synthesizeMouseAtCenter(gBrowser.tabpanels, { type: "mousemove" });
+  await TestUtils.waitForCondition(() => !gNavToolbox.matches(":hover"), "The mouse is off the sidebar");
   originalSpace = gZenWorkspaces.getActiveWorkspace();
   for (const name of ["Edge A", "Edge B", "Edge C"]) {
     created.push(await gZenWorkspaces.createAndSaveWorkspace(name, undefined, true));

@@ -1,13 +1,13 @@
 #!/bin/sh
 # After a build: run the Whimsy tests and Zen's tab/UI suites, and save
 # screenshots of the real window to $WHIMSY_SHOTS (default .surfer/shots).
-#   sh whimsy/verify.sh          everything (3 memory-limited parallel chunks)
+#   sh whimsy/verify.sh          everything (2 memory-limited parallel browsers)
 #   sh whimsy/verify.sh --list   print the full file inventory without running
-# WHIMSY_VERIFY_CHUNKS lowers concurrency (1-3); all ship gates share this path.
+# WHIMSY_VERIFY_CHUNKS sets concurrency (1-3); all ship gates share this path.
+# Two beat three on an 8-core M1: 47 minutes against 53, with fewer retries.
 #   sh whimsy/verify.sh quick    Whimsy tests + screenshots only
-#   sh whimsy/verify.sh gate     the updater's gate; also retries Zen's failing
-#                                test files once
-# A failing Whimsy test file gets one retry in every mode. A file that passes
+#   sh whimsy/verify.sh gate     the updater's gate (runs the same tests as all)
+# A failing test file, Whimsy's or Zen's, gets one retry in every mode. A file that passes
 # on retry is listed in .surfer/verify/flaky.txt for the next wave to fix.
 # $WHIMSY_ROOT names the checkout to verify when this file runs from a
 # worktree (whimsy/tools/verify-dev.sh).
@@ -18,7 +18,7 @@ cd "${WHIMSY_ROOT:-$(dirname "$0")/..}" || exit 2
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH" _ZO_DOCTOR=0
 export WHIMSY_SHOTS="${WHIMSY_SHOTS:-$PWD/.surfer/shots}"
 MODE="${1:-all}"
-CHUNKS="${WHIMSY_VERIFY_CHUNKS:-3}"
+CHUNKS="${WHIMSY_VERIFY_CHUNKS:-2}"
 case "$MODE" in all|quick|gate|--list) ;; *) echo "unknown verify mode: $MODE" >&2; exit 2;; esac
 case "$CHUNKS" in *[!0-9]*|'') echo "invalid chunk count: $CHUNKS" >&2; exit 2;; esac
 if [ "$MODE" = --list ]; then
@@ -213,13 +213,8 @@ $f" ;;
 fi
 
 if [ "$MODE" = "all" ] || [ "$MODE" = "gate" ]; then
-  if [ "$MODE" = "gate" ]; then
-    run_with_retry zen-tabs zen/tests/tabs || status=1
-    run_with_retry zen-ui zen/tests/ui || status=1
-  else
-    run zen-tabs zen/tests/tabs || status=1
-    run zen-ui zen/tests/ui || status=1
-  fi
+  run_with_retry zen-tabs zen/tests/tabs || status=1
+  run_with_retry zen-ui zen/tests/ui || status=1
 fi
 
 # Remove only our run manifests, after every browser has exited. Stale

@@ -99,9 +99,21 @@ def seen(logs):
     return result
 
 
-def memory_chunks(requested, available, pressure):
+def groups(count, chunks, size):
+    """How many browsers to split a suite over: a test browser's heap grows
+    with every file it runs, and so does the cleanup after each file (0.3 s
+    at first, 6 s after 120 files). size is the average; the split balances
+    time, so a group of quick files holds more."""
+    return max(chunks, -(-count // size))
+
+
+def memory_chunks(requested, available, pressure, running=0):
     # Reserve roughly 2 GiB per browser. Queue's critical-pressure guard still
     # owns stopping an already-running ticket; this only limits new browsers.
+    if running and pressure < 2:
+        # The running browsers' memory is already out of available.
+        room = available is not None and available >= 2 * 2**30
+        return max(1, min(requested, running + room))
     cap = 1 if pressure >= 4 or available is None or available < 2 * 2**30 else (
         2 if pressure >= 2 or available < 4 * 2**30 else 3)
     return max(1, min(requested, cap))
@@ -122,6 +134,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', default='engine')
     parser.add_argument('--chunks', type=int, default=3)
+    parser.add_argument('--group-size', type=int, default=36)
+    parser.add_argument('--running', type=int, default=0)
+    parser.add_argument('--files', help='split these instead of the whole suite')
     parser.add_argument('--logs', nargs='*', default=[])
     parser.add_argument('command', choices=['list', 'split', 'pending', 'memory'])
     parser.add_argument('suite', nargs='?', default='zen/whimsy/tests')
@@ -132,11 +147,13 @@ def main():
                 ['sysctl', '-n', 'kern.memorystatus_vm_pressure_level'], text=True))
         except (OSError, ValueError, subprocess.SubprocessError):
             pressure = 1
-        print(memory_chunks(args.chunks, available_memory(), pressure))
+        print(memory_chunks(args.chunks, available_memory(), pressure, args.running))
         return
     tests = files(args.engine, args.suite)
     if args.command == 'split':
-        for chunk in split(tests, args.chunks, timings(args.logs)):
+        tests = args.files.split() if args.files else tests
+        count = groups(len(tests), args.chunks, args.group_size)
+        for chunk in split(tests, count, timings(args.logs)):
             print(' '.join(chunk))
     elif args.command == 'pending':
         visited = seen(args.logs)

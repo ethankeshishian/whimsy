@@ -33,6 +33,9 @@ add_task(async function test_sign_in_popup_from_a_normal_window() {
     await SpecialPowers.spawn(browser, [], () =>
       ContentTaskUtils.waitForCondition(() => content.document.readyState == "complete", "Page complete"));
     const minis = WhimsyQuickWindow.windows().length;
+    // Another file may have archived the same page.
+    const archived = () => WhimsyArchive.storedEntries.filter(entry => entry.url == POPUP).length;
+    const archivedBefore = archived();
     const opened = BrowserTestUtils.waitForNewWindow({ url: POPUP });
     await BrowserTestUtils.synthesizeMouseAtCenter("#continue", {}, browser);
     const popup = await opened;
@@ -95,7 +98,7 @@ add_task(async function test_sign_in_popup_from_a_normal_window() {
       return content.document.body.dataset.token;
     });
     is(token, "signed-in", "The opener received the result through postMessage");
-    ok(!WhimsyArchive.storedEntries.some(entry => entry.url == POPUP), "Nothing archived when it closed");
+    is(archived(), archivedBefore, "Nothing archived when it closed");
   });
 });
 

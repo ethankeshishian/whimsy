@@ -790,11 +790,6 @@ spike_task(async function test_gate8_runtime_style_default() {
   const state = WhimsyEngineTabs.stateOf(tab);
   const style = JSON.parse(spike().runtimeStyleInfo(state.id));
   measure(8, "default request", style);
-  gate(
-    8,
-    "PASS",
-    `with parent_view, a "default" runtime style request resolves to ${style.actual} (the spike always asks for alloy explicitly)`
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1290,11 +1285,6 @@ spike_task(async function test_gate6_keychain() {
     probe.searchListUnchanged ? "PASS" : "FAIL",
     `the probe used a throwaway keychain (search list unchanged: ${probe.searchListUnchanged}); the spike ran with --use-mock-keychain: ${mock}`
   );
-  gate(
-    6,
-    "UNKNOWN",
-    `sharing Gecko's item: Chromium's lookup (service "Whimsy Chromium Safe Storage") of Gecko's account-only item -> ${probe.chromiumLookupOfGeckoItem}; a shared service+account item -> Chromium ${probe.sharedChromiumLookup}, Gecko-style account-only ${probe.sharedGeckoAccountOnly}. Prompt count on a self-signed update needs a signed build with the real keychain (lane 3, owner's go); the ACL owner would be ${probe.processPath}`
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1488,10 +1478,5 @@ spike_task(async function test_gate4_and_11_before_quit() {
     pending: s.pending,
     tmp: PathUtils.tempDir,
   });
-  gate(
-    4,
-    "UNKNOWN",
-    `CefShutdown runs at quit (RunOnShutdown, AppShutdownConfirmed) after this file: read the "WHIMSY-CEF: CefShutdown took" stderr line and $TMPDIR/whimsy-cef-shutdown.json. Now: ${helpers.count} helpers alive (${s.helpersSeen?.seen} seen), ${s.openBrowsers} browsers open, ${s.pending} requests pending`
-  );
   dump(`GATE SUMMARY ${JSON.stringify(gResults)}\n`);
 });

@@ -338,7 +338,7 @@ async function openChromiumTab(path = "/one", title = "Parity One") {
 }
 
 function nativeMouse(type, screenX, screenY, button = 0) {
-  return new Promise(resolve =>
+  const sent = new Promise(resolve =>
     EventUtils.synthesizeNativeMouseEvent(
       {
         type,
@@ -351,6 +351,7 @@ function nativeMouse(type, screenX, screenY, button = 0) {
       resolve
     )
   );
+  return shortcutStep(sent, `Sending a native ${type}`);
 }
 
 // Log names/ids explicitly: JSON.stringify(activeElement) only shows expandos.
@@ -402,16 +403,30 @@ async function nativeClick(tab, selector) {
   await nativeMouse("mouseup", x, y);
 }
 
+// A right-click that opens no menu fails its own task, and says whether
+// Chromium saw the click, instead of holding the file until its time limit.
+async function rightClickForMenu(popup, { x, y }) {
+  const asked = () => stats().handlerCalls.OnBeforeContextMenu ?? 0;
+  const before = asked();
+  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  await nativeMouse("mousemove", x, y);
+  await nativeMouse("mousedown", x, y, 2);
+  await nativeMouse("mouseup", x, y, 2);
+  try {
+    await shortcutStep(shown, "Opening the context menu");
+  } catch (e) {
+    throw new Error(
+      `${e.message} [Chromium asked for ${asked() - before} menu(s); popup ${popup.state}; ` +
+        `window active ${Services.focus.activeWindow == window}; clicked ${x},${y}]`
+    );
+  }
+}
+
 // Right-clicks an element of the page for real and waits for Gecko's
 // context menu.
 async function openContextMenuOn(tab, selector) {
   const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  const { x, y } = await chromiumElementScreenCenter(tab, selector);
-  await nativeMouse("mousemove", x, y);
-  await nativeMouse("mousedown", x, y, 2);
-  await nativeMouse("mouseup", x, y, 2);
-  await shown;
+  await rightClickForMenu(popup, await chromiumElementScreenCenter(tab, selector));
   return popup;
 }
 
@@ -464,7 +479,7 @@ async function activate(popup, id) {
     }
     throw e;
   }
-  await hidden;
+  await shortcutStep(hidden, `Closing the context menu after ${id}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,12 +1240,7 @@ async function screenCenterOf(tab, expr) {
 
 async function rightClickAt(expr, tab) {
   const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  const { x, y } = await screenCenterOf(tab, expr);
-  await nativeMouse("mousemove", x, y);
-  await nativeMouse("mousedown", x, y, 2);
-  await nativeMouse("mouseup", x, y, 2);
-  await shown;
+  await rightClickForMenu(popup, await screenCenterOf(tab, expr));
   return popup;
 }
 
@@ -1344,10 +1354,10 @@ add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
     return;
   }
   const tab = await openChromiumTab("/gate", "Parity Gate");
-  await TestUtils.waitForCondition(
+  await shortcutCondition(
     async () =>
       (await evalIn(tab, "document.getElementById('gimg').naturalWidth")) == "4",
-    "The cookie-gated image loaded in Chromium"
+    "Loading the cookie-gated image in Chromium"
   );
 
   let popup = await rightClickAt(`document.getElementById("gimg")`, tab);

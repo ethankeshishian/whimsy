@@ -76,6 +76,11 @@ add_task(async function test_plain_enter_on_a_search_triggers_instant() {
   const input = gURLBar.inputField;
   const press = init =>
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+  // Only the hint is under test: the real search would open a tab after this
+  // file has ended, and the next file would find it.
+  const { WhimsySearchDeck } = ChromeUtils.importESModule("resource:///modules/whimsy/WhimsySearchDeck.sys.mjs");
+  const originalInstant = WhimsySearchDeck.instant;
+  WhimsySearchDeck.instant = async () => {};
   // An address isn't a search: Instant result has nothing to skip.
   const original = WhimsySearchDeckInstant(null);
   press({});
@@ -87,6 +92,7 @@ add_task(async function test_plain_enter_on_a_search_triggers_instant() {
   press({});
   is(shown, 1, "Plain Enter on a search is the moment");
   WhimsySearchDeckInstant(original);
+  WhimsySearchDeck.instant = originalInstant;
   cleanup();
   cleanupUsed();
   gURLBar.handleRevert();

@@ -747,7 +747,6 @@ add_task(async function test_hides_until_hover_unless_on() {
       setStates(service, proxy);
       await TestUtils.waitForCondition(() => control().getAttribute("state") == state, `VPN ${state}`);
       await TestUtils.waitForCondition(() => shown(control()) == visible, `VPN ${state}, not hovering: ${visible ? "shown" : "hidden"}`);
-      ok(true, `VPN ${state}, not hovering: ${visible ? "shown" : "hidden"}`);
     }
     setStates(IPProtectionStates.READY, IPPProxyStates.NOT_READY);
     toolbox.setAttribute("zen-has-implicit-hover", "true");

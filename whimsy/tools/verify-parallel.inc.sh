@@ -7,6 +7,7 @@ start_chunk() {
   chunk_name=$1; shift
   (mochitest ".surfer/verify/$chunk_name.log" "$@" < /dev/null
    echo $? > ".surfer/verify/$chunk_name.exit") &
+  chunk_pids="$chunk_pids $!"
   waited=0
   while [ ! -f ".surfer/verify/$chunk_name.exit" ] &&
     ! grep -q 'Marionette is listening' ".surfer/verify/$chunk_name.log" 2>/dev/null; do
@@ -20,31 +21,47 @@ start_chunk() {
   done
 }
 
+running_chunks() {
+  alive=0
+  for pid in $chunk_pids; do kill -0 "$pid" 2>/dev/null && alive=$((alive + 1)); done
+  echo "$alive"
+}
+
+# Run each group of files in its own browser, up to $CHUNKS at a time, and
+# start the next as soon as one finishes. Memory may tighten along the way, so
+# every start asks for the current limit.
+run_groups() { # run_groups <name prefix> <file with one group per line>
+  i=1; chunk_pids=""
+  while IFS= read -r paths; do
+    while alive=$(running_chunks); [ "$alive" -gt 0 ]; do
+      cap=1
+      [ "$alive" -ge "$CHUNKS" ] ||
+        cap=$(python3 "$PLAN_PY" --chunks "$CHUNKS" --running "$alive" memory) || cap=1
+      [ "$alive" -ge "$cap" ] || break
+      sleep 1
+    done
+    start_chunk "$1$i" $paths
+    chunk_jobs="$chunk_jobs $1$i"
+    i=$((i + 1))
+  done < "$2"
+  wait
+}
+
 run_parallel() {
   CHUNKS=$(python3 "$PLAN_PY" --chunks "$CHUNKS" memory) || return 1
   echo "whimsy: using $CHUNKS headless chunk(s) (memory guard, maximum 3)"
   # Save old timing data before verify.sh clears this run's logs.
   python3 "$PLAN_PY" --chunks "$CHUNKS" split --logs .surfer/verify/parallel-last/*.log > .surfer/verify/chunks.txt || return 1
-  chunk_jobs=""; i=1
-  while IFS= read -r paths; do
-    # Pressure may rise while the earlier browsers start. Drain them before
-    # starting another if memory no longer supports the planned concurrency.
-    cap=$(python3 "$PLAN_PY" --chunks "$CHUNKS" memory) || cap=1
-    [ "$cap" -ge "$CHUNKS" ] || wait
-    start_chunk "whimsy-c$i" $paths
-    chunk_jobs="$chunk_jobs whimsy-c$i"
-    i=$((i + 1))
-  done < .surfer/verify/chunks.txt
-  wait
+  chunk_jobs=""
+  run_groups whimsy-c .surfer/verify/chunks.txt
 
   # A timeout kills its browser. These are first attempts, not retries, so
   # running the tail cannot turn an earlier failure into a flaky pass.
   rest=$(python3 "$PLAN_PY" pending --logs .surfer/verify/whimsy-c*.log .surfer/verify/whimsy-c*.raw) || return 1
   n=1
   while [ -n "$rest" ]; do
-    start_chunk "whimsy-rest$n" $rest
-    chunk_jobs="$chunk_jobs whimsy-rest$n"
-    wait
+    python3 "$PLAN_PY" --chunks "$CHUNKS" split --files "$rest" --logs .surfer/verify/parallel-last/*.log > .surfer/verify/rest.txt || return 1
+    run_groups "whimsy-rest$n-" .surfer/verify/rest.txt
     left=$(python3 "$PLAN_PY" pending --logs .surfer/verify/whimsy-c*.log .surfer/verify/whimsy-c*.raw .surfer/verify/whimsy-rest*.log .surfer/verify/whimsy-rest*.raw) || return 1
     [ "$left" = "$rest" ] && break
     rest=$left; n=$((n + 1))

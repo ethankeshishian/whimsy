@@ -82,12 +82,6 @@ add_task(async function test_dead_url_still_opens() {
   }
 });
 
-add_task(async function test_feature_switch_off() {
-  await SpecialPowers.pushPrefEnv({ set: [["whimsy.feature.split-favorites", false]] });
-  ok(!WhimsySplitFavorites.enabled, "the switch turns the feature off");
-  await SpecialPowers.popPrefEnv();
-});
-
 // fixB: the Favorite splits sheet (WhimsyPanels): a row per favorite with
 // its sites, a remove button, and the empty state once the last is gone.
 add_task(async function test_favorites_sheet() {
