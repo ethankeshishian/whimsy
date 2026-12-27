@@ -338,7 +338,7 @@ async function openChromiumTab(path = "/one", title = "Parity One") {
 }
 
 function nativeMouse(type, screenX, screenY, button = 0) {
-  return new Promise(resolve =>
+  const sent = new Promise(resolve =>
     EventUtils.synthesizeNativeMouseEvent(
       {
         type,
@@ -351,6 +351,7 @@ function nativeMouse(type, screenX, screenY, button = 0) {
       resolve
     )
   );
+  return shortcutStep(sent, `Sending a native ${type}`);
 }
 
 // Log names/ids explicitly: JSON.stringify(activeElement) only shows expandos.
@@ -1353,10 +1354,10 @@ add_parity_task(async function test_save_and_copy_use_the_engines_cookies() {
     return;
   }
   const tab = await openChromiumTab("/gate", "Parity Gate");
-  await TestUtils.waitForCondition(
+  await shortcutCondition(
     async () =>
       (await evalIn(tab, "document.getElementById('gimg').naturalWidth")) == "4",
-    "The cookie-gated image loaded in Chromium"
+    "Loading the cookie-gated image in Chromium"
   );
 
   let popup = await rightClickAt(`document.getElementById("gimg")`, tab);
