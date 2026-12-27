@@ -110,7 +110,7 @@ class Planning(unittest.TestCase):
         self.assertLess(VERIFY.index('run_parallel ||'), VERIFY.index('wait_for_foreground whimsy-native &&'))
         self.assertLess(VERIFY.index('run whimsy-native $('), VERIFY.index('run_with_retry zen-tabs'))
         self.assertIn('run_with_retry zen-tabs', VERIFY)
-        self.assertIn('run zen-tabs zen/tests/tabs', VERIFY)
+        self.assertNotIn(' run zen-tabs', VERIFY)
         self.assertIn('record-verify "$MODE" "$status"', VERIFY)
 
 

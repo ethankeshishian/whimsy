@@ -97,14 +97,14 @@ npm run verify:dev -- --mode quick
 Builds what changed since the last recorded build, runs `whimsy/verify.sh`,
 and writes or removes `.surfer/verify/red-dev`. Every full ship gate uses the
 same runner: contiguous, timing-balanced groups of about 36 Whimsy files, up to
-three at a time and each in a fresh browser (one that runs hundreds of files
+two at a time and each in a fresh browser (one that runs hundreds of files
 grows to 3 GB and spends up to 14 s cleaning up after each), followed by
-isolated retries, the headed native suite, and Zen's suites. `gate` also
-retries Zen failures, as before. Old logs are cleared first, so `failed.txt`
+isolated retries, the headed native suite, and Zen's suites (a failing Zen
+file gets one retry too). Old logs are cleared first, so `failed.txt`
 and `flaky.txt` describe this run; startup failures and crashes stay red even
 when there are no identifiable failing files.
 
-`WHIMSY_VERIFY_CHUNKS=1` or `2` lowers concurrency. The runner also reduces it
+`WHIMSY_VERIFY_CHUNKS` (1 to 3) changes the concurrency. The runner also reduces it
 when available memory (free, inactive, and speculative pages) is below 4 GiB,
 or macOS reports elevated pressure; below 2 GiB, critical pressure, or an
 unavailable memory reading permits one browser. The queue's ongoing memory
