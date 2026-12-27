@@ -402,16 +402,30 @@ async function nativeClick(tab, selector) {
   await nativeMouse("mouseup", x, y);
 }
 
+// A right-click that opens no menu fails its own task, and says whether
+// Chromium saw the click, instead of holding the file until its time limit.
+async function rightClickForMenu(popup, { x, y }) {
+  const asked = () => stats().handlerCalls.OnBeforeContextMenu ?? 0;
+  const before = asked();
+  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  await nativeMouse("mousemove", x, y);
+  await nativeMouse("mousedown", x, y, 2);
+  await nativeMouse("mouseup", x, y, 2);
+  try {
+    await shortcutStep(shown, "Opening the context menu");
+  } catch (e) {
+    throw new Error(
+      `${e.message} [Chromium asked for ${asked() - before} menu(s); popup ${popup.state}; ` +
+        `window active ${Services.focus.activeWindow == window}; clicked ${x},${y}]`
+    );
+  }
+}
+
 // Right-clicks an element of the page for real and waits for Gecko's
 // context menu.
 async function openContextMenuOn(tab, selector) {
   const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  const { x, y } = await chromiumElementScreenCenter(tab, selector);
-  await nativeMouse("mousemove", x, y);
-  await nativeMouse("mousedown", x, y, 2);
-  await nativeMouse("mouseup", x, y, 2);
-  await shown;
+  await rightClickForMenu(popup, await chromiumElementScreenCenter(tab, selector));
   return popup;
 }
 
@@ -464,7 +478,7 @@ async function activate(popup, id) {
     }
     throw e;
   }
-  await hidden;
+  await shortcutStep(hidden, `Closing the context menu after ${id}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,12 +1239,7 @@ async function screenCenterOf(tab, expr) {
 
 async function rightClickAt(expr, tab) {
   const popup = document.getElementById("contentAreaContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  const { x, y } = await screenCenterOf(tab, expr);
-  await nativeMouse("mousemove", x, y);
-  await nativeMouse("mousedown", x, y, 2);
-  await nativeMouse("mouseup", x, y, 2);
-  await shown;
+  await rightClickForMenu(popup, await screenCenterOf(tab, expr));
   return popup;
 }
 
