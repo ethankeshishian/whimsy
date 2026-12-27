@@ -753,3 +753,144 @@ add_task(async function w32_the_old_index_file_migrates() {
     await WhimsyAIIndex.clear({});
   }
 });
+
+async function indexFiles() {
+  const dir = await WhimsyAIStore.folder("index");
+  const file = PathUtils.join(dir, "index.bin");
+  const added = PathUtils.join(dir, "index.add");
+  const text = async path => ((await IOUtils.exists(path)) ? new TextDecoder("latin1").decode(await IOUtils.read(path)) : null);
+  return { file, added, whole: await text(file), extra: await text(added) };
+}
+
+const addPage = name => WhimsyAIIndex.add({ url: `https://example.com/added/${name}`, title: name, text: name });
+const storedNames = async () => (await WhimsyAIIndex._entriesForTesting()).map(e => e.url.split("/").at(-1));
+
+// Saving a new page writes that page, not the whole index again; a restart
+// gives back the same pages in the same order.
+add_task(async function a_new_page_is_saved_on_its_own() {
+  await WhimsyAIIndex.clear({});
+  try {
+    for (const name of ["coffee", "espresso", "python"]) {
+      await addPage(name);
+    }
+    await WhimsyAIIndex._saveForTesting(); // One whole file with three pages.
+    const before = await indexFiles();
+    is(before.extra, null, "A whole write leaves no additions file");
+    await addPage("snake");
+    await WhimsyAIIndex.flush();
+    await addPage("coffee"); // Seen again: it becomes the newest.
+    await WhimsyAIIndex.flush();
+    const after = await indexFiles();
+    ok(after.whole === before.whole, "New pages leave index.bin alone");
+    ok(after.extra.includes("added/snake") && !after.extra.includes("added/python"), "...and only they are written");
+    is((await IOUtils.stat(after.added)).permissions, 0o600, "Only this account can read the additions");
+
+    const inMemory = await storedNames();
+    Assert.deepEqual(inMemory, ["espresso", "python", "snake", "coffee"], "The order before a restart");
+    const scores = await WhimsyAIIndex._scoresForTesting("coffee snake");
+    WhimsyAIIndex._resetForTesting();
+    Assert.deepEqual(await storedNames(), inMemory, "...is the order after it");
+    Assert.deepEqual(await WhimsyAIIndex._scoresForTesting("coffee snake"), scores, "...with the same scores");
+    await addPage("browser");
+    await WhimsyAIIndex.flush();
+    ok((await indexFiles()).whole === before.whole, "Additions go on after a restart");
+    WhimsyAIIndex._resetForTesting();
+    is(await WhimsyAIIndex.count(), 5, "...and all are read back");
+  } finally {
+    await WhimsyAIIndex.clear({});
+  }
+});
+
+// Nothing forgotten or cleared stays in either file.
+add_task(async function forgetting_leaves_no_trace_in_the_additions() {
+  for (const [how, forget] of [
+    ["Forgetting a page", () => WhimsyAIIndex.forget("https://example.com/added/snake")],
+    ["Fire, the last hour", () => WhimsyAIStore.clear({ kinds: ["index"], since: Date.now() - 3600000 })],
+    ["Fire, everything", () => WhimsyAIStore.clear({ kinds: ["index"] })],
+  ]) {
+    await WhimsyAIIndex.clear({});
+    await addPage("snake");
+    await WhimsyAIIndex.flush();
+    ok((await indexFiles()).extra.includes("added/snake"), "The page is in the additions file");
+    await forget();
+    const { whole, extra } = await indexFiles();
+    is(extra, null, `${how} deletes the additions file`);
+    ok(!whole.includes("added/snake"), "...and the page isn't in index.bin");
+    WhimsyAIIndex._resetForTesting();
+    is(await WhimsyAIIndex.count(), 0, "...nor back after a restart");
+  }
+});
+
+// A write cut short, or additions left from another index.bin.
+add_task(async function damaged_or_stale_additions_are_cleaned_up() {
+  await WhimsyAIIndex.clear({});
+  try {
+    await addPage("coffee");
+    await WhimsyAIIndex.flush();
+    const first = await IOUtils.read((await indexFiles()).added);
+    await addPage("python");
+    await WhimsyAIIndex.flush();
+    const { added } = await indexFiles();
+    const both = await IOUtils.read(added);
+    for (const cut of [first.length + 6, first.length + 40, both.length - 8]) {
+      await WhimsyAIIndex.clear({});
+      await addPage("coffee");
+      await WhimsyAIIndex.flush();
+      const one = await IOUtils.read(added);
+      await addPage("python");
+      await WhimsyAIIndex.flush();
+      await IOUtils.write(added, (await IOUtils.read(added)).slice(0, one.length + cut - first.length));
+      WhimsyAIIndex._resetForTesting();
+      Assert.deepEqual(await storedNames(), ["coffee"], `Cut ${cut - first.length} bytes into the second page: the first is kept`);
+      is((await indexFiles()).extra, null, "...and one clean file is written");
+      WhimsyAIIndex._resetForTesting();
+      Assert.deepEqual(await storedNames(), ["coffee"], "...that reads back");
+    }
+
+    await IOUtils.write(added, both); // Its pages belong to an index.bin that's gone.
+    WhimsyAIIndex._resetForTesting();
+    Assert.deepEqual(await storedNames(), ["coffee"], "Additions to another index are never read");
+    is((await indexFiles()).extra, null, "...and are deleted");
+  } finally {
+    await WhimsyAIIndex.clear({});
+  }
+});
+
+// The additions are folded into index.bin before they grow large.
+add_task(async function additions_fold_into_the_index() {
+  await WhimsyAIIndex.clear({});
+  try {
+    for (let i = 0; i < 256; i++) {
+      await addPage(`coffee-${i}`);
+    }
+    await WhimsyAIIndex.flush();
+    const { whole, extra } = await indexFiles();
+    ok(extra && !whole.includes("coffee-0"), "256 pages wait in the additions file");
+    await addPage("coffee-256");
+    await WhimsyAIIndex.flush();
+    is((await indexFiles()).extra, null, "One more folds them in");
+    WhimsyAIIndex._resetForTesting();
+    is(await WhimsyAIIndex.count(), 257, "...and every page is there");
+  } finally {
+    await WhimsyAIIndex.clear({});
+  }
+});
+
+// A failed write is made good by the next one.
+add_task(async function a_failed_addition_is_written_with_the_next() {
+  await WhimsyAIIndex.clear({});
+  const { appendBytes } = WhimsyAIStore;
+  try {
+    WhimsyAIStore.appendBytes = async () => false;
+    await addPage("coffee");
+    await WhimsyAIIndex.flush();
+    WhimsyAIStore.appendBytes = appendBytes;
+    await addPage("python");
+    await WhimsyAIIndex.flush();
+    WhimsyAIIndex._resetForTesting();
+    Assert.deepEqual(await storedNames(), ["coffee", "python"], "Both pages are on disk");
+  } finally {
+    WhimsyAIStore.appendBytes = appendBytes;
+    await WhimsyAIIndex.clear({});
+  }
+});
